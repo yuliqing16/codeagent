@@ -1,16 +1,17 @@
-"""Input widget for user messages"""
+"""Input widget for user messages with command completion"""
 
-from textual.widgets import Input
+from textual.widgets import Input, Static
 from textual.message import Message
+from textual.containers import Vertical
+from textual.reactive import reactive
 
 
 class UserInput(Input):
-    """User input field"""
+    """User input field with command completion support"""
     
     DEFAULT_CSS = """
     UserInput {
-        dock: bottom;
-        margin: 1;
+        margin: 0;
     }
     """
     
@@ -26,6 +27,27 @@ class UserInput(Input):
             super().__init__()
             self.text = text
     
+    class CompletionRequested(Message):
+        """Posted when user requests command completion"""
+        def __init__(self, text: str, cursor_position: int):
+            super().__init__()
+            self.text = text
+            self.cursor_position = cursor_position
+    
+    class CompletionNavigate(Message):
+        """Posted when user navigates completion list"""
+        def __init__(self, direction: str):
+            super().__init__()
+            self.direction = direction  # "up" or "down"
+    
+    class CompletionSelect(Message):
+        """Posted when user selects a completion item"""
+        pass
+    
+    class CompletionCancel(Message):
+        """Posted when user cancels completion"""
+        pass
+    
     def on_input_submitted(self, event: Input.Submitted):
         """Handle Input.Submitted message from parent class"""
         if self.value.strip():
@@ -34,3 +56,177 @@ class UserInput(Input):
             else:
                 self.post_message(self.MessageSubmitted(self.value))
             self.value = ""
+    
+    def on_input_changed(self, event: Input.Changed):
+        """Handle input changes for real-time completion"""
+        text = self.value
+        cursor = self.cursor_position
+        
+        # Check if we're typing a command
+        if text.startswith("/"):
+            # Find the command part (before space)
+            before_cursor = text[:cursor]
+            if " " not in before_cursor:
+                # Still typing command name - request completion
+                self.post_message(self.CompletionRequested(text, cursor))
+            else:
+                # Command complete, typing args - hide completer
+                self.post_message(self.CompletionCancel())
+        else:
+            # Not a command - hide completer
+            self.post_message(self.CompletionCancel())
+    
+    def on_key(self, event):
+        """Handle key events for completion navigation"""
+        key = event.key
+        
+        # Navigation keys when completer might be active
+        if key == "up":
+            self.post_message(self.CompletionNavigate("up"))
+            event.prevent_default()
+            return True
+        elif key == "down":
+            self.post_message(self.CompletionNavigate("down"))
+            event.prevent_default()
+            return True
+        elif key == "escape":
+            self.post_message(self.CompletionCancel())
+        elif key == "tab":
+            # Tab to complete
+            self.post_message(self.CompletionSelect())
+            event.prevent_default()
+            return True
+        
+        return False
+    
+    def apply_completion(self, command_name: str):
+        """Apply selected completion"""
+        self.value = f"/{command_name} "
+        self.cursor_position = len(self.value)
+
+
+class CommandCompleter(Static):
+    """Dropdown command completion widget"""
+    
+    DEFAULT_CSS = """
+    CommandCompleter {
+        display: none;
+        height: auto;
+        max-height: 15;
+        background: $surface;
+        border: solid $accent;
+        padding: 0 1;
+        overflow-y: auto;
+    }
+    
+    CommandCompleter.visible {
+        display: block;
+    }
+    
+    CommandCompleter .selected {
+        background: $accent 30%;
+        text-style: bold;
+    }
+    """
+    
+    class Completed(Message):
+        """Posted when a command is completed"""
+        def __init__(self, command_name: str):
+            super().__init__()
+            self.command_name = command_name
+    
+    def __init__(self, command_registry, **kwargs):
+        super().__init__(**kwargs)
+        self.command_registry = command_registry
+        self._commands: list = []
+        self._selected_index = 0
+        self._filter = ""
+        self._visible = False
+    
+    def show(self, filter_text: str = ""):
+        """Show completer with optional filter"""
+        self._filter = filter_text.lower()
+        if self._filter:
+            self._commands = self.command_registry.fuzzy_match(filter_text)
+        else:
+            self._commands = self.command_registry.list_commands()
+        
+        if self._commands:
+            self._selected_index = 0
+            self._visible = True
+            self.add_class("visible")
+            self._update_content()
+        else:
+            self.hide()
+    
+    def hide(self):
+        """Hide completer"""
+        self._visible = False
+        self.remove_class("visible")
+        self._commands = []
+        self._selected_index = 0
+    
+    def is_visible(self) -> bool:
+        """Check if completer is visible"""
+        return self._visible
+    
+    def select_next(self):
+        """Move selection down"""
+        if self._commands and self._visible:
+            self._selected_index = (self._selected_index + 1) % len(self._commands)
+            self._update_content()
+    
+    def select_prev(self):
+        """Move selection up"""
+        if self._commands and self._visible:
+            self._selected_index = (self._selected_index - 1) % len(self._commands)
+            self._update_content()
+    
+    def get_selected(self) -> str | None:
+        """Get selected command name"""
+        if self._commands and 0 <= self._selected_index < len(self._commands):
+            return self._commands[self._selected_index].name
+        return None
+    
+    def _update_content(self):
+        """Update displayed content"""
+        from rich.text import Text
+        from rich.table import Table
+        
+        table = Table(show_header=False, show_edge=False, box=None, padding=(0, 1))
+        
+        for i, cmd in enumerate(self._commands):
+            is_selected = i == self._selected_index
+            
+            # Format: /command  description
+            name_style = "bold cyan reverse" if is_selected else "cyan"
+            desc_style = "" if is_selected else "dim"
+            
+            name = Text(f"/{cmd.name}", style=name_style)
+            desc = Text(f"  {cmd.description}", style=desc_style)
+            
+            combined = Text.assemble(name, desc)
+            table.add_row(combined)
+        
+        self.update(table)
+
+
+class InputContainer(Vertical):
+    """Container for input field and completer"""
+    
+    DEFAULT_CSS = """
+    InputContainer {
+        dock: bottom;
+        height: auto;
+        margin: 1;
+        background: $surface;
+    }
+    """
+    
+    def __init__(self, command_registry, **kwargs):
+        super().__init__(**kwargs)
+        self.command_registry = command_registry
+    
+    def compose(self):
+        yield CommandCompleter(self.command_registry, id="command-completer")
+        yield UserInput(placeholder="Type a message...")

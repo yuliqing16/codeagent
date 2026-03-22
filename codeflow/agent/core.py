@@ -9,6 +9,7 @@ from codeflow.tools.registry import ToolRegistry
 from codeflow.skills.base import Skill
 from codeflow.skills.loader import SkillLoader
 from codeflow.agent.subagent import SubAgent, SubAgentConfig
+from codeflow import debug
 
 
 class Agent:
@@ -39,11 +40,21 @@ class Agent:
     
     async def process(self, user_input: str) -> AsyncIterator[StreamChunk]:
         """Process a user message and yield response chunks"""
+        # Log user input
+        debug.log_user_input(user_input)
+        
         self.context.add_message("user", user_input)
         
         while True:
             messages = self.context.build_messages()
             tool_specs = self.tools.to_openai_tools() if self.tools.list_names() else None
+            
+            # Log model request
+            debug.log_model_request(
+                messages=messages,
+                model=self.model_client.current_model,
+                tools=tool_specs
+            )
             
             current_tool_call = None
             tool_call_buffer = ""
@@ -106,6 +117,8 @@ class Agent:
             else:
                 # No tool call, we're done
                 if full_content:
+                    # Log model response
+                    debug.log_model_response(full_content, full_reasoning)
                     self.context.add_message("assistant", full_content)
                 break
     
@@ -124,6 +137,9 @@ class Agent:
         if not tool:
             return f"Error: Unknown tool: {name}"
         
+        # Log tool call
+        debug.log_tool_call(name, args, call_id)
+        
         # Call on_tool_start callback
         if self.on_tool_start:
             self.on_tool_start(name, args, call_id)
@@ -136,6 +152,9 @@ class Agent:
         start_time = time.perf_counter()
         result = await tool.execute(**args)
         elapsed_ms = (time.perf_counter() - start_time) * 1000
+        
+        # Log tool result
+        debug.log_tool_result(name, result, elapsed_ms, call_id)
         
         # Call on_tool_end callback
         if self.on_tool_end:

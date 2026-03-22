@@ -16,7 +16,7 @@ from codeflow.tools.registry import ToolRegistry
 from codeflow.tools.file_ops import FileReadTool, FileWriteTool, FileListTool
 from codeflow.tools.shell import ShellExecTool
 from codeflow.tui.widgets.chat import ChatWidget
-from codeflow.tui.widgets.input import UserInput
+from codeflow.tui.widgets.input import UserInput, CommandCompleter, InputContainer
 from codeflow.tui.widgets.preview import PreviewWidget
 from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.tool_call import ToolCallWidget
@@ -30,6 +30,7 @@ from codeflow.commands.builtin import (
     ModelCommand, AuthCommand, ChatCommand,
     ExportCommand, CompressCommand
 )
+from codeflow import debug as debug_module
 
 
 class CodeFlowApp(App):
@@ -71,8 +72,9 @@ class CodeFlowApp(App):
         Binding("q", "quit", "Quit"),
     ]
     
-    def __init__(self):
+    def __init__(self, debug: bool = False):
         super().__init__()
+        self.debug = debug
         self.settings = load_settings()
         self.session_manager = SessionManager()
         self._tool_call_widgets: dict[str, ToolCallWidget] = {}
@@ -142,7 +144,7 @@ class CodeFlowApp(App):
                 Static("Control Panel", id="control-content"),
                 id="control-panel", classes="panel"
             )
-        yield UserInput(placeholder="Type a message...")
+        yield InputContainer(self.command_registry, id="input-container")
         yield Footer()
     
     def _on_stream(self, content: str):
@@ -270,14 +272,33 @@ class CodeFlowApp(App):
         name, args = self.command_registry.parse(command_text)
         
         if name is None:
-            chat.add_message("system", "Invalid command format")
+            # Just "/" entered - show all commands
+            lines = ["Available commands:"]
+            lines.append(self.command_registry.format_command_list())
+            chat.add_message("system", "\n".join(lines))
             return
         
         command = self.command_registry.get(name)
         if command is None:
-            available = [f"/{c.name}" for c in self.command_registry.list_commands()]
-            chat.add_message("system", f"Unknown command: {name}\nAvailable: {', '.join(available)}")
-            return
+            # Try fuzzy match
+            matches = self.command_registry.fuzzy_match(name)
+            if matches:
+                if len(matches) == 1:
+                    # Single match - use it
+                    command = matches[0]
+                    chat.add_message("system", f"Command '/{name}' not found, using '/{command.name}'")
+                else:
+                    # Multiple matches - show suggestions
+                    lines = [f"Unknown command: /{name}", "", "Did you mean:"]
+                    lines.append(self.command_registry.format_command_list(matches))
+                    chat.add_message("system", "\n".join(lines))
+                    return
+            else:
+                # No match at all
+                lines = [f"Unknown command: /{name}", "", "Available commands:"]
+                lines.append(self.command_registry.format_command_list())
+                chat.add_message("system", "\n".join(lines))
+                return
         
         # Execute command
         ctx = CommandContext(app=self, args=args, raw_input=command_text)
@@ -289,8 +310,47 @@ class CodeFlowApp(App):
                 chat.add_message("system", result.message)
             
             # Save settings if modified
-            if name in ("auth", "model"):
+            if command.name in ("auth", "model"):
                 save_settings(self.settings)
             
         except Exception as e:
             chat.add_message("system", f"Command error: {str(e)}")
+    
+    def on_user_input_completion_requested(self, event: UserInput.CompletionRequested):
+        """Handle completion request"""
+        completer = self.query_one("#command-completer", CommandCompleter)
+        # Extract command prefix (text after /, before space)
+        text = event.text
+        if text.startswith("/"):
+            prefix = text[1:]  # Remove leading /
+            if " " not in prefix:
+                completer.show(prefix)
+            else:
+                completer.hide()
+        else:
+            completer.hide()
+    
+    def on_user_input_completion_navigate(self, event: UserInput.CompletionNavigate):
+        """Handle completion navigation"""
+        completer = self.query_one("#command-completer", CommandCompleter)
+        if completer.is_visible():
+            if event.direction == "up":
+                completer.select_prev()
+            else:
+                completer.select_next()
+    
+    def on_user_input_completion_select(self, event: UserInput.CompletionSelect):
+        """Handle completion selection"""
+        completer = self.query_one("#command-completer", CommandCompleter)
+        input_widget = self.query_one(UserInput)
+        
+        if completer.is_visible():
+            selected = completer.get_selected()
+            if selected:
+                input_widget.apply_completion(selected)
+                completer.hide()
+    
+    def on_user_input_completion_cancel(self, event: UserInput.CompletionCancel):
+        """Handle completion cancel"""
+        completer = self.query_one("#command-completer", CommandCompleter)
+        completer.hide()

@@ -22,6 +22,39 @@ class CommandRegistry:
         """List all registered commands"""
         return list(self._commands.values())
     
+    def fuzzy_match(self, prefix: str) -> list[BaseCommand]:
+        """Find commands matching a prefix (fuzzy matching)
+        
+        Args:
+            prefix: The prefix to match against command names
+            
+        Returns:
+            List of matching commands sorted by name
+        """
+        prefix = prefix.lower()
+        matches = []
+        for cmd in self._commands.values():
+            if cmd.name.lower().startswith(prefix):
+                matches.append(cmd)
+        return sorted(matches, key=lambda c: c.name)
+    
+    def format_command_list(self, commands: Optional[list[BaseCommand]] = None) -> str:
+        """Format a list of commands for display
+        
+        Args:
+            commands: Commands to format, or None for all commands
+            
+        Returns:
+            Formatted string with command names and descriptions
+        """
+        if commands is None:
+            commands = self.list_commands()
+        
+        lines = []
+        for cmd in sorted(commands, key=lambda c: c.name):
+            lines.append(f"  /{cmd.name} - {cmd.description}")
+        return "\n".join(lines)
+    
     def parse(self, text: str) -> tuple[Optional[str], list[str]]:
         """Parse command text into name and args
         
