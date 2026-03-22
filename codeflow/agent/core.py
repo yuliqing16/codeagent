@@ -79,11 +79,29 @@ class Agent:
                 if chunk.finish_reason == "tool_calls" and current_tool_call:
                     # Execute tool
                     current_tool_call["arguments"] = tool_call_buffer
+                    call_id = current_tool_call.get("id", f"call_{time.time()}")
                     result = await self._execute_tool(current_tool_call)
                     
-                    # Add to context and continue
-                    self.context.add_message("assistant", f"[tool call: {current_tool_call['name']}]")
-                    self.context.add_message("tool", result)
+                    # Add assistant message with tool_calls
+                    from codeflow.agent.context import ToolCall
+                    tool_call_obj = ToolCall(
+                        id=call_id,
+                        type="function",
+                        name=current_tool_call.get("name", ""),
+                        arguments=current_tool_call.get("arguments", "{}")
+                    )
+                    self.context.add_message(
+                        role="assistant",
+                        content=full_content or None,
+                        tool_calls=[tool_call_obj]
+                    )
+                    
+                    # Add tool result message with tool_call_id
+                    self.context.add_message(
+                        role="tool",
+                        content=result,
+                        tool_call_id=call_id
+                    )
                     break
             else:
                 # No tool call, we're done

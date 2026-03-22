@@ -1,15 +1,26 @@
 """Context management for conversation history and files"""
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, Any
 import tiktoken
+
+
+@dataclass
+class ToolCall:
+    """A tool call in an assistant message"""
+    id: str
+    type: str = "function"
+    name: str = ""
+    arguments: str = ""
 
 
 @dataclass
 class Message:
     """A single message in the conversation"""
     role: str
-    content: str
+    content: Optional[str] = None
+    tool_calls: Optional[list[ToolCall]] = None
+    tool_call_id: Optional[str] = None  # For tool role messages
 
 
 @dataclass
@@ -40,9 +51,20 @@ Always use the appropriate tools to accomplish tasks. Be concise and helpful."""
         self.max_tokens = max_tokens
         self._encoder = tiktoken.get_encoding("cl100k_base")
     
-    def add_message(self, role: str, content: str):
+    def add_message(
+        self,
+        role: str,
+        content: Optional[str] = None,
+        tool_calls: Optional[list[ToolCall]] = None,
+        tool_call_id: Optional[str] = None
+    ):
         """Add a message to the conversation"""
-        self.messages.append(Message(role=role, content=content))
+        self.messages.append(Message(
+            role=role,
+            content=content,
+            tool_calls=tool_calls,
+            tool_call_id=tool_call_id
+        ))
     
     def add_file(self, path: str, content: str, last_modified: float = 0.0):
         """Add a file to the context"""
@@ -72,7 +94,12 @@ Always use the appropriate tools to accomplish tasks. Be concise and helpful."""
         # Count messages
         for msg in self.messages:
             total += len(self._encoder.encode(msg.role))
-            total += len(self._encoder.encode(msg.content))
+            if msg.content:
+                total += len(self._encoder.encode(msg.content))
+            if msg.tool_calls:
+                for tc in msg.tool_calls:
+                    total += len(self._encoder.encode(tc.name))
+                    total += len(self._encoder.encode(tc.arguments))
         
         # Count files
         for file_ctx in self.files.values():
@@ -94,7 +121,38 @@ Always use the appropriate tools to accomplish tasks. Be concise and helpful."""
         
         # Add conversation messages
         for msg in self.messages:
-            result.append({"role": msg.role, "content": msg.content})
+            if msg.role == "assistant" and msg.tool_calls:
+                # Assistant message with tool calls
+                msg_dict = {
+                    "role": "assistant",
+                    "content": msg.content,
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": tc.type,
+                            "function": {
+                                "name": tc.name,
+                                "arguments": tc.arguments
+                            }
+                        }
+                        for tc in msg.tool_calls
+                    ]
+                }
+                result.append(msg_dict)
+            elif msg.role == "tool":
+                # Tool result message - must include tool_call_id
+                msg_dict = {
+                    "role": "tool",
+                    "tool_call_id": msg.tool_call_id,
+                    "content": msg.content or ""
+                }
+                result.append(msg_dict)
+            else:
+                # Regular message (user, system, or assistant without tool calls)
+                msg_dict = {"role": msg.role}
+                if msg.content:
+                    msg_dict["content"] = msg.content
+                result.append(msg_dict)
         
         return result
     

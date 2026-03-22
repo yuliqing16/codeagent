@@ -104,9 +104,30 @@ class SubAgent:
                     if chunk.finish_reason == "tool_calls" and current_tool_call:
                         # Execute tool
                         current_tool_call["arguments"] = tool_call_buffer
+                        call_id = current_tool_call.get("id", f"call_{self.task_id}")
                         result = await self._execute_tool(current_tool_call)
-                        self.context.add_message("assistant", f"[tool: {current_tool_call['name']}]")
-                        self.context.add_message("tool", result)
+                        
+                        # Add assistant message with tool_calls
+                        from codeflow.agent.context import ToolCall
+                        tool_call_obj = ToolCall(
+                            id=call_id,
+                            type="function",
+                            name=current_tool_call.get("name", ""),
+                            arguments=current_tool_call.get("arguments", "{}")
+                        )
+                        self.context.add_message(
+                            role="assistant",
+                            content=last_content or None,
+                            tool_calls=[tool_call_obj]
+                        )
+                        
+                        # Add tool result message with tool_call_id
+                        self.context.add_message(
+                            role="tool",
+                            content=result,
+                            tool_call_id=call_id
+                        )
+                        
                         if self.on_progress:
                             self.on_progress(self.task_id, f"tool: {current_tool_call['name']}")
                         break
