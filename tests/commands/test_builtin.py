@@ -6,7 +6,8 @@ from unittest.mock import MagicMock, AsyncMock
 from codeflow.commands.base import CommandContext, CommandResult
 from codeflow.commands.builtin import (
     HelpCommand, ClearCommand, AboutCommand,
-    ToolsCommand, SkillsCommand, QuitCommand
+    ToolsCommand, SkillsCommand, QuitCommand,
+    ModelCommand, AuthCommand, ChatCommand
 )
 
 
@@ -108,3 +109,168 @@ async def test_quit_command(mock_app):
     
     assert result.success is True
     mock_app.exit.assert_called_once()
+
+
+# ModelCommand tests
+@pytest.mark.asyncio
+async def test_model_command_with_api(mock_app):
+    """Test model command with API model list"""
+    cmd = ModelCommand()
+    ctx = CommandContext(app=mock_app, args=[], raw_input="/model")
+    
+    # Mock list_models
+    mock_app.model_client.list_models = AsyncMock(return_value=[
+        MagicMock(id="gpt-4", owned_by="openai"),
+        MagicMock(id="gpt-3.5-turbo", owned_by="openai"),
+    ])
+    
+    result = await cmd.execute(ctx)
+    
+    assert result.success is True
+    assert "gpt-4" in result.message
+
+
+@pytest.mark.asyncio
+async def test_model_command_with_args(mock_app):
+    """Test model command with model ID argument"""
+    cmd = ModelCommand()
+    ctx = CommandContext(app=mock_app, args=["gpt-4o"], raw_input="/model gpt-4o")
+    
+    result = await cmd.execute(ctx)
+    
+    assert result.success is True
+    assert "gpt-4o" in result.message
+
+
+@pytest.mark.asyncio
+async def test_model_command_no_models(mock_app):
+    """Test model command when no models available"""
+    cmd = ModelCommand()
+    ctx = CommandContext(app=mock_app, args=[], raw_input="/model")
+    
+    mock_app.model_client.list_models = AsyncMock(return_value=[])
+    
+    result = await cmd.execute(ctx)
+    
+    assert result.success is True
+    assert "No models available" in result.message
+
+
+@pytest.mark.asyncio
+async def test_model_command_api_error(mock_app):
+    """Test model command when API fails"""
+    cmd = ModelCommand()
+    ctx = CommandContext(app=mock_app, args=[], raw_input="/model")
+    
+    mock_app.model_client.list_models = AsyncMock(side_effect=Exception("Connection failed"))
+    
+    result = await cmd.execute(ctx)
+    
+    assert result.success is True
+    assert "Could not fetch models" in result.message
+
+
+# AuthCommand tests
+@pytest.mark.asyncio
+async def test_auth_command_start(mock_app):
+    """Test auth command initial prompt"""
+    cmd = AuthCommand()
+    ctx = CommandContext(app=mock_app, args=[], raw_input="/auth")
+    
+    # Mock settings
+    mock_app.settings = MagicMock()
+    mock_app.settings.model.api_key = "test-key-12345"
+    
+    result = await cmd.execute(ctx)
+    
+    assert result.require_input is True
+    assert "API Key" in result.prompt
+
+
+@pytest.mark.asyncio
+async def test_auth_command_no_key(mock_app):
+    """Test auth command when no key set"""
+    cmd = AuthCommand()
+    ctx = CommandContext(app=mock_app, args=[], raw_input="/auth")
+    
+    mock_app.settings = MagicMock()
+    mock_app.settings.model.api_key = None
+    
+    result = await cmd.execute(ctx)
+    
+    assert result.require_input is True
+    assert "not set" in result.prompt
+
+
+# ChatCommand tests
+@pytest.mark.asyncio
+async def test_chat_list_command(mock_app):
+    """Test chat list subcommand"""
+    cmd = ChatCommand()
+    ctx = CommandContext(app=mock_app, args=["list"], raw_input="/chat list")
+    
+    mock_app.session_manager = MagicMock()
+    mock_app.session_manager.list_sessions = MagicMock(return_value=[
+        MagicMock(session_id="s1", model="gpt-4")
+    ])
+    
+    result = await cmd.execute(ctx)
+    
+    assert result.success is True
+
+
+@pytest.mark.asyncio
+async def test_chat_save_command(mock_app):
+    """Test chat save subcommand"""
+    cmd = ChatCommand()
+    ctx = CommandContext(app=mock_app, args=["save", "test-session"], raw_input="/chat save test-session")
+    
+    mock_app.session_manager = MagicMock()
+    mock_app.session_manager.save_session = MagicMock()
+    
+    result = await cmd.execute(ctx)
+    
+    assert result.success is True
+
+
+@pytest.mark.asyncio
+async def test_chat_list_empty(mock_app):
+    """Test chat list when no sessions"""
+    cmd = ChatCommand()
+    ctx = CommandContext(app=mock_app, args=["list"], raw_input="/chat list")
+    
+    mock_app.session_manager = MagicMock()
+    mock_app.session_manager.list_sessions = MagicMock(return_value=[])
+    
+    result = await cmd.execute(ctx)
+    
+    assert result.success is True
+    assert "No saved sessions" in result.message
+
+
+@pytest.mark.asyncio
+async def test_chat_no_args(mock_app):
+    """Test chat command without arguments"""
+    cmd = ChatCommand()
+    ctx = CommandContext(app=mock_app, args=[], raw_input="/chat")
+    
+    mock_app.session_manager = MagicMock()
+    
+    result = await cmd.execute(ctx)
+    
+    assert result.success is True
+    assert "Usage:" in result.message
+
+
+@pytest.mark.asyncio
+async def test_chat_unknown_subcommand(mock_app):
+    """Test chat command with unknown subcommand"""
+    cmd = ChatCommand()
+    ctx = CommandContext(app=mock_app, args=["unknown"], raw_input="/chat unknown")
+    
+    mock_app.session_manager = MagicMock()
+    
+    result = await cmd.execute(ctx)
+    
+    assert result.success is True
+    assert "Unknown subcommand" in result.message

@@ -11,6 +11,9 @@ from codeflow.commands.builtin import (
     QuitCommand,
     ExportCommand,
     CompressCommand,
+    ModelCommand,
+    AuthCommand,
+    ChatCommand,
 )
 
 __all__ = [
@@ -26,4 +29,7 @@ __all__ = [
     "QuitCommand",
     "ExportCommand",
     "CompressCommand",
+    "ModelCommand",
+    "AuthCommand",
+    "ChatCommand",
 ]

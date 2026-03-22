@@ -111,3 +111,167 @@ class CompressCommand(BaseCommand):
     async def execute(self, ctx: CommandContext) -> CommandResult:
         # TODO: Implement compression
         return CommandResult(success=True, message="Compress not yet implemented")
+
+
+class ModelCommand(BaseCommand):
+    """Select or change the current model"""
+    
+    name = "model"
+    description = "Select AI model"
+    
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        # If model ID provided as argument, use it directly
+        if ctx.args:
+            model_id = ctx.args[0]
+            ctx.app.model_client.current_model = model_id
+            return CommandResult(success=True, message=f"Model set to: {model_id}")
+        
+        # Otherwise, fetch models from API
+        try:
+            models = await ctx.app.model_client.list_models()
+            if not models:
+                return CommandResult(
+                    success=True,
+                    message="No models available. Use /model <model_id> to set manually."
+                )
+            
+            lines = ["Available models:"]
+            for i, m in enumerate(models[:20], 1):  # Limit to 20
+                lines.append(f"  {i}. {m.id}")
+            
+            lines.append("")
+            lines.append("Use /model <model_id> to select a model")
+            
+            return CommandResult(success=True, message="\n".join(lines))
+        except Exception as e:
+            return CommandResult(
+                success=True,
+                message=f"Could not fetch models: {e}\nUse /model <model_id> to set manually."
+            )
+
+
+class AuthCommand(BaseCommand):
+    """Configure API authentication"""
+    
+    name = "auth"
+    description = "Configure API authentication (key, base URL, model)"
+    
+    def __init__(self):
+        self._pending_state: dict = {}
+    
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        app = ctx.app
+        session_id = id(app)
+        
+        # Check if we're in a multi-step flow
+        state = self._pending_state.get(session_id)
+        
+        if state is None:
+            # Start new auth flow
+            self._pending_state[session_id] = "api_key"
+            current_key = app.settings.model.api_key
+            masked = self._mask_key(current_key) if current_key else "not set"
+            return CommandResult(
+                success=True,
+                require_input=True,
+                prompt=f"Enter API Key (current: {masked}):"
+            )
+        
+        # Handle input based on current state
+        user_input = ctx.raw_input
+        settings = app.settings
+        
+        if state == "api_key":
+            settings.model.api_key = user_input
+            app.model_client.api_key = user_input
+            self._pending_state[session_id] = "base_url"
+            return CommandResult(
+                success=True,
+                require_input=True,
+                prompt=f"Enter Base URL (current: {settings.model.base_url}):"
+            )
+        
+        elif state == "base_url":
+            settings.model.base_url = user_input.rstrip("/")
+            app.model_client.base_url = settings.model.base_url
+            self._pending_state[session_id] = "model"
+            
+            # Try to fetch models
+            try:
+                models = await app.model_client.list_models()
+                lines = ["Select model:"]
+                for i, m in enumerate(models[:10], 1):
+                    lines.append(f"  {i}. {m.id}")
+                lines.append("  Or enter model ID directly")
+                del self._pending_state[session_id]
+                return CommandResult(
+                    success=True,
+                    require_input=True,
+                    prompt="\n".join(lines)
+                )
+            except Exception:
+                del self._pending_state[session_id]
+                return CommandResult(
+                    success=True,
+                    require_input=True,
+                    prompt="Enter model ID:"
+                )
+        
+        return CommandResult(success=True, message="Auth configuration cancelled")
+    
+    def _mask_key(self, key: str) -> str:
+        """Mask API key for display"""
+        if len(key) <= 8:
+            return "****"
+        return key[:4] + "****" + key[-4:]
+
+
+class ChatCommand(BaseCommand):
+    """Manage conversation sessions"""
+    
+    name = "chat"
+    description = "Manage conversation sessions (save, list, resume, delete)"
+    
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        if not ctx.args:
+            return CommandResult(
+                success=True,
+                message="Usage: /chat <save|list|resume|delete> [name]"
+            )
+        
+        subcommand = ctx.args[0]
+        
+        if subcommand == "list":
+            sessions = ctx.app.session_manager.list_sessions()
+            if not sessions:
+                return CommandResult(success=True, message="No saved sessions")
+            
+            lines = ["Saved sessions:"]
+            for s in sessions:
+                lines.append(f"  - {s.session_id} ({s.model})")
+            return CommandResult(success=True, message="\n".join(lines))
+        
+        elif subcommand == "save":
+            name = ctx.args[1] if len(ctx.args) > 1 else None
+            ctx.app.session_manager.save_session(name)
+            return CommandResult(success=True, message=f"Session saved" + (f" as {name}" if name else ""))
+        
+        elif subcommand == "resume":
+            if len(ctx.args) < 2:
+                return CommandResult(success=True, message="Usage: /chat resume <name>")
+            name = ctx.args[1]
+            # TODO: Implement session resume
+            return CommandResult(success=True, message=f"Session resume not yet implemented")
+        
+        elif subcommand == "delete":
+            if len(ctx.args) < 2:
+                return CommandResult(success=True, message="Usage: /chat delete <name>")
+            name = ctx.args[1]
+            # TODO: Implement session delete
+            return CommandResult(success=True, message=f"Session delete not yet implemented")
+        
+        else:
+            return CommandResult(
+                success=True,
+                message=f"Unknown subcommand: {subcommand}. Use save, list, resume, or delete."
+            )
