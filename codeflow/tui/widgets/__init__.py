@@ -3,5 +3,6 @@
 from codeflow.tui.widgets.chat import ChatWidget
 from codeflow.tui.widgets.input import UserInput
 from codeflow.tui.widgets.preview import PreviewWidget
+from codeflow.tui.widgets.tool_call import ToolCallWidget
 
-__all__ = ["ChatWidget", "UserInput", "PreviewWidget"]
+__all__ = ["ChatWidget", "UserInput", "PreviewWidget", "ToolCallWidget"]
