@@ -2,5 +2,28 @@
 
 from codeflow.commands.base import BaseCommand, CommandContext, CommandResult
 from codeflow.commands.registry import CommandRegistry
+from codeflow.commands.builtin import (
+    HelpCommand,
+    ClearCommand,
+    AboutCommand,
+    ToolsCommand,
+    SkillsCommand,
+    QuitCommand,
+    ExportCommand,
+    CompressCommand,
+)
 
-__all__ = ["BaseCommand", "CommandContext", "CommandResult", "CommandRegistry"]
+__all__ = [
+    "BaseCommand",
+    "CommandContext",
+    "CommandResult",
+    "CommandRegistry",
+    "HelpCommand",
+    "ClearCommand",
+    "AboutCommand",
+    "ToolsCommand",
+    "SkillsCommand",
+    "QuitCommand",
+    "ExportCommand",
+    "CompressCommand",
+]
