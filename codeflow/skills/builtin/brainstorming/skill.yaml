@@ -1,0 +1,11 @@
+name: brainstorming
+description: Explore ideas and create design specs before implementation
+version: 1.0.0
+trigger:
+  type: keyword
+  keywords:
+    - "brainstorm"
+    - "design"
+    - "plan"
+prompt_file: prompt.md
+as_subagent: true

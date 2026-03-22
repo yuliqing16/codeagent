@@ -1,0 +1,10 @@
+name: code-review
+description: Review code for quality, security, and best practices
+version: 1.0.0
+trigger:
+  type: manual
+prompt_file: prompt.md
+allowed_tools:
+  - file_read
+  - shell_exec
+as_subagent: true
