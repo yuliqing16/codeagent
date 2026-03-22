@@ -134,3 +134,29 @@ def _deep_merge(base: dict, override: dict) -> dict:
         else:
             result[key] = value
     return result
+
+
+def save_settings(settings: Settings, config_path: Optional[Path] = None) -> None:
+    """Save settings to file
+    
+    Args:
+        settings: Settings to save
+        config_path: Path to save to. Defaults to global config path.
+    """
+    from codeflow.config.paths import get_global_config_path
+    
+    if config_path is None:
+        config_path = get_global_config_path()
+    
+    # Ensure directory exists
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    
+    # Convert to dict and write
+    data = settings.model_dump()
+    
+    # Mask API key in file (use env var reference)
+    if "model" in data and "api_key" in data["model"]:
+        data["model"]["api_key"] = "${OPENAI_API_KEY}"
+    
+    content = yaml.dump(data, default_flow_style=False, sort_keys=False)
+    config_path.write_text(content)

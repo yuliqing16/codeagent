@@ -37,3 +37,30 @@ def test_load_settings_from_file():
         f.flush()
         settings = load_settings(f.name)
         assert settings.model.base_url == "https://custom.api.com/v1"
+
+
+from codeflow.config.settings import save_settings, ModelSettings
+
+
+def test_save_settings():
+    """Test saving settings to file"""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        config_path = Path(tmpdir) / "config.yaml"
+        
+        settings = Settings(
+            model=ModelSettings(
+                base_url="https://api.example.com/v1",
+                api_key="test-key",
+                current_model="gpt-4"
+            )
+        )
+        
+        save_settings(settings, config_path)
+        
+        # Verify file was created
+        assert config_path.exists()
+        
+        # Verify content
+        content = config_path.read_text()
+        assert "base_url: https://api.example.com/v1" in content
+        assert "current_model: gpt-4" in content
