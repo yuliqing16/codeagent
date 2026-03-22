@@ -25,10 +25,17 @@ class OpenAIClient:
     """OpenAI-compatible API client"""
     
     def __init__(self, base_url: str, api_key: str):
-        self.base_url = base_url.rstrip("/")
+        self.base_url = self._normalize_base_url(base_url)
         self.api_key = api_key
         self.current_model: str = ""
         self._client: Optional[httpx.AsyncClient] = None
+    
+    def _normalize_base_url(self, url: str) -> str:
+        """Normalize base URL - remove trailing /v1 if present"""
+        url = url.rstrip("/")
+        if url.endswith("/v1"):
+            url = url[:-3]
+        return url
     
     @property
     def client(self) -> httpx.AsyncClient:
