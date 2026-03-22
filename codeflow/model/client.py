@@ -102,8 +102,10 @@ class OpenAIClient:
         try:
             data = json.loads(data_str)
             delta = data.get("choices", [{}])[0].get("delta", {})
-            content = delta.get("content", "")
-            reasoning_content = delta.get("reasoning_content", "")
+            # Handle null values from API: use or "" instead of .get default
+            # because .get(key, default) returns None when key exists but value is null
+            content = delta.get("content") or ""
+            reasoning_content = delta.get("reasoning_content") or ""
             tool_calls = delta.get("tool_calls")
             finish_reason = data.get("choices", [{}])[0].get("finish_reason")
             

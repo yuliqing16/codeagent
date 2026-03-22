@@ -11,13 +11,20 @@
 3. **验证启动**：必须 `python3 -m codeflow` 运行正常
 4. **依赖管理**：缺少依赖修改 `pyproject.toml`，禁止单独安装
 5. **推送权限**：未经用户允许不得推送上库
+6. **文档同步**：用户界面功能新增或变更时，同步更新 AGENTS.md 和 README.md
+
+## 核心教训
+
+- **API解析需处理null值**：`dict.get(key, default)` 在 key 存在但值为 null 时返回 None，应使用 `dict.get(key) or ""`
+- **测试需覆盖边界情况**：API 返回的 null、空数组、无效 JSON 等必须测试
 
 ## 架构
 
 ```
 codeflow/
-├── __main__.py          # CLI 入口 (-d 调试模式)
+├── __main__.py          # CLI 入口 (-d/-m 参数)
 ├── debug.py             # 调试日志
+├── headless.py          # 非交互式运行模式
 ├── agent/               # 核心模块
 │   ├── core.py          # Agent 主类
 │   ├── context.py       # 上下文管理
@@ -43,9 +50,11 @@ codeflow/
 pip install -e .
 export OPENAI_API_KEY=your-key
 
-python -m codeflow        # 正常运行
-python -m codeflow -d     # 调试模式，生成 debug.txt
-pytest tests/ -v          # 测试
+python -m codeflow                    # TUI 交互模式
+python -m codeflow -d                 # TUI 调试模式
+python -m codeflow -m "消息"          # Headless 模式
+python -m codeflow -d -m "消息"       # Headless 调试模式
+pytest tests/ -v                      # 测试
 ```
 
 ## 配置

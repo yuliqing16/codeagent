@@ -1,4 +1,5 @@
 import pytest
+import json
 from codeflow.model.client import OpenAIClient, ModelInfo, StreamChunk
 
 
@@ -71,3 +72,94 @@ def test_stream_chunk():
     chunk = StreamChunk(content="test", tool_call=None, finish_reason="stop")
     assert chunk.content == "test"
     assert chunk.finish_reason == "stop"
+
+
+class TestParseChunk:
+    """Tests for _parse_chunk method - this is where real API quirks happen"""
+    
+    def test_parse_normal_content(self):
+        """Normal case: content is a string"""
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = json.dumps({
+            "choices": [{"delta": {"content": "Hello"}}]
+        })
+        chunk = client._parse_chunk(data)
+        assert chunk is not None
+        assert chunk.content == "Hello"
+    
+    def test_parse_null_content(self):
+        """Edge case: content is null (common with some APIs like stepfun)
+        
+        This is the bug we fixed: delta.get("content", "") returns None
+        when the key exists but value is null, not the default "".
+        """
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = json.dumps({
+            "choices": [{"delta": {"content": None}, "finish_reason": None}]
+        })
+        chunk = client._parse_chunk(data)
+        assert chunk is not None
+        assert chunk.content == ""  # Should be empty string, not None
+        assert chunk.finish_reason is None
+    
+    def test_parse_missing_content_key(self):
+        """Edge case: content key doesn't exist"""
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = json.dumps({
+            "choices": [{"delta": {}}]
+        })
+        chunk = client._parse_chunk(data)
+        assert chunk is not None
+        assert chunk.content == ""
+    
+    def test_parse_reasoning_content_null(self):
+        """Edge case: reasoning_content is null"""
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = json.dumps({
+            "choices": [{"delta": {"reasoning_content": None}}]
+        })
+        chunk = client._parse_chunk(data)
+        assert chunk is not None
+        assert chunk.reasoning_content == ""
+    
+    def test_parse_finish_reason(self):
+        """Normal case: finish_reason is present"""
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = json.dumps({
+            "choices": [{"delta": {}, "finish_reason": "stop"}]
+        })
+        chunk = client._parse_chunk(data)
+        assert chunk is not None
+        assert chunk.finish_reason == "stop"
+    
+    def test_parse_tool_call(self):
+        """Normal case: tool call chunk"""
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = json.dumps({
+            "choices": [{
+                "delta": {
+                    "tool_calls": [{
+                        "id": "call_123",
+                        "function": {"name": "test_tool", "arguments": "{\"a\": 1}"}
+                    }]
+                }
+            }]
+        })
+        chunk = client._parse_chunk(data)
+        assert chunk is not None
+        assert chunk.tool_call is not None
+        assert chunk.tool_call["id"] == "call_123"
+        assert chunk.tool_call["name"] == "test_tool"
+    
+    def test_parse_invalid_json(self):
+        """Edge case: invalid JSON"""
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        chunk = client._parse_chunk("not valid json")
+        assert chunk is None
+    
+    def test_parse_empty_choices(self):
+        """Edge case: empty choices array"""
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = json.dumps({"choices": []})
+        chunk = client._parse_chunk(data)
+        assert chunk is None  # IndexError is caught

@@ -55,7 +55,12 @@ tools:
 ### 运行
 
 ```bash
+# TUI 交互模式
 python -m codeflow
+
+# Headless 模式（终端直接调用）
+python -m codeflow -m "总结当前项目"
+python -m codeflow -d -m "分析代码结构"  # 带调试日志
 ```
 
 ## 使用指南
@@ -95,6 +100,38 @@ python -m codeflow
 2. **输入消息** - 在底部输入框输入你的问题或任务
 3. **查看响应** - Agent 会调用 LLM 并在对话面板显示响应
 4. **工具执行** - Agent 会自动调用工具（如读取文件、执行命令）
+
+## Headless 模式
+
+无需进入 TUI 界面，直接在终端执行任务：
+
+```bash
+# 基本用法
+python -m codeflow -m "你的消息"
+
+# 示例
+python -m codeflow -m "读取 README.md 并总结"
+python -m codeflow -m "分析当前项目结构"
+python -m codeflow -m "运行 pytest 并报告结果"
+
+# 调试模式（输出到 debug.txt）
+python -m codeflow -d -m "你的消息"
+```
+
+**输出格式：**
+```
+◆ User: 读取 README.md 并总结
+
+▸ Tool Call: file_read
+  Args: {"absolute_path": "/path/to/README.md"}
+  ID: call_xxx
+
+  ✓ Done (5ms)
+  Result:
+  # README content...
+
+这是 README 的总结...
+```
 
 ## 配置详解
 
@@ -301,7 +338,7 @@ docs/           # 设计文档
 |------|------|
 | 版本 | 0.1.0 |
 | Python 版本 | >= 3.11 |
-| 测试数量 | 46 个 |
+| 测试数量 | 93 个 |
 | 测试通过率 | 100% |
 | 源文件数 | 29 个 |
 
