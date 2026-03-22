@@ -1,0 +1,98 @@
+"""Agent core - main orchestration logic"""
+
+import json
+from typing import AsyncIterator, Optional, Callable
+from codeflow.agent.context import ContextManager
+from codeflow.model.client import OpenAIClient, StreamChunk
+from codeflow.tools.registry import ToolRegistry
+
+
+class Agent:
+    """Main agent orchestrating LLM, tools, and context"""
+    
+    def __init__(
+        self,
+        model_client: OpenAIClient,
+        context: Optional[ContextManager] = None,
+        tools: Optional[ToolRegistry] = None,
+        on_stream: Optional[Callable[[str], None]] = None,
+        on_tool_call: Optional[Callable[[str, dict], None]] = None,
+    ):
+        self.model_client = model_client
+        self.context = context or ContextManager()
+        self.tools = tools or ToolRegistry()
+        self.on_stream = on_stream
+        self.on_tool_call = on_tool_call
+    
+    async def process(self, user_input: str) -> AsyncIterator[StreamChunk]:
+        """Process a user message and yield response chunks"""
+        self.context.add_message("user", user_input)
+        
+        while True:
+            messages = self.context.build_messages()
+            tool_specs = self.tools.to_openai_tools() if self.tools.list_names() else None
+            
+            current_tool_call = None
+            tool_call_buffer = ""
+            last_chunk = None
+            
+            async for chunk in self.model_client.stream(messages, tools=tool_specs):
+                last_chunk = chunk
+                # Stream content
+                if chunk.content:
+                    if self.on_stream:
+                        self.on_stream(chunk.content)
+                    yield chunk
+                
+                # Handle tool calls
+                if chunk.tool_call:
+                    if chunk.tool_call.get("id"):
+                        # New tool call
+                        current_tool_call = chunk.tool_call
+                        tool_call_buffer = chunk.tool_call.get("arguments", "")
+                    elif current_tool_call:
+                        # Continuation of tool call
+                        tool_call_buffer += chunk.tool_call.get("arguments", "")
+                
+                if chunk.finish_reason == "tool_calls" and current_tool_call:
+                    # Execute tool
+                    current_tool_call["arguments"] = tool_call_buffer
+                    result = await self._execute_tool(current_tool_call)
+                    
+                    # Add to context and continue
+                    self.context.add_message("assistant", f"[tool call: {current_tool_call['name']}]")
+                    self.context.add_message("tool", result)
+                    break
+            else:
+                # No tool call, we're done
+                if last_chunk and last_chunk.content:
+                    self.context.add_message("assistant", last_chunk.content)
+                break
+    
+    async def _execute_tool(self, tool_call: dict) -> str:
+        """Execute a tool call and return result"""
+        name = tool_call.get("name")
+        args_str = tool_call.get("arguments", "{}")
+        
+        try:
+            args = json.loads(args_str) if args_str else {}
+        except json.JSONDecodeError:
+            return f"Error: Invalid JSON arguments: {args_str}"
+        
+        tool = self.tools.get(name)
+        if not tool:
+            return f"Error: Unknown tool: {name}"
+        
+        if self.on_tool_call:
+            self.on_tool_call(name, args)
+        
+        result = await tool.execute(**args)
+        return result
+    
+    async def run_task(self, user_input: str) -> str:
+        """Run a task and return final response"""
+        full_response = []
+        async for chunk in self.process(user_input):
+            if chunk.content:
+                full_response.append(chunk.content)
+        return "".join(full_response)
