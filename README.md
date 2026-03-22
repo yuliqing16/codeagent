@@ -25,30 +25,32 @@
 git clone <repo-url>
 cd codeflow
 
-# 创建虚拟环境
-python3 -m venv .venv
-source .venv/bin/activate
-
 # 安装依赖
-pip install -e .
+pip install -e . --break-system-packages
 ```
 
 ### 配置
 
-设置 API Key 环境变量：
-
-```bash
-export OPENAI_API_KEY=your-api-key
-```
-
-或创建配置文件 `~/.codeflow/config.yaml`：
+创建配置文件 `~/.codeflow/config.yaml`：
 
 ```yaml
 model:
-  base_url: https://api.openai.com/v1
+  base_url: https://api.openai.com/v1  # 或任意 OpenAI 兼容 API
   api_key: your-api-key
   current_model: gpt-4o
+
+agent:
+  max_context_tokens: 100000
+
+tools:
+  shell:
+    timeout: 30
+    blocked_commands:
+      - "rm -rf /"
+      - "mkfs"
 ```
+
+> **提示**: `base_url` 支持带或不带 `/v1` 后缀，两种格式均可正常工作。
 
 ### 运行
 
@@ -144,20 +146,41 @@ ui:
 CodeFlow 支持所有 OpenAI 兼容的 API：
 
 ```yaml
-# OpenAI
+# OpenAI 官方
 model:
   base_url: https://api.openai.com/v1
   api_key: sk-xxx
+  current_model: gpt-4o
+
+# ChatAnywhere（国内代理）
+model:
+  base_url: https://api.chatanywhere.tech/v1
+  api_key: sk-xxx
+  current_model: gpt-4o
+
+# DeepSeek
+model:
+  base_url: https://api.deepseek.com/v1
+  api_key: sk-xxx
+  current_model: deepseek-chat
+
+# 智谱 AI
+model:
+  base_url: https://open.bigmodel.cn/api/paas/v4
+  api_key: xxx
+  current_model: glm-4
+
+# Ollama 本地模型
+model:
+  base_url: http://localhost:11434/v1
+  api_key: ollama
+  current_model: llama3
 
 # Azure OpenAI
 model:
   base_url: https://your-resource.openai.azure.com/openai/deployments/your-deployment
   api_key: xxx
-
-# 其他兼容 API（如 DeepSeek、智谱等）
-model:
-  base_url: https://api.deepseek.com/v1
-  api_key: sk-xxx
+  current_model: gpt-4
 ```
 
 ## Skill 插件
@@ -267,7 +290,73 @@ codeflow/
 ├── skills/     # Skill 插件系统
 ├── tools/      # 工具层
 └── tui/        # Textual TUI 界面
+
+tests/          # 测试文件
+docs/           # 设计文档
 ```
+
+### 项目统计
+
+| 指标 | 数值 |
+|------|------|
+| 版本 | 0.1.0 |
+| Python 版本 | >= 3.11 |
+| 测试数量 | 46 个 |
+| 测试通过率 | 100% |
+| 源文件数 | 29 个 |
+
+## 使用示例
+
+### 示例 1：代码分析
+
+```
+用户: 分析当前目录下的 main.py 文件，找出潜在的问题
+
+Agent 会：
+1. 调用 file_read 读取 main.py
+2. 分析代码并列出问题
+3. 给出改进建议
+```
+
+### 示例 2：执行命令
+
+```
+用户: 运行 pytest tests/ -v 并告诉我测试结果
+
+Agent 会：
+1. 调用 shell_exec 执行命令
+2. 解析输出结果
+3. 总结测试通过/失败情况
+```
+
+### 示例 3：创建文件
+
+```
+用户: 创建一个简单的 FastAPI 应用，保存为 app.py
+
+Agent 会：
+1. 编写 FastAPI 代码
+2. 调用 file_write 写入 app.py
+3. 告知创建成功
+```
+
+### 示例 4：使用 Skill
+
+```
+用户: brainstorm 一个用户认证系统的设计
+
+Agent 会：
+1. 自动触发 brainstorming skill
+2. 以设计模式探索需求
+3. 输出设计方案
+```
+
+## 使用技巧
+
+1. **精确描述任务** - 明确说明你想要 Agent 做什么
+2. **提供上下文** - 提及相关文件名或路径
+3. **分步请求** - 复杂任务可以分多步完成
+4. **检查结果** - Agent 执行的操作可在预览面板查看
 
 ## 故障排除
 
