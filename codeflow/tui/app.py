@@ -7,6 +7,7 @@ from textual.containers import Container
 from textual.binding import Binding
 
 from codeflow.config import load_settings
+from codeflow.config.settings import save_settings
 from codeflow.model.client import OpenAIClient
 from codeflow.agent.core import Agent
 from codeflow.agent.context import ContextManager
@@ -21,6 +22,14 @@ from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.tool_call import ToolCallWidget
 from codeflow.tui.screens.model_select import ModelSelectScreen
 from codeflow.skills.loader import SkillLoader
+from codeflow.commands.registry import CommandRegistry
+from codeflow.commands.base import CommandContext
+from codeflow.commands.builtin import (
+    HelpCommand, ClearCommand, AboutCommand,
+    ToolsCommand, SkillsCommand, QuitCommand,
+    ModelCommand, AuthCommand, ChatCommand,
+    ExportCommand, CompressCommand
+)
 
 
 class CodeFlowApp(App):
@@ -70,6 +79,7 @@ class CodeFlowApp(App):
         self._init_model_client()
         self._init_tools()
         self._init_agent()
+        self._init_commands()
         self._stream_buffer = ""
     
     def _init_model_client(self):
@@ -102,6 +112,21 @@ class CodeFlowApp(App):
             on_tool_end=self._on_tool_end,
             on_subagent=self._on_subagent,
         )
+    
+    def _init_commands(self):
+        """Initialize command registry"""
+        self.command_registry = CommandRegistry()
+        self.command_registry.register(HelpCommand())
+        self.command_registry.register(ClearCommand())
+        self.command_registry.register(AboutCommand())
+        self.command_registry.register(ToolsCommand())
+        self.command_registry.register(SkillsCommand())
+        self.command_registry.register(QuitCommand())
+        self.command_registry.register(ModelCommand())
+        self.command_registry.register(AuthCommand())
+        self.command_registry.register(ChatCommand())
+        self.command_registry.register(ExportCommand())
+        self.command_registry.register(CompressCommand())
     
     def _on_subagent(self, task_id: str, status: str):
         """Handle subagent progress"""
@@ -235,3 +260,37 @@ class CodeFlowApp(App):
         except Exception as e:
             chat.finish_streaming()
             chat.add_message("system", f"Error: {str(e)}")
+    
+    async def on_user_input_command_submitted(self, event: UserInput.CommandSubmitted):
+        """Handle slash command submission"""
+        chat = self.query_one("#chat-panel", ChatWidget)
+        command_text = event.text.strip()
+        
+        # Parse command
+        name, args = self.command_registry.parse(command_text)
+        
+        if name is None:
+            chat.add_message("system", "Invalid command format")
+            return
+        
+        command = self.command_registry.get(name)
+        if command is None:
+            available = [f"/{c.name}" for c in self.command_registry.list_commands()]
+            chat.add_message("system", f"Unknown command: {name}\nAvailable: {', '.join(available)}")
+            return
+        
+        # Execute command
+        ctx = CommandContext(app=self, args=args, raw_input=command_text)
+        
+        try:
+            result = await command.execute(ctx)
+            
+            if result.message:
+                chat.add_message("system", result.message)
+            
+            # Save settings if modified
+            if name in ("auth", "model"):
+                save_settings(self.settings)
+            
+        except Exception as e:
+            chat.add_message("system", f"Command error: {str(e)}")
