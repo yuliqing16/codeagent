@@ -145,6 +145,11 @@ class CodeFlowApp(App):
         self.agent.context.clear()
         self.notify("Context cleared")
     
+    def show_file_preview(self, path: str, content: str):
+        """Display a file in the preview panel"""
+        preview = self.query_one("#preview-panel", PreviewWidget)
+        preview.show_file(path, content)
+    
     async def on_user_input_submitted(self, event: UserInput.Submitted):
         """Handle user input submission"""
         chat = self.query_one("#chat-panel", ChatWidget)
