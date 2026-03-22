@@ -17,6 +17,7 @@ class ModelInfo:
 class StreamChunk:
     """Streaming response chunk"""
     content: str = ""
+    reasoning_content: str = ""  # For thinking/reasoning content
     tool_call: Optional[dict] = None
     finish_reason: Optional[str] = None
 
@@ -102,6 +103,7 @@ class OpenAIClient:
             data = json.loads(data_str)
             delta = data.get("choices", [{}])[0].get("delta", {})
             content = delta.get("content", "")
+            reasoning_content = delta.get("reasoning_content", "")
             tool_calls = delta.get("tool_calls")
             finish_reason = data.get("choices", [{}])[0].get("finish_reason")
             
@@ -116,6 +118,7 @@ class OpenAIClient:
             
             return StreamChunk(
                 content=content,
+                reasoning_content=reasoning_content,
                 tool_call=tool_call,
                 finish_reason=finish_reason
             )

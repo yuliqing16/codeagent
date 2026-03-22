@@ -48,8 +48,8 @@ class ProgressPanel(Static):
     
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        # _running: dict[call_id, (tool_name, start_time)]
-        self._running: dict[str, tuple[str, float]] = {}
+        # _running_tools: dict[call_id, (tool_name, start_time)]
+        self._running_tools: dict[str, tuple[str, float]] = {}
         # _recent: list of dicts with call info
         self._recent: list[dict] = []
         # Content widget reference
@@ -68,8 +68,8 @@ class ProgressPanel(Static):
         text.append("Running:", style=Style(bold=True))
         text.append("\n")
         
-        if self._running:
-            for call_id, (name, start_time) in self._running.items():
+        if self._running_tools:
+            for call_id, (name, start_time) in self._running_tools.items():
                 elapsed = time.time() - start_time
                 text.append(f"  ⏳ {name}", style=Style(color="#f0ad4e"))
                 text.append(f" ({elapsed:.1f}s)", style=Style(dim=True))
@@ -106,15 +106,15 @@ class ProgressPanel(Static):
     
     def add_running(self, call_id: str, name: str):
         """Add a running tool call"""
-        self._running[call_id] = (name, time.time())
+        self._running_tools[call_id] = (name, time.time())
         self._refresh_display()
     
     def mark_done(self, call_id: str, result: str, elapsed_ms: float, is_error: bool = False):
         """Mark a tool call as complete and move to recent history"""
-        if call_id not in self._running:
+        if call_id not in self._running_tools:
             return
         
-        name, _ = self._running.pop(call_id)
+        name, _ = self._running_tools.pop(call_id)
         
         # Add to recent history
         self._recent.append({
@@ -133,7 +133,7 @@ class ProgressPanel(Static):
     
     def clear(self):
         """Clear both running and recent history"""
-        self._running.clear()
+        self._running_tools.clear()
         self._recent.clear()
         self._refresh_display()
     
@@ -143,5 +143,5 @@ class ProgressPanel(Static):
     
     def _tick(self):
         """Periodic refresh callback for updating running times"""
-        if self._running:
+        if self._running_tools:
             self._refresh_display()

@@ -6,6 +6,10 @@ from codeflow.config.paths import get_skills_dir
 from codeflow.skills.base import Skill, load_skill_from_yaml
 
 
+# Builtin skills directory (relative to this file)
+_BUILTIN_SKILLS_DIR = Path(__file__).parent / "builtin"
+
+
 class SkillLoader:
     """Loads and manages skills from directories"""
     
@@ -16,6 +20,10 @@ class SkillLoader:
     
     def _init_search_paths(self):
         """Initialize skill search paths"""
+        # Builtin skills: package internal skills
+        if _BUILTIN_SKILLS_DIR.exists() and _BUILTIN_SKILLS_DIR not in self.search_paths:
+            self.search_paths.append(_BUILTIN_SKILLS_DIR)
+        
         # Global skills: ~/.codeflow/skills/
         global_dir = get_skills_dir(global_scope=True)
         if global_dir not in self.search_paths:

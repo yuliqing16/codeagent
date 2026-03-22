@@ -14,14 +14,14 @@ class UserInput(Input):
     }
     """
     
-    class Submitted(Message):
+    class MessageSubmitted(Message):
         """Posted when user submits input"""
         def __init__(self, text: str):
             super().__init__()
             self.text = text
     
-    def on_submit(self, event: Input.Submitted):
-        """Handle submit"""
+    def on_input_submitted(self, event: Input.Submitted):
+        """Handle Input.Submitted message from parent class"""
         if self.value.strip():
-            self.post_message(self.Submitted(self.value))
+            self.post_message(self.MessageSubmitted(self.value))
             self.value = ""
