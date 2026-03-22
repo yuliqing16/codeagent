@@ -74,7 +74,7 @@ class CodeFlowApp(App):
     
     def __init__(self, debug: bool = False):
         super().__init__()
-        self.debug = debug
+        self._debug_mode = debug
         self.settings = load_settings()
         self.session_manager = SessionManager()
         self._tool_call_widgets: dict[str, ToolCallWidget] = {}
