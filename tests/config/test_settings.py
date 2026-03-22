@@ -42,6 +42,30 @@ def test_load_settings_from_file():
 from codeflow.config.settings import save_settings, ModelSettings
 
 
+def test_retry_settings_defaults():
+    """Test RetrySettings has correct default values"""
+    from codeflow.config.settings import RetrySettings
+    
+    settings = RetrySettings()
+    assert settings.max_attempts == 10
+    assert settings.initial_wait == 1.0
+    assert settings.max_wait == 60.0
+    assert settings.jitter == 5.0
+    assert settings.retry_on_timeout is True
+    assert settings.retry_on_429 is True
+    assert settings.retry_on_5xx is True
+    assert settings.retry_on_network is True
+
+
+def test_settings_includes_retry():
+    """Test Settings includes retry configuration"""
+    from codeflow.config.settings import Settings
+    
+    settings = Settings()
+    assert hasattr(settings, 'retry')
+    assert settings.retry.max_attempts == 10
+
+
 def test_save_settings():
     """Test saving settings to file"""
     with tempfile.TemporaryDirectory() as tmpdir:

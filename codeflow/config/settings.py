@@ -20,6 +20,18 @@ class AgentSettings(BaseModel):
     require_tool_confirm: bool = False
 
 
+class RetrySettings(BaseModel):
+    """Retry configuration for API calls"""
+    max_attempts: int = 10
+    initial_wait: float = 1.0
+    max_wait: float = 60.0
+    jitter: float = 5.0
+    retry_on_timeout: bool = True
+    retry_on_429: bool = True
+    retry_on_5xx: bool = True
+    retry_on_network: bool = True
+
+
 class ShellToolSettings(BaseModel):
     timeout: int = 30
     blocked_commands: list[str] = Field(default_factory=lambda: ["rm -rf /", "mkfs"])
@@ -45,6 +57,7 @@ class Settings(BaseModel):
     tools: ToolSettings = Field(default_factory=ToolSettings)
     ui: UISettings = Field(default_factory=UISettings)
     subagent: SubAgentSettings = Field(default_factory=SubAgentSettings)
+    retry: RetrySettings = Field(default_factory=RetrySettings)
 
 
 DEFAULT_CONFIG = """# CodeFlow Configuration
@@ -72,6 +85,16 @@ ui:
 subagent:
   max_concurrent: 3
   default_timeout: 300
+
+retry:
+  max_attempts: 10
+  initial_wait: 1.0
+  max_wait: 60.0
+  jitter: 5.0
+  retry_on_timeout: true
+  retry_on_429: true
+  retry_on_5xx: true
+  retry_on_network: true
 """
 
 
