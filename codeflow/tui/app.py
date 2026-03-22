@@ -1,12 +1,21 @@
 """Main TUI application"""
 
+import asyncio
 from textual.app import App
-from textual.widgets import Header, Footer
+from textual.widgets import Header, Footer, Static
 from textual.containers import Container
 from textual.binding import Binding
 
+from codeflow.config import load_settings
+from codeflow.model.client import OpenAIClient
+from codeflow.agent.core import Agent
+from codeflow.agent.context import ContextManager
+from codeflow.tools.registry import ToolRegistry
+from codeflow.tools.file_ops import FileReadTool, FileWriteTool, FileListTool
+from codeflow.tools.shell import ShellExecTool
 from codeflow.tui.widgets.chat import ChatWidget
 from codeflow.tui.widgets.input import UserInput
+from codeflow.tui.screens.model_select import ModelSelectScreen
 
 
 class CodeFlowApp(App):
@@ -50,40 +59,116 @@ class CodeFlowApp(App):
     
     def __init__(self):
         super().__init__()
-        self.model_client = None
-        self.agent = None
+        self.settings = load_settings()
+        self._init_model_client()
+        self._init_tools()
+        self._init_agent()
+        self._stream_buffer = ""
+    
+    def _init_model_client(self):
+        """Initialize model client"""
+        self.model_client = OpenAIClient(
+            base_url=self.settings.model.base_url,
+            api_key=self.settings.model.api_key
+        )
+        self.model_client.current_model = self.settings.model.current_model
+    
+    def _init_tools(self):
+        """Initialize tool registry"""
+        self.tools = ToolRegistry()
+        self.tools.register(FileReadTool())
+        self.tools.register(FileWriteTool())
+        self.tools.register(FileListTool())
+        self.tools.register(ShellExecTool(
+            timeout=self.settings.tools.shell.timeout,
+            blocked_commands=self.settings.tools.shell.blocked_commands
+        ))
+    
+    def _init_agent(self):
+        """Initialize agent"""
+        self.agent = Agent(
+            model_client=self.model_client,
+            tools=self.tools,
+            on_stream=self._on_stream,
+            on_tool_call=self._on_tool_call
+        )
     
     def compose(self):
         yield Header()
         with Container(id="main-container"):
             yield ChatWidget(id="chat-panel", classes="panel")
-            yield Container(id="progress-panel", classes="panel")
-            yield Container(id="preview-panel", classes="panel")
-            yield Container(id="control-panel", classes="panel")
+            yield Container(
+                Static("Progress Panel", id="progress-content"),
+                id="progress-panel", classes="panel"
+            )
+            yield Container(
+                Static("Preview Panel", id="preview-content"),
+                id="preview-panel", classes="panel"
+            )
+            yield Container(
+                Static("Control Panel", id="control-content"),
+                id="control-panel", classes="panel"
+            )
         yield UserInput(placeholder="Type a message...")
         yield Footer()
     
+    def _on_stream(self, content: str):
+        """Handle streaming content from agent"""
+        self._stream_buffer += content
+    
+    def _on_tool_call(self, name: str, args: dict):
+        """Handle tool call notification"""
+        self.notify(f"Tool: {name}")
+    
     def action_select_model(self):
-        self.notify("Model selection not implemented yet")
+        """Open model selection dialog"""
+        self.push_screen(ModelSelectScreen(self.model_client))
     
     def action_manage_skills(self):
+        """Open skills management"""
         self.notify("Skills management not implemented yet")
     
     def action_clear_context(self):
+        """Clear conversation context"""
         chat = self.query_one("#chat-panel", ChatWidget)
         chat.clear()
-        if self.agent:
-            self.agent.context.clear()
+        self.agent.context.clear()
         self.notify("Context cleared")
     
     async def on_user_input_submitted(self, event: UserInput.Submitted):
-        """Handle user input"""
+        """Handle user input submission"""
         chat = self.query_one("#chat-panel", ChatWidget)
-        chat.add_message("user", event.text)
+        user_text = event.text.strip()
         
-        if not self.model_client or not self.model_client.current_model:
-            self.notify("Please select a model first (M)", severity="warning")
+        if not user_text:
             return
         
-        # Placeholder - actual agent processing in Task 11
-        chat.add_message("assistant", "Agent response will be here after integration...")
+        chat.add_message("user", user_text)
+        
+        if not self.model_client.api_key:
+            chat.add_message("system", "Error: No API key configured. Set OPENAI_API_KEY environment variable.")
+            return
+        
+        if not self.model_client.current_model:
+            chat.add_message("system", "Error: No model selected. Press 'M' to select a model.")
+            return
+        
+        # Process with agent
+        self._stream_buffer = ""
+        
+        try:
+            async for chunk in self.agent.process(user_text):
+                # Streaming updates handled by callback
+                pass
+            
+            # Display final response
+            if self._stream_buffer:
+                chat.add_message("assistant", self._stream_buffer)
+            else:
+                # Check for tool calls in context
+                last_msg = self.agent.context.messages[-1] if self.agent.context.messages else None
+                if last_msg and last_msg.role == "tool":
+                    chat.add_message("assistant", f"Tool executed. See context for details.")
+        
+        except Exception as e:
+            chat.add_message("system", f"Error: {str(e)}")
