@@ -5,6 +5,9 @@ from typing import AsyncIterator, Optional, Callable
 from codeflow.agent.context import ContextManager
 from codeflow.model.client import OpenAIClient, StreamChunk
 from codeflow.tools.registry import ToolRegistry
+from codeflow.skills.base import Skill
+from codeflow.skills.loader import SkillLoader
+from codeflow.agent.subagent import SubAgent, SubAgentConfig
 
 
 class Agent:
@@ -17,12 +20,17 @@ class Agent:
         tools: Optional[ToolRegistry] = None,
         on_stream: Optional[Callable[[str], None]] = None,
         on_tool_call: Optional[Callable[[str, dict], None]] = None,
+        skills: Optional[SkillLoader] = None,
+        on_subagent: Optional[Callable[[str, str], None]] = None,
     ):
         self.model_client = model_client
         self.context = context or ContextManager()
         self.tools = tools or ToolRegistry()
         self.on_stream = on_stream
         self.on_tool_call = on_tool_call
+        self.skills = skills or SkillLoader()
+        self.skills.load_all()
+        self.on_subagent = on_subagent
     
     async def process(self, user_input: str) -> AsyncIterator[StreamChunk]:
         """Process a user message and yield response chunks"""
@@ -96,3 +104,37 @@ class Agent:
             if chunk.content:
                 full_response.append(chunk.content)
         return "".join(full_response)
+    
+    async def execute_skill(self, skill_name: str, input_text: str) -> str:
+        """Execute a skill, optionally as a subagent"""
+        skill = self.skills.get(skill_name)
+        if not skill:
+            return f"Error: Skill '{skill_name}' not found"
+        
+        if skill.config.as_subagent:
+            # Run as subagent
+            config = SubAgentConfig(
+                system_prompt=skill.get_system_prompt(input=input_text),
+                tools=skill.config.allowed_tools if skill.config.allowed_tools else None,
+                max_turns=skill.config.max_turns,
+                timeout=skill.config.timeout,
+            )
+            
+            subagent = SubAgent(
+                task_id=f"skill-{skill_name}",
+                model_client=self.model_client,
+                tool_registry=self.tools,
+                config=config,
+                on_progress=self.on_subagent,
+            )
+            
+            result = await subagent.run(input_text)
+            return result.content if result.success else f"Error: {result.error}"
+        else:
+            # Inject prompt directly
+            self.context.add_message("system", skill.get_system_prompt(input=input_text))
+            return "Skill prompt injected into context"
+    
+    def list_skills(self) -> list[str]:
+        """List available skills"""
+        return self.skills.list_names()

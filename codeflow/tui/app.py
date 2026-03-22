@@ -15,7 +15,9 @@ from codeflow.tools.file_ops import FileReadTool, FileWriteTool, FileListTool
 from codeflow.tools.shell import ShellExecTool
 from codeflow.tui.widgets.chat import ChatWidget
 from codeflow.tui.widgets.input import UserInput
+from codeflow.tui.widgets.preview import PreviewWidget
 from codeflow.tui.screens.model_select import ModelSelectScreen
+from codeflow.skills.loader import SkillLoader
 
 
 class CodeFlowApp(App):
@@ -89,9 +91,15 @@ class CodeFlowApp(App):
         self.agent = Agent(
             model_client=self.model_client,
             tools=self.tools,
+            skills=SkillLoader(),
             on_stream=self._on_stream,
-            on_tool_call=self._on_tool_call
+            on_tool_call=self._on_tool_call,
+            on_subagent=self._on_subagent,
         )
+    
+    def _on_subagent(self, task_id: str, status: str):
+        """Handle subagent progress"""
+        self.notify(f"SubAgent [{task_id}]: {status}")
     
     def compose(self):
         yield Header()
@@ -101,10 +109,7 @@ class CodeFlowApp(App):
                 Static("Progress Panel", id="progress-content"),
                 id="progress-panel", classes="panel"
             )
-            yield Container(
-                Static("Preview Panel", id="preview-content"),
-                id="preview-panel", classes="panel"
-            )
+            yield PreviewWidget(id="preview-panel", classes="panel")
             yield Container(
                 Static("Control Panel", id="control-content"),
                 id="control-panel", classes="panel"
@@ -125,8 +130,13 @@ class CodeFlowApp(App):
         self.push_screen(ModelSelectScreen(self.model_client))
     
     def action_manage_skills(self):
-        """Open skills management"""
-        self.notify("Skills management not implemented yet")
+        """Show available skills"""
+        skills = self.agent.list_skills()
+        if skills:
+            skill_list = "\n".join(f"- {name}" for name in skills)
+            self.notify(f"Available skills:\n{skill_list}")
+        else:
+            self.notify("No skills loaded")
     
     def action_clear_context(self):
         """Clear conversation context"""
