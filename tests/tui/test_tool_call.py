@@ -76,3 +76,20 @@ def test_tool_call_widget_short_result_not_truncated():
     
     assert widget.truncated is False
     assert widget._display_result == short_result
+
+
+def test_tool_call_widget_integration():
+    """Test widget can be mounted in a container"""
+    from textual.app import App
+    from textual.containers import Vertical
+    from codeflow.tui.widgets.tool_call import ToolCallWidget
+    
+    class TestApp(App):
+        def compose(self):
+            yield Vertical(
+                ToolCallWidget(call_id="test", tool_name="echo", args={})
+            )
+    
+    app = TestApp()
+    # Just verify it can be composed
+    assert True

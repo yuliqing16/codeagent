@@ -17,6 +17,8 @@ from codeflow.tools.shell import ShellExecTool
 from codeflow.tui.widgets.chat import ChatWidget
 from codeflow.tui.widgets.input import UserInput
 from codeflow.tui.widgets.preview import PreviewWidget
+from codeflow.tui.widgets.progress import ProgressPanel
+from codeflow.tui.widgets.tool_call import ToolCallWidget
 from codeflow.tui.screens.model_select import ModelSelectScreen
 from codeflow.skills.loader import SkillLoader
 
@@ -64,6 +66,7 @@ class CodeFlowApp(App):
         super().__init__()
         self.settings = load_settings()
         self.session_manager = SessionManager()
+        self._tool_call_widgets: dict[str, ToolCallWidget] = {}
         self._init_model_client()
         self._init_tools()
         self._init_agent()
@@ -95,7 +98,8 @@ class CodeFlowApp(App):
             tools=self.tools,
             skills=SkillLoader(),
             on_stream=self._on_stream,
-            on_tool_call=self._on_tool_call,
+            on_tool_start=self._on_tool_start,
+            on_tool_end=self._on_tool_end,
             on_subagent=self._on_subagent,
         )
     
@@ -107,10 +111,7 @@ class CodeFlowApp(App):
         yield Header()
         with Container(id="main-container"):
             yield ChatWidget(id="chat-panel", classes="panel")
-            yield Container(
-                Static("Progress Panel", id="progress-content"),
-                id="progress-panel", classes="panel"
-            )
+            yield ProgressPanel(id="progress-panel", classes="panel")
             yield PreviewWidget(id="preview-panel", classes="panel")
             yield Container(
                 Static("Control Panel", id="control-content"),
@@ -123,9 +124,32 @@ class CodeFlowApp(App):
         """Handle streaming content from agent"""
         self._stream_buffer += content
     
-    def _on_tool_call(self, name: str, args: dict):
-        """Handle tool call notification"""
-        self.notify(f"Tool: {name}")
+    def _on_tool_start(self, name: str, args: dict, call_id: str):
+        """Handle tool call start"""
+        # Add to Chat
+        chat = self.query_one("#chat-panel", ChatWidget)
+        widget = ToolCallWidget(call_id=call_id, tool_name=name, args=args)
+        self._tool_call_widgets[call_id] = widget
+        chat.mount(widget)
+        chat.scroll_end(animate=False)
+        
+        # Add to ProgressPanel
+        progress = self.query_one("#progress-panel", ProgressPanel)
+        progress.add_running(call_id, name)
+    
+    def _on_tool_end(self, name: str, result: str, elapsed_ms: float, call_id: str):
+        """Handle tool call end"""
+        # Update ToolCallWidget
+        if call_id in self._tool_call_widgets:
+            widget = self._tool_call_widgets[call_id]
+            is_error = result.startswith("Error:")
+            widget.set_result(result, elapsed_ms, is_error=is_error)
+            del self._tool_call_widgets[call_id]
+        
+        # Update ProgressPanel
+        progress = self.query_one("#progress-panel", ProgressPanel)
+        is_error = result.startswith("Error:")
+        progress.mark_done(call_id, result, elapsed_ms, is_error=is_error)
     
     def action_select_model(self):
         """Open model selection dialog"""
@@ -158,7 +182,7 @@ class CodeFlowApp(App):
         preview = self.query_one("#preview-panel", PreviewWidget)
         preview.show_file(path, content)
     
-    async def on_user_input_submitted(self, event: UserInput.Submitted):
+    async def on_user_input_message_submitted(self, event: UserInput.MessageSubmitted):
         """Handle user input submission"""
         chat = self.query_one("#chat-panel", ChatWidget)
         user_text = event.text.strip()
@@ -181,24 +205,33 @@ class CodeFlowApp(App):
             chat.add_message("system", "Error: No model selected. Press 'M' to select a model.")
             return
         
-        # Process with agent
+        # Start streaming message
+        streaming = chat.start_streaming()
         self._stream_buffer = ""
+        self._thinking_buffer = ""
         
         try:
             async for chunk in self.agent.process(user_text):
-                # Streaming updates handled by callback
-                pass
+                # Handle reasoning/thinking content
+                if chunk.reasoning_content:
+                    self._thinking_buffer += chunk.reasoning_content
+                    streaming.update_thinking(self._thinking_buffer)
+                    chat.scroll_end(animate=False)
+                
+                # Handle main content
+                if chunk.content:
+                    self._stream_buffer += chunk.content
+                    streaming.update_content(self._stream_buffer)
+                    chat.scroll_end(animate=False)
             
-            # Display final response
+            # Finalize streaming
+            chat.finish_streaming()
+            
+            # Save to session
             if self._stream_buffer:
-                chat.add_message("assistant", self._stream_buffer)
                 self.session_manager.add_message("assistant", self._stream_buffer)
                 self.session_manager.save_session()  # Auto-save
-            else:
-                # Check for tool calls in context
-                last_msg = self.agent.context.messages[-1] if self.agent.context.messages else None
-                if last_msg and last_msg.role == "tool":
-                    chat.add_message("assistant", f"Tool executed. See context for details.")
         
         except Exception as e:
+            chat.finish_streaming()
             chat.add_message("system", f"Error: {str(e)}")

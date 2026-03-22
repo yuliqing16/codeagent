@@ -1,9 +1,11 @@
 """Chat display widget"""
 
 from textual.widgets import Static
-from textual.containers import ScrollableContainer
+from textual.containers import ScrollableContainer, Vertical
 from rich.text import Text
 from rich.markdown import Markdown
+from rich.panel import Panel
+from rich.style import Style
 
 
 class MessageWidget(Static):
@@ -23,12 +25,109 @@ class MessageWidget(Static):
         yield Static(Markdown(self.content))
 
 
+class StreamingMessageWidget(Static):
+    """A streaming message widget that updates in real-time"""
+    
+    DEFAULT_CSS = """
+    StreamingMessageWidget {
+        height: auto;
+    }
+    
+    StreamingMessageWidget .thinking {
+        color: #888888;
+        background: #1a1a2e;
+        text-style: italic;
+        padding: 1;
+        margin-top: 1;
+        margin-bottom: 1;
+    }
+    
+    StreamingMessageWidget .content {
+        padding: 1;
+    }
+    """
+    
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._thinking_content = ""
+        self._content = ""
+        self._thinking_widget: Static | None = None
+        self._content_widget: Static | None = None
+        self._header_widget: Static | None = None
+        self._finalized = False
+    
+    def compose(self):
+        # Header with icon
+        header = Text("🤖 Assistant", style="bold green")
+        self._header_widget = Static(header)
+        yield self._header_widget
+        
+        # Thinking panel (hidden initially)
+        thinking_text = Text("", style="dim italic")
+        self._thinking_widget = Static(thinking_text, classes="thinking")
+        self._thinking_widget.display = False
+        yield self._thinking_widget
+        
+        # Content area
+        self._content_widget = Static("", classes="content")
+        yield self._content_widget
+    
+    def update_thinking(self, text: str):
+        """Update thinking content"""
+        if self._finalized:
+            return
+        self._thinking_content = text
+        if text:
+            self._thinking_widget.display = True
+            # Use a panel-like format for thinking
+            panel_text = Text()
+            panel_text.append("💭 Thinking...\n", style="bold dim")
+            panel_text.append(text, style="dim italic")
+            self._thinking_widget.update(panel_text)
+    
+    def update_content(self, text: str):
+        """Update main content"""
+        if self._finalized:
+            return
+        self._content = text
+        if text:
+            self._content_widget.update(Markdown(text))
+    
+    def append_thinking(self, chunk: str):
+        """Append to thinking content"""
+        self.update_thinking(self._thinking_content + chunk)
+    
+    def append_content(self, chunk: str):
+        """Append to main content"""
+        self.update_content(self._content + chunk)
+    
+    def finalize(self):
+        """Finalize the message, hiding thinking if empty"""
+        self._finalized = True
+        if not self._thinking_content:
+            self._thinking_widget.display = False
+        # Update header to show completion
+        header = Text("🤖 Assistant", style="bold green")
+        if self._thinking_content:
+            header.append(" ✓", style="green")
+        self._header_widget.update(header)
+    
+    def get_thinking(self) -> str:
+        """Get thinking content"""
+        return self._thinking_content
+    
+    def get_content(self) -> str:
+        """Get main content"""
+        return self._content
+
+
 class ChatWidget(ScrollableContainer):
     """Chat history display"""
     
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self._messages: list[tuple[str, str]] = []
+        self._streaming_widget: StreamingMessageWidget | None = None
     
     def add_message(self, role: str, content: str):
         """Add a message to the chat"""
@@ -37,8 +136,39 @@ class ChatWidget(ScrollableContainer):
         self.mount(msg_widget)
         self.scroll_end(animate=False)
     
+    def start_streaming(self) -> StreamingMessageWidget:
+        """Start a new streaming message"""
+        self._streaming_widget = StreamingMessageWidget()
+        self.mount(self._streaming_widget)
+        self.scroll_end(animate=False)
+        return self._streaming_widget
+    
+    def get_streaming_widget(self) -> StreamingMessageWidget | None:
+        """Get current streaming widget"""
+        return self._streaming_widget
+    
+    def finish_streaming(self):
+        """Finish current streaming message"""
+        if self._streaming_widget:
+            self._streaming_widget.finalize()
+            # Save to messages
+            content = self._streaming_widget.get_content()
+            thinking = self._streaming_widget.get_thinking()
+            if thinking:
+                full_content = f"[Thinking]\n{thinking}\n\n[Response]\n{content}"
+            else:
+                full_content = content
+            self._messages.append(("assistant", full_content))
+            self._streaming_widget = None
+    
+    def add_tool_call(self, widget: "ToolCallWidget"):
+        """Add a tool call widget to the chat"""
+        self.mount(widget)
+        self.scroll_end(animate=False)
+    
     def clear(self):
         """Clear all messages"""
         self._messages.clear()
+        self._streaming_widget = None
         for child in list(self.children):
             child.remove()
