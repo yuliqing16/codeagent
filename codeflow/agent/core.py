@@ -1,6 +1,7 @@
 """Agent core - main orchestration logic"""
 
 import json
+import time
 from typing import AsyncIterator, Optional, Callable
 from codeflow.agent.context import ContextManager
 from codeflow.model.client import OpenAIClient, StreamChunk
@@ -20,6 +21,8 @@ class Agent:
         tools: Optional[ToolRegistry] = None,
         on_stream: Optional[Callable[[str], None]] = None,
         on_tool_call: Optional[Callable[[str, dict], None]] = None,
+        on_tool_start: Optional[Callable[[str, dict, str], None]] = None,
+        on_tool_end: Optional[Callable[[str, str, float, str], None]] = None,
         skills: Optional[SkillLoader] = None,
         on_subagent: Optional[Callable[[str, str], None]] = None,
     ):
@@ -28,6 +31,8 @@ class Agent:
         self.tools = tools or ToolRegistry()
         self.on_stream = on_stream
         self.on_tool_call = on_tool_call
+        self.on_tool_start = on_tool_start
+        self.on_tool_end = on_tool_end
         self.skills = skills or SkillLoader()
         self.skills.load_all()
         self.on_subagent = on_subagent
@@ -43,11 +48,20 @@ class Agent:
             current_tool_call = None
             tool_call_buffer = ""
             last_chunk = None
+            full_content = ""
+            full_reasoning = ""
             
             async for chunk in self.model_client.stream(messages, tools=tool_specs):
                 last_chunk = chunk
+                
+                # Stream reasoning content (thinking)
+                if chunk.reasoning_content:
+                    full_reasoning += chunk.reasoning_content
+                    yield chunk
+                
                 # Stream content
                 if chunk.content:
+                    full_content += chunk.content
                     if self.on_stream:
                         self.on_stream(chunk.content)
                     yield chunk
@@ -73,14 +87,15 @@ class Agent:
                     break
             else:
                 # No tool call, we're done
-                if last_chunk and last_chunk.content:
-                    self.context.add_message("assistant", last_chunk.content)
+                if full_content:
+                    self.context.add_message("assistant", full_content)
                 break
     
     async def _execute_tool(self, tool_call: dict) -> str:
         """Execute a tool call and return result"""
         name = tool_call.get("name")
         args_str = tool_call.get("arguments", "{}")
+        call_id = tool_call.get("id", f"{name}-{time.time()}")
         
         try:
             args = json.loads(args_str) if args_str else {}
@@ -91,10 +106,23 @@ class Agent:
         if not tool:
             return f"Error: Unknown tool: {name}"
         
+        # Call on_tool_start callback
+        if self.on_tool_start:
+            self.on_tool_start(name, args, call_id)
+        
+        # Keep legacy callback for backward compatibility
         if self.on_tool_call:
             self.on_tool_call(name, args)
         
+        # Measure execution time
+        start_time = time.perf_counter()
         result = await tool.execute(**args)
+        elapsed_ms = (time.perf_counter() - start_time) * 1000
+        
+        # Call on_tool_end callback
+        if self.on_tool_end:
+            self.on_tool_end(name, result, elapsed_ms, call_id)
+        
         return result
     
     async def run_task(self, user_input: str) -> str:

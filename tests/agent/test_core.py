@@ -60,3 +60,101 @@ async def test_agent_tool_call():
     
     async for _ in agent.process("Do something"):
         pass
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_start_callback():
+    """Test on_tool_start callback is invoked with correct parameters"""
+    from codeflow.tools.base import BaseTool
+    
+    class MockTool(BaseTool):
+        name = "echo"
+        description = "Echo input"
+        parameters = {
+            "type": "object",
+            "properties": {
+                "message": {"type": "string"}
+            }
+        }
+        
+        async def execute(self, message: str):
+            return message
+    
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    
+    start_calls = []
+    
+    def on_start(name, args, call_id):
+        start_calls.append((name, args, call_id))
+    
+    call_count = 0
+    
+    async def mock_stream(*args, **kwargs):
+        from codeflow.model.client import StreamChunk
+        nonlocal call_count
+        if call_count == 0:
+            call_count += 1
+            yield StreamChunk(tool_call={"id": "call-123", "name": "echo", "arguments": '{"message": "hello"}'}, finish_reason="tool_calls")
+        else:
+            yield StreamChunk(content="Done!", finish_reason="stop")
+    
+    mock_client.stream = mock_stream
+    
+    agent = Agent(model_client=mock_client, on_tool_start=on_start)
+    agent.tools.register(MockTool())
+    
+    async for _ in agent.process("test"):
+        pass
+    
+    assert len(start_calls) == 1
+    assert start_calls[0][0] == "echo"
+    assert start_calls[0][1] == {"message": "hello"}
+    assert start_calls[0][2] == "call-123"
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_end_callback():
+    """Test on_tool_end callback is invoked with result and timing"""
+    from codeflow.tools.base import BaseTool
+    
+    class MockTool(BaseTool):
+        name = "echo"
+        description = "Echo input"
+        parameters = {"type": "object", "properties": {}}
+        
+        async def execute(self, **kwargs):
+            return "result-data"
+    
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    
+    end_calls = []
+    
+    def on_end(name, result, elapsed_ms, call_id):
+        end_calls.append((name, result, elapsed_ms, call_id))
+    
+    call_count = 0
+    
+    async def mock_stream(*args, **kwargs):
+        from codeflow.model.client import StreamChunk
+        nonlocal call_count
+        if call_count == 0:
+            call_count += 1
+            yield StreamChunk(tool_call={"id": "call-456", "name": "echo", "arguments": '{}'}, finish_reason="tool_calls")
+        else:
+            yield StreamChunk(content="Done!", finish_reason="stop")
+    
+    mock_client.stream = mock_stream
+    
+    agent = Agent(model_client=mock_client, on_tool_end=on_end)
+    agent.tools.register(MockTool())
+    
+    async for _ in agent.process("test"):
+        pass
+    
+    assert len(end_calls) == 1
+    assert end_calls[0][0] == "echo"
+    assert end_calls[0][1] == "result-data"
+    assert end_calls[0][2] > 0  # elapsed_ms should be positive
+    assert end_calls[0][3] == "call-456"
