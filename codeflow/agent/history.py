@@ -1,0 +1,187 @@
+"""Session history persistence"""
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+from dataclasses import dataclass, asdict
+from codeflow.config.paths import get_global_config_dir
+
+
+@dataclass
+class SessionMessage:
+    """A saved message"""
+    role: str
+    content: str
+    timestamp: str = ""
+
+
+@dataclass
+class SessionFile:
+    """A saved file context"""
+    path: str
+    content: str
+    last_modified: float
+
+
+@dataclass
+class Session:
+    """A saved session"""
+    id: str
+    created_at: str
+    updated_at: str
+    messages: list[SessionMessage]
+    files: list[SessionFile]
+    model: str
+    title: str = ""
+
+
+class SessionManager:
+    """Manages session persistence"""
+    
+    def __init__(self, max_sessions: int = 50):
+        self.history_dir = get_global_config_dir() / "history"
+        self.history_dir.mkdir(parents=True, exist_ok=True)
+        self.max_sessions = max_sessions
+        self._current_session: Optional[Session] = None
+    
+    def create_session(self, model: str = "") -> Session:
+        """Create a new session"""
+        now = datetime.now().isoformat()
+        session_id = now.replace(":", "-").replace(".", "-")
+        
+        self._current_session = Session(
+            id=session_id,
+            created_at=now,
+            updated_at=now,
+            messages=[],
+            files=[],
+            model=model,
+            title="",
+        )
+        return self._current_session
+    
+    def get_current_session(self) -> Optional[Session]:
+        """Get the current session"""
+        return self._current_session
+    
+    def save_session(self, session: Session = None):
+        """Save session to disk"""
+        session = session or self._current_session
+        if not session:
+            return
+        
+        session.updated_at = datetime.now().isoformat()
+        
+        # Auto-generate title from first user message
+        if not session.title and session.messages:
+            for msg in session.messages:
+                if msg.role == "user":
+                    session.title = msg.content[:50] + ("..." if len(msg.content) > 50 else "")
+                    break
+        
+        filepath = self.history_dir / f"{session.id}.json"
+        with open(filepath, "w") as f:
+            json.dump(asdict(session), f, indent=2)
+    
+    def load_session(self, session_id: str) -> Optional[Session]:
+        """Load a session by ID"""
+        filepath = self.history_dir / f"{session_id}.json"
+        if not filepath.exists():
+            return None
+        
+        with open(filepath) as f:
+            data = json.load(f)
+        
+        session = Session(
+            id=data["id"],
+            created_at=data["created_at"],
+            updated_at=data["updated_at"],
+            messages=[SessionMessage(**m) for m in data.get("messages", [])],
+            files=[SessionFile(**f) for f in data.get("files", [])],
+            model=data.get("model", ""),
+            title=data.get("title", ""),
+        )
+        self._current_session = session
+        return session
+    
+    def list_sessions(self) -> list[dict]:
+        """List all saved sessions (metadata only)"""
+        sessions = []
+        for filepath in sorted(self.history_dir.glob("*.json"), reverse=True):
+            try:
+                with open(filepath) as f:
+                    data = json.load(f)
+                sessions.append({
+                    "id": data["id"],
+                    "title": data.get("title", "Untitled"),
+                    "created_at": data["created_at"],
+                    "updated_at": data["updated_at"],
+                    "model": data.get("model", ""),
+                    "message_count": len(data.get("messages", [])),
+                })
+            except (json.JSONDecodeError, KeyError):
+                continue
+        
+        return sessions[:self.max_sessions]
+    
+    def delete_session(self, session_id: str) -> bool:
+        """Delete a session"""
+        filepath = self.history_dir / f"{session_id}.json"
+        if filepath.exists():
+            filepath.unlink()
+            if self._current_session and self._current_session.id == session_id:
+                self._current_session = None
+            return True
+        return False
+    
+    def cleanup_old_sessions(self):
+        """Remove sessions beyond the max limit"""
+        sessions = self.list_sessions()
+        if len(sessions) > self.max_sessions:
+            for session in sessions[self.max_sessions:]:
+                self.delete_session(session["id"])
+    
+    def add_message(self, role: str, content: str):
+        """Add a message to current session"""
+        if not self._current_session:
+            self.create_session()
+        
+        self._current_session.messages.append(SessionMessage(
+            role=role,
+            content=content,
+            timestamp=datetime.now().isoformat(),
+        ))
+    
+    def add_file(self, path: str, content: str, last_modified: float = 0):
+        """Add a file to current session"""
+        if not self._current_session:
+            self.create_session()
+        
+        # Check if file already exists
+        for f in self._current_session.files:
+            if f.path == path:
+                f.content = content
+                f.last_modified = last_modified
+                return
+        
+        self._current_session.files.append(SessionFile(
+            path=path,
+            content=content,
+            last_modified=last_modified,
+        ))
+    
+    def restore_to_context(self, context_manager) -> int:
+        """Restore current session to a ContextManager"""
+        if not self._current_session:
+            return 0
+        
+        count = 0
+        for msg in self._current_session.messages:
+            context_manager.add_message(msg.role, msg.content)
+            count += 1
+        
+        for file in self._current_session.files:
+            context_manager.add_file(file.path, file.content, file.last_modified)
+        
+        return count

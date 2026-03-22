@@ -10,6 +10,7 @@ from codeflow.config import load_settings
 from codeflow.model.client import OpenAIClient
 from codeflow.agent.core import Agent
 from codeflow.agent.context import ContextManager
+from codeflow.agent.history import SessionManager
 from codeflow.tools.registry import ToolRegistry
 from codeflow.tools.file_ops import FileReadTool, FileWriteTool, FileListTool
 from codeflow.tools.shell import ShellExecTool
@@ -62,6 +63,7 @@ class CodeFlowApp(App):
     def __init__(self):
         super().__init__()
         self.settings = load_settings()
+        self.session_manager = SessionManager()
         self._init_model_client()
         self._init_tools()
         self._init_agent()
@@ -139,11 +141,17 @@ class CodeFlowApp(App):
             self.notify("No skills loaded")
     
     def action_clear_context(self):
-        """Clear conversation context"""
+        """Clear conversation context and start new session"""
         chat = self.query_one("#chat-panel", ChatWidget)
         chat.clear()
         self.agent.context.clear()
-        self.notify("Context cleared")
+        
+        # Save current session and start new one
+        if self.session_manager.get_current_session():
+            self.session_manager.save_session()
+        self.session_manager.create_session(model=self.model_client.current_model)
+        
+        self.notify("Context cleared, new session started")
     
     def show_file_preview(self, path: str, content: str):
         """Display a file in the preview panel"""
@@ -158,7 +166,12 @@ class CodeFlowApp(App):
         if not user_text:
             return
         
+        # Ensure session exists
+        if not self.session_manager.get_current_session():
+            self.session_manager.create_session(model=self.model_client.current_model)
+        
         chat.add_message("user", user_text)
+        self.session_manager.add_message("user", user_text)
         
         if not self.model_client.api_key:
             chat.add_message("system", "Error: No API key configured. Set OPENAI_API_KEY environment variable.")
@@ -179,6 +192,8 @@ class CodeFlowApp(App):
             # Display final response
             if self._stream_buffer:
                 chat.add_message("assistant", self._stream_buffer)
+                self.session_manager.add_message("assistant", self._stream_buffer)
+                self.session_manager.save_session()  # Auto-save
             else:
                 # Check for tool calls in context
                 last_msg = self.agent.context.messages[-1] if self.agent.context.messages else None
