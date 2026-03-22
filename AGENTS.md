@@ -4,6 +4,13 @@
 
 基于 Python 和 Textual 的终端 TUI 代码代理工具，支持 OpenAI 兼容 API、工具调用、Skill 插件、SubAgent 并行执行。
 
+## 开发规则
+
+1. **TDD驱动**：修改代码前先补充测试用例
+2. **运行测试**：开发完成后运行 `pytest tests/ -v`
+3. **验证启动**：必须 `python3 -m codeflow` 运行正常
+4. **依赖管理**：缺少依赖修改 `pyproject.toml`，禁止单独安装
+
 ## 架构
 
 ```
