@@ -1,6 +1,9 @@
 import pytest
 import json
+import httpx
+from unittest.mock import AsyncMock, patch, MagicMock
 from codeflow.model.client import OpenAIClient, ModelInfo, StreamChunk
+from codeflow.config.settings import RetrySettings
 
 
 @pytest.mark.asyncio
@@ -163,3 +166,76 @@ class TestParseChunk:
         data = json.dumps({"choices": []})
         chunk = client._parse_chunk(data)
         assert chunk is None  # IndexError is caught
+
+
+class TestRetryMechanism:
+    """Tests for API retry mechanism"""
+
+    @pytest.mark.asyncio
+    async def test_timeout_triggers_retry(self):
+        """Test that timeout exception triggers retry"""
+        client = OpenAIClient("https://api.test.com", "test-key")
+        client.retry_settings = RetrySettings(max_attempts=3, initial_wait=0.1, jitter=0)
+        
+        call_count = 0
+        
+        async def mock_stream(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count < 3:
+                raise httpx.TimeoutException("timeout")
+            # Success on 3rd attempt
+            yield StreamChunk(content='success', reasoning_content='', tool_call=None, finish_reason=None)
+        
+        client._stream_internal = mock_stream
+        
+        chunks = []
+        async for chunk in client.stream([]):
+            chunks.append(chunk)
+        
+        assert call_count == 3
+        assert len(chunks) == 1
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_max_attempts_exceeded_raises(self):
+        """Test that exceeding max attempts raises the last exception"""
+        client = OpenAIClient("https://api.test.com", "test-key")
+        client.retry_settings = RetrySettings(max_attempts=2, initial_wait=0.1, jitter=0)
+        
+        async def mock_stream(*args, **kwargs):
+            if False:  # Make it an async generator
+                yield
+            raise httpx.TimeoutException("timeout")
+        
+        client._stream_internal = mock_stream
+        
+        with pytest.raises(httpx.TimeoutException):
+            async for _ in client.stream([]):
+                pass
+        
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_non_retryable_error_raises_immediately(self):
+        """Test that non-retryable errors raise immediately"""
+        client = OpenAIClient("https://api.test.com", "test-key")
+        client.retry_settings = RetrySettings(max_attempts=3, retry_on_timeout=False)
+        
+        call_count = 0
+        
+        async def mock_stream(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if False:  # Make it an async generator
+                yield
+            raise httpx.TimeoutException("timeout")
+        
+        client._stream_internal = mock_stream
+        
+        with pytest.raises(httpx.TimeoutException):
+            async for _ in client.stream([]):
+                pass
+        
+        assert call_count == 1  # No retry
+        await client.close()

@@ -1,9 +1,12 @@
 """OpenAI-compatible API client"""
 
+import asyncio
 import json
+import random
 from dataclasses import dataclass
 from typing import AsyncIterator, Optional
 import httpx
+from codeflow.config.settings import RetrySettings
 
 
 @dataclass
@@ -25,11 +28,17 @@ class StreamChunk:
 class OpenAIClient:
     """OpenAI-compatible API client"""
     
-    def __init__(self, base_url: str, api_key: str):
+    def __init__(
+        self, 
+        base_url: str, 
+        api_key: str,
+        retry_settings: Optional[RetrySettings] = None
+    ):
         self.base_url = self._normalize_base_url(base_url)
         self.api_key = api_key
         self.current_model: str = ""
         self._client: Optional[httpx.AsyncClient] = None
+        self.retry_settings = retry_settings or RetrySettings()
     
     def _normalize_base_url(self, url: str) -> str:
         """Normalize base URL - remove trailing /v1 if present"""
@@ -62,13 +71,13 @@ class OpenAIClient:
             for m in data.get("data", [])
         ]
     
-    async def stream(
+    async def _stream_internal(
         self,
         messages: list[dict],
         tools: Optional[list[dict]] = None,
         model: Optional[str] = None
     ) -> AsyncIterator[StreamChunk]:
-        """Stream chat completion"""
+        """Internal stream method without retry logic"""
         model = model or self.current_model
         if not model:
             raise ValueError("No model selected")
@@ -96,6 +105,34 @@ class OpenAIClient:
                     chunk = self._parse_chunk(data_str)
                     if chunk:
                         yield chunk
+
+    async def stream(
+        self,
+        messages: list[dict],
+        tools: Optional[list[dict]] = None,
+        model: Optional[str] = None
+    ) -> AsyncIterator[StreamChunk]:
+        """Stream chat completion with retry support"""
+        attempts = 0
+        last_exception: Optional[Exception] = None
+        
+        while attempts < self.retry_settings.max_attempts:
+            try:
+                async for chunk in self._stream_internal(messages, tools, model):
+                    yield chunk
+                return  # Success
+            except Exception as e:
+                if not _should_retry(e, self.retry_settings):
+                    raise
+                last_exception = e
+                attempts += 1
+                if attempts < self.retry_settings.max_attempts:
+                    wait_time = _calculate_backoff(attempts, self.retry_settings)
+                    await asyncio.sleep(wait_time)
+        
+        # All retries exhausted
+        if last_exception:
+            raise last_exception
     
     def _parse_chunk(self, data_str: str) -> Optional[StreamChunk]:
         """Parse SSE chunk into StreamChunk"""
@@ -153,3 +190,33 @@ class OpenAIClient:
         resp.raise_for_status()
         data = resp.json()
         return data["choices"][0]["message"]["content"]
+
+
+def _should_retry(exception: Exception, settings: RetrySettings) -> bool:
+    """Check if exception should trigger retry"""
+    if settings.retry_on_timeout and isinstance(exception, httpx.TimeoutException):
+        return True
+    if settings.retry_on_network and isinstance(exception, (
+        httpx.ConnectError, 
+        httpx.ReadError, 
+        httpx.WriteError,
+        httpx.ConnectTimeout,
+        httpx.ReadTimeout,
+        httpx.WriteTimeout,
+    )):
+        return True
+    if isinstance(exception, httpx.HTTPStatusError):
+        status = exception.response.status_code
+        if settings.retry_on_429 and status == 429:
+            return True
+        if settings.retry_on_5xx and 500 <= status < 600:
+            return True
+    return False
+
+
+def _calculate_backoff(attempt: int, settings: RetrySettings) -> float:
+    """Calculate exponential backoff with jitter"""
+    wait = settings.initial_wait * (2 ** (attempt - 1))
+    wait = min(wait, settings.max_wait)
+    jitter = random.uniform(0, settings.jitter)
+    return wait + jitter
