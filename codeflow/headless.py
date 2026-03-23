@@ -12,6 +12,7 @@ from codeflow.tools.file_ops import ReadTool, WriteTool, LSTool
 from codeflow.tools.shell import BashTool
 from codeflow.tools.search import GlobTool, GrepTool
 from codeflow.tools.web import WebFetchTool, WebSearchTool
+from codeflow.tools.todo import TodoWriteTool
 from codeflow.skills.loader import SkillLoader
 from codeflow import debug as debug_module
 
@@ -56,6 +57,9 @@ class HeadlessRunner:
         # Web tools
         self.tools.register(WebFetchTool())
         self.tools.register(WebSearchTool())
+        
+        # Task management
+        self.tools.register(TodoWriteTool())
     
     def _init_agent(self):
         """Initialize agent"""

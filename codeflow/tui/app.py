@@ -17,6 +17,7 @@ from codeflow.tools.file_ops import ReadTool, WriteTool, LSTool
 from codeflow.tools.shell import BashTool
 from codeflow.tools.search import GlobTool, GrepTool
 from codeflow.tools.web import WebFetchTool, WebSearchTool
+from codeflow.tools.todo import TodoWriteTool
 from codeflow.tui.widgets.chat import ChatWidget
 from codeflow.tui.widgets.input import UserInput, CommandCompleter, InputContainer, InputMode
 from codeflow.tui.widgets.preview import PreviewWidget
@@ -116,6 +117,9 @@ class CodeFlowApp(App):
         # Web tools
         self.tools.register(WebFetchTool())
         self.tools.register(WebSearchTool())
+        
+        # Task management
+        self.tools.register(TodoWriteTool())
     
     def _init_agent(self):
         """Initialize agent"""
