@@ -7,7 +7,7 @@ echo "Installing CodeFlow..."
 python3 --version >/dev/null 2>&1 || { echo "Error: python3 not found"; exit 1; }
 
 # Install dependencies
-pip install -e .
+pip install -e . "$@"
 
 echo "Installation complete!"
 echo "Run: ./run.sh"

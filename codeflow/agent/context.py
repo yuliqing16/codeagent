@@ -287,7 +287,14 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
     
     def build_messages(self) -> list[dict]:
         """Build messages list for API call"""
-        result = [{"role": "system", "content": self.SYSTEM_PROMPT}]
+        import os
+        from datetime import datetime
+        
+        system_prompt = self.SYSTEM_PROMPT
+        system_prompt = system_prompt.replace("${Working directory}", os.getcwd())
+        system_prompt = system_prompt.replace("${Today's date}", datetime.now().strftime("%Y-%m-%d"))
+        
+        result = [{"role": "system", "content": system_prompt}]
         
         # Add file context if any
         if self.files:
