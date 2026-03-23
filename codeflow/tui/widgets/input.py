@@ -86,11 +86,16 @@ class UserInput(Input):
     def on_input_submitted(self, event: Input.Submitted):
         """Handle Input.Submitted message from parent class"""
         if self.value.strip():
-            if self.value.strip().startswith("/"):
+            if self.current_mode == InputMode.SHELL:
+                # Shell command: remove ! prefix and submit
+                command = self.value.strip()[1:].strip()  # Remove ! and extra spaces
+                self.post_message(self.ShellSubmitted(command))
+            elif self.current_mode == InputMode.COMMAND:
                 self.post_message(self.CommandSubmitted(self.value))
             else:
                 self.post_message(self.MessageSubmitted(self.value))
             self.value = ""
+            self.current_mode = InputMode.PROMPT  # Reset mode after submit
     
     def on_input_changed(self, event: Input.Changed):
         """Handle input changes for real-time completion and mode switching"""
