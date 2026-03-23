@@ -1,7 +1,7 @@
 """Chat display widget"""
 
 from textual.widgets import Static
-from textual.containers import ScrollableContainer, Vertical
+from textual.containers import ScrollableContainer
 from rich.text import Text
 from rich.markdown import Markdown
 from rich.panel import Panel
@@ -130,11 +130,6 @@ class ChatWidget(ScrollableContainer):
         layout: vertical;
     }
     
-    #chat-messages {
-        height: 1fr;
-        overflow-y: auto;
-    }
-    
     #chat-progress {
         dock: bottom;
     }
@@ -148,8 +143,6 @@ class ChatWidget(ScrollableContainer):
     
     def compose(self):
         """Compose chat widget with progress bar"""
-        with Vertical(id="chat-messages"):
-            yield Static("")  # Placeholder for messages
         yield ProgressBarWidget(id="chat-progress")
     
     def on_mount(self):
@@ -162,16 +155,14 @@ class ChatWidget(ScrollableContainer):
         """Add a message to the chat"""
         self._messages.append((role, content))
         msg_widget = MessageWidget(role, content)
-        messages_container = self.query_one("#chat-messages")
-        messages_container.mount(msg_widget)
+        self.mount(msg_widget)
         self.scroll_end(animate=False)
     
     def ensure_streaming(self) -> StreamingMessageWidget:
         """Get or create streaming widget"""
         if self._streaming_widget is None:
             self._streaming_widget = StreamingMessageWidget()
-            messages_container = self.query_one("#chat-messages")
-            messages_container.mount(self._streaming_widget)
+            self.mount(self._streaming_widget)
             self.scroll_end(animate=False)
         return self._streaming_widget
     
@@ -183,7 +174,6 @@ class ChatWidget(ScrollableContainer):
         """Finish current streaming message"""
         if self._streaming_widget:
             self._streaming_widget.finalize()
-            # Save to messages
             content = self._streaming_widget.get_content()
             thinking = self._streaming_widget.get_thinking()
             if thinking:
@@ -192,17 +182,11 @@ class ChatWidget(ScrollableContainer):
                 full_content = content
             self._messages.append(("assistant", full_content))
             self._streaming_widget = None
-            # Ensure we scroll to show the finalized message
             self.scroll_end(animate=False)
     
     def add_tool_call(self, widget: "ToolCallWidget"):
-        """Add a tool call widget to the chat.
-        
-        Tool calls are appended after any finalized content,
-        maintaining proper time ordering.
-        """
-        messages_container = self.query_one("#chat-messages")
-        messages_container.mount(widget)
+        """Add a tool call widget to the chat"""
+        self.mount(widget)
         self.scroll_end(animate=False)
     
     def get_progress_bar(self) -> ProgressBarWidget | None:
@@ -213,6 +197,5 @@ class ChatWidget(ScrollableContainer):
         """Clear all messages"""
         self._messages.clear()
         self._streaming_widget = None
-        messages_container = self.query_one("#chat-messages")
-        for child in list(messages_container.children):
+        for child in list(self.children):
             child.remove()

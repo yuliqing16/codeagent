@@ -20,8 +20,8 @@ def test_chat_widget_compose():
     
     # Simulate compose by checking internal structure
     assert hasattr(widget, 'DEFAULT_CSS')
-    assert '#chat-messages' in widget.DEFAULT_CSS
     assert '#chat-progress' in widget.DEFAULT_CSS
+    assert 'dock: bottom' in widget.DEFAULT_CSS
 
 
 def test_chat_widget_add_message():
