@@ -164,8 +164,17 @@ class ChatWidget(ScrollableContainer):
             self.scroll_end(animate=False)
     
     def add_tool_call(self, widget: "ToolCallWidget"):
-        """Add a tool call widget to the chat"""
-        self.mount(widget)
+        """Add a tool call widget to the chat
+        
+        Tool calls are inserted before the streaming widget to maintain
+        proper time ordering: user message -> tool calls -> assistant response
+        """
+        if self._streaming_widget:
+            # Insert before streaming widget so tool calls appear before the response
+            self.mount(widget, before=self._streaming_widget)
+        else:
+            # No streaming widget, just append
+            self.mount(widget)
         self.scroll_end(animate=False)
     
     def clear(self):

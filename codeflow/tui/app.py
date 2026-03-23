@@ -153,12 +153,11 @@ class CodeFlowApp(App):
     
     def _on_tool_start(self, name: str, args: dict, call_id: str):
         """Handle tool call start"""
-        # Add to Chat
+        # Add to Chat (inserted before streaming widget for proper ordering)
         chat = self.query_one("#chat-panel", ChatWidget)
         widget = ToolCallWidget(call_id=call_id, tool_name=name, args=args)
         self._tool_call_widgets[call_id] = widget
-        chat.mount(widget)
-        chat.scroll_end(animate=False)
+        chat.add_tool_call(widget)
         
         # Add to ProgressPanel
         progress = self.query_one("#progress-panel", ProgressPanel)
