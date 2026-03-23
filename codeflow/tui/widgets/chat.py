@@ -6,6 +6,7 @@ from rich.text import Text
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.style import Style
+from codeflow.tui.widgets.progress_bar import ProgressBarWidget
 
 
 class MessageWidget(Static):
@@ -122,29 +123,55 @@ class StreamingMessageWidget(Static):
 
 
 class ChatWidget(ScrollableContainer):
-    """Chat history display"""
+    """Chat history display with integrated progress bar"""
+    
+    DEFAULT_CSS = """
+    ChatWidget {
+        layout: vertical;
+    }
+    
+    #chat-messages {
+        height: 1fr;
+        overflow-y: auto;
+    }
+    
+    #chat-progress {
+        dock: bottom;
+    }
+    """
     
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self._messages: list[tuple[str, str]] = []
         self._streaming_widget: StreamingMessageWidget | None = None
+        self._progress_bar: ProgressBarWidget | None = None
+    
+    def compose(self):
+        """Compose chat widget with progress bar"""
+        with Vertical(id="chat-messages"):
+            yield Static("")  # Placeholder for messages
+        yield ProgressBarWidget(id="chat-progress")
+    
+    def on_mount(self):
+        """Store progress bar reference"""
+        self._progress_bar = self.query_one("#chat-progress", ProgressBarWidget)
+        # Hide initially
+        self._progress_bar.stop()
     
     def add_message(self, role: str, content: str):
         """Add a message to the chat"""
         self._messages.append((role, content))
         msg_widget = MessageWidget(role, content)
-        self.mount(msg_widget)
+        messages_container = self.query_one("#chat-messages")
+        messages_container.mount(msg_widget)
         self.scroll_end(animate=False)
     
     def ensure_streaming(self) -> StreamingMessageWidget:
-        """Get or create streaming widget.
-        
-        Creates a new streaming widget if none exists.
-        This allows tool calls to be inserted between content chunks.
-        """
+        """Get or create streaming widget"""
         if self._streaming_widget is None:
             self._streaming_widget = StreamingMessageWidget()
-            self.mount(self._streaming_widget)
+            messages_container = self.query_one("#chat-messages")
+            messages_container.mount(self._streaming_widget)
             self.scroll_end(animate=False)
         return self._streaming_widget
     
@@ -174,12 +201,18 @@ class ChatWidget(ScrollableContainer):
         Tool calls are appended after any finalized content,
         maintaining proper time ordering.
         """
-        self.mount(widget)
+        messages_container = self.query_one("#chat-messages")
+        messages_container.mount(widget)
         self.scroll_end(animate=False)
+    
+    def get_progress_bar(self) -> ProgressBarWidget | None:
+        """Get progress bar widget"""
+        return self._progress_bar
     
     def clear(self):
         """Clear all messages"""
         self._messages.clear()
         self._streaming_widget = None
-        for child in list(self.children):
+        messages_container = self.query_one("#chat-messages")
+        for child in list(messages_container.children):
             child.remove()
