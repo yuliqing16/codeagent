@@ -317,6 +317,38 @@ class TestRetryMechanism:
         assert call_count == 2
         await client.close()
 
+    @pytest.mark.asyncio
+    async def test_mid_stream_failure_triggers_retry(self):
+        """Test that failure during streaming triggers retry from beginning"""
+        client = OpenAIClient("https://api.test.com", "test-key")
+        client.retry_settings = RetrySettings(max_attempts=3, initial_wait=0.1, jitter=0)
+        
+        call_count = 0
+        
+        async def mock_stream(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            from codeflow.model.client import StreamChunk
+            if call_count == 1:
+                # First call: yield one chunk, then fail mid-stream
+                yield StreamChunk(content='partial', reasoning_content='', tool_call=None, finish_reason=None)
+                raise httpx.ReadError("connection lost", request=MagicMock())
+            else:
+                # Second call: succeed completely
+                yield StreamChunk(content='full', reasoning_content='', tool_call=None, finish_reason=None)
+        
+        client._stream_internal = mock_stream
+        
+        chunks = []
+        async for chunk in client.stream([]):
+            chunks.append(chunk)
+        
+        # Should have retried and only returned the successful stream's chunks
+        assert call_count == 2
+        assert len(chunks) == 1
+        assert chunks[0].content == 'full'
+        await client.close()
+
     def test_backoff_calculation(self):
         """Test exponential backoff calculation"""
         from codeflow.model.client import _calculate_backoff
