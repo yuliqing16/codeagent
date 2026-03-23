@@ -51,6 +51,12 @@ class CodeFlowApp(App):
         grid-rows: 1fr 1fr;
     }
     
+    #main-container.narrow-mode {
+        grid-size: 1 1;
+        grid-columns: 1fr;
+        grid-rows: 1fr;
+    }
+    
     .panel {
         border: solid green;
         padding: 1;
@@ -62,9 +68,18 @@ class CodeFlowApp(App):
         overflow-y: auto;
     }
     
+    #main-container.narrow-mode #chat-panel {
+        column-span: 1;
+        row-span: 1;
+    }
+    
     #progress-panel, #preview-panel, #control-panel {
         column-span: 1;
         row-span: 1;
+    }
+    
+    .side-panel-hidden {
+        display: none;
     }
     """
     
@@ -75,9 +90,12 @@ class CodeFlowApp(App):
         Binding("q", "quit", "Quit"),
     ]
     
+    NARROW_SCREEN_THRESHOLD = 80
+    
     def __init__(self, debug: bool = False):
         super().__init__()
         self._debug_mode = debug
+        self._narrow_mode = False
         self.settings = load_settings()
         self.session_manager = SessionManager()
         self._tool_call_widgets: dict[str, ToolCallWidget] = {}
@@ -156,14 +174,42 @@ class CodeFlowApp(App):
         yield Header()
         with Container(id="main-container"):
             yield ChatWidget(id="chat-panel", classes="panel")
-            yield ProgressPanel(id="progress-panel", classes="panel")
-            yield PreviewWidget(id="preview-panel", classes="panel")
+            yield ProgressPanel(id="progress-panel", classes="panel side-panel")
+            yield PreviewWidget(id="preview-panel", classes="panel side-panel")
             yield Container(
                 Static("Control Panel", id="control-content"),
-                id="control-panel", classes="panel"
+                id="control-panel", classes="panel side-panel"
             )
         yield InputContainer(self.command_registry, id="input-container")
         yield Footer()
+    
+    def on_mount(self):
+        """Initialize layout based on screen size"""
+        self._update_layout_for_screen_size()
+    
+    def on_resize(self):
+        """Handle terminal resize events"""
+        self._update_layout_for_screen_size()
+    
+    def _update_layout_for_screen_size(self):
+        """Update layout based on screen width"""
+        width = self.size.width
+        narrow_mode = width < self.NARROW_SCREEN_THRESHOLD
+        
+        if narrow_mode == self._narrow_mode:
+            return
+        
+        self._narrow_mode = narrow_mode
+        main_container = self.query_one("#main-container")
+        
+        if narrow_mode:
+            main_container.add_class("narrow-mode")
+            for panel in self.query(".side-panel"):
+                panel.add_class("side-panel-hidden")
+        else:
+            main_container.remove_class("narrow-mode")
+            for panel in self.query(".side-panel"):
+                panel.remove_class("side-panel-hidden")
     
     def _on_stream(self, content: str):
         """Handle streaming content from agent"""

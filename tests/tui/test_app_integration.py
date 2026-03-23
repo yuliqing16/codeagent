@@ -708,3 +708,65 @@ class TestShellToolProcessTermination:
         result = await tool.execute("echo hello")
         
         assert "hello" in result
+
+
+class TestResponsiveLayout:
+    """Test responsive layout for narrow/wide screens"""
+    
+    @pytest.mark.asyncio
+    async def test_wide_screen_shows_side_panels(self, mock_settings):
+        """Test that side panels are visible on wide screens"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test(size=(100, 30)) as pilot:
+                # Side panels should be visible
+                progress = app.query_one("#progress-panel", ProgressPanel)
+                preview = app.query_one("#preview-panel", PreviewWidget)
+                
+                assert not progress.has_class("side-panel-hidden")
+                assert not preview.has_class("side-panel-hidden")
+                assert not app._narrow_mode
+    
+    @pytest.mark.asyncio
+    async def test_narrow_screen_hides_side_panels(self, mock_settings):
+        """Test that side panels are hidden on narrow screens"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test(size=(60, 30)) as pilot:
+                # Side panels should be hidden
+                progress = app.query_one("#progress-panel", ProgressPanel)
+                preview = app.query_one("#preview-panel", PreviewWidget)
+                
+                assert progress.has_class("side-panel-hidden")
+                assert preview.has_class("side-panel-hidden")
+                assert app._narrow_mode
+    
+    @pytest.mark.asyncio
+    async def test_narrow_mode_threshold(self, mock_settings):
+        """Test that the threshold (80 columns) works correctly"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            # Test exactly at threshold (80 columns) - should be wide mode
+            app = CodeFlowApp()
+            async with app.run_test(size=(80, 30)) as pilot:
+                assert not app._narrow_mode
+            
+            # Test below threshold (79 columns) - should be narrow mode
+            app2 = CodeFlowApp()
+            async with app2.run_test(size=(79, 30)) as pilot:
+                assert app2._narrow_mode
+    
+    @pytest.mark.asyncio
+    async def test_chat_panel_always_visible(self, mock_settings):
+        """Test that chat panel is always visible regardless of screen width"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            # Wide screen
+            app = CodeFlowApp()
+            async with app.run_test(size=(100, 30)) as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                assert not chat.has_class("side-panel-hidden")
+            
+            # Narrow screen
+            app2 = CodeFlowApp()
+            async with app2.run_test(size=(50, 30)) as pilot:
+                chat = app2.query_one("#chat-panel", ChatWidget)
+                assert not chat.has_class("side-panel-hidden")
