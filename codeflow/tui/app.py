@@ -81,6 +81,56 @@ class CodeFlowApp(App):
     .side-panel-hidden {
         display: none;
     }
+    
+    /* Markdown widget styling */
+    Markdown {
+        background: transparent;
+    }
+    
+    MarkdownH1 {
+        text-style: bold;
+        color: $primary;
+        margin-top: 1;
+        margin-bottom: 1;
+    }
+    
+    MarkdownH2 {
+        text-style: bold;
+        color: $primary;
+        margin-top: 1;
+        margin-bottom: 1;
+    }
+    
+    MarkdownH3 {
+        text-style: bold;
+        margin-top: 1;
+        margin-bottom: 1;
+    }
+    
+    MarkdownParagraph {
+        margin-bottom: 1;
+    }
+    
+    MarkdownFence {
+        background: $surface;
+        margin: 1;
+        padding: 1;
+    }
+    
+    MarkdownBlockQuote {
+        background: $surface;
+        border-left: thick $primary;
+        margin: 1;
+        padding: 1;
+    }
+    
+    MarkdownBulletList, MarkdownOrderedList {
+        margin-left: 2;
+    }
+    
+    MarkdownTable {
+        margin: 1;
+    }
     """
     
     BINDINGS = [
