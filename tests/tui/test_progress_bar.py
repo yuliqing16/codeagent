@@ -135,3 +135,18 @@ def test_progress_bar_multiple_starts():
     assert bar._status == "streaming"
     assert bar._current_operation == "回复中..."
     assert bar._start_time > 0
+
+
+def test_progress_bar_start_removes_hidden():
+    """Test start removes hidden class"""
+    bar = ProgressBarWidget()
+    bar.set_interval = MagicMock(return_value=MagicMock())
+    
+    # Simulate on_mount calling stop() which adds hidden
+    bar.stop(hide=True)
+    assert "hidden" in bar.classes
+    
+    # Start should remove hidden class
+    bar.start("thinking", "思考中...")
+    assert "hidden" not in bar.classes
+    assert "thinking" in bar.classes

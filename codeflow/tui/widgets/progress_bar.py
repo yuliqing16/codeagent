@@ -109,8 +109,8 @@ class ProgressBarWidget(Static):
         self._pos = 0
         self._direction = 1
         
-        # Remove all status classes
-        self.remove_class("idle", "thinking", "streaming", "tool_call")
+        # Remove all status classes and hidden class
+        self.remove_class("hidden", "idle", "thinking", "streaming", "tool_call")
         self.add_class(status)
         
         # Start animation
