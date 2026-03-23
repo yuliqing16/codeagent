@@ -107,15 +107,15 @@ Common Python patterns:
                 "enum": ["content", "files_with_matches", "count"],
                 "description": "Output mode: \"content\" shows matching lines, \"files_with_matches\" shows file paths, \"count\" shows match counts. Defaults to \"files_with_matches\"."
             },
-            "-C": {
+            "context_lines": {
                 "type": "number",
                 "description": "Number of lines to show before and after each match. Requires output_mode: \"content\"."
             },
-            "-n": {
+            "line_numbers": {
                 "type": "boolean",
                 "description": "Show line numbers in output. Requires output_mode: \"content\"."
             },
-            "-i": {
+            "case_insensitive": {
                 "type": "boolean",
                 "description": "Case insensitive search"
             },
@@ -132,18 +132,18 @@ Common Python patterns:
         self,
         pattern: str,
         path: Optional[str] = None,
-        glob: Optional[str] = None,
+        glob_pattern: Optional[str] = None,
         output_mode: str = "files_with_matches",
-        C: Optional[int] = None,
-        n: Optional[bool] = None,
-        i: Optional[bool] = None,
+        context_lines: Optional[int] = None,
+        line_numbers: Optional[bool] = None,
+        case_insensitive: Optional[bool] = None,
         head_limit: Optional[int] = None
     ) -> str:
         try:
             search_path = path or os.getcwd()
             
             # Compile regex pattern
-            flags = re.IGNORECASE if i else 0
+            flags = re.IGNORECASE if case_insensitive else 0
             try:
                 regex = re.compile(pattern, flags)
             except re.error as e:
@@ -153,10 +153,10 @@ Common Python patterns:
             if os.path.isfile(search_path):
                 files_to_search = [search_path]
             else:
-                if glob:
+                if glob_pattern:
                     # Use glob pattern to filter files
-                    glob_pattern = os.path.join(search_path, glob)
-                    files_to_search = glob.glob(glob_pattern, recursive=True)
+                    full_glob_pattern = os.path.join(search_path, glob_pattern)
+                    files_to_search = glob.glob(full_glob_pattern, recursive=True)
                 else:
                     # Search all files
                     files_to_search = []
@@ -196,19 +196,19 @@ Common Python patterns:
                             rel_path = os.path.relpath(file_path, search_path)
                             
                             for line_num, line in file_matches:
-                                if n:
+                                if line_numbers:
                                     results.append(f"{rel_path}:{line_num}:{line}")
                                 else:
                                     results.append(f"{rel_path}:{line}")
                                 
                                 # Add context lines if requested
-                                if C:
-                                    start = max(0, line_num - C - 1)
-                                    end = min(len(lines), line_num + C)
+                                if context_lines:
+                                    start = max(0, line_num - context_lines - 1)
+                                    end = min(len(lines), line_num + context_lines)
                                     for ctx_line_num in range(start, end):
                                         if ctx_line_num != line_num - 1:  # Skip the match line
                                             ctx_line = lines[ctx_line_num].rstrip()
-                                            if n:
+                                            if line_numbers:
                                                 results.append(f"{rel_path}:{ctx_line_num + 1}-{ctx_line}")
                                             else:
                                                 results.append(f"{rel_path}-{ctx_line}")
