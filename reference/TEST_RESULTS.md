@@ -6,7 +6,7 @@
 ## 测试环境
 - Python 3.13.12
 - pytest 9.0.2
-- 所有 157 个单元测试通过
+- 所有 167 个单元测试通过
 
 ## 工具测试结果
 
@@ -54,6 +54,14 @@
 - 返回配置提示正常
 - 需要配置 Google Custom Search API
 - 支持 query、numResults、allowed_domains、blocked_domains 参数
+
+### 9. TodoWrite 工具 ✓
+- 创建任务列表正常
+- 更新任务状态正常（pending -> in_progress -> completed）
+- 清空任务列表正常
+- 支持 todos 参数（包含 id, content, status）
+- 图标显示正确（○ pending, ● in_progress, ✓ completed）
+- 10 个测试用例全部通过
 
 ## 实际 Prompt 测试
 
@@ -105,6 +113,20 @@
 用户: 使用 WebSearch 搜索 'Python programming'
 结果: ✓ 返回配置提示消息
 耗时: 373ms
+```
+
+### 测试 9: TodoWrite 工具
+```
+用户: 帮我创建一个计划：1. 读取 pyproject.toml 2. 搜索所有 Python 文件 3. 列出测试目录
+结果: ✓ 成功创建任务列表，自动执行并更新状态
+任务列表:
+  ○ [1] 读取 pyproject.toml (pending)
+  ○ [2] 搜索所有 Python文件 (pending)
+  ○ [3] 列出测试目录 (pending)
+执行后:
+  ✓ [1] 读取 pyproject.toml (completed)
+  ✓ [2] 搜索所有 Python文件 (completed)
+  ● [3] 列出测试目录 (in_progress)
 ```
 
 ## 发现并修复的问题
