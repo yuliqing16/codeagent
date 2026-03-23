@@ -120,8 +120,15 @@ class UserInput(Input):
             self.post_message(self.CompletionCancel())
     
     def on_key(self, event):
-        """Handle key events for completion navigation"""
+        """Handle key events for completion navigation and mode reset"""
         key = event.key
+        
+        # ESC: clear input and reset to prompt mode
+        if key == "escape":
+            self.value = ""
+            self.current_mode = InputMode.PROMPT
+            self.post_message(self.CompletionCancel())
+            return False  # Don't prevent default, let parent handle too
         
         # Navigation keys when completer might be active
         if key == "up":
@@ -132,8 +139,6 @@ class UserInput(Input):
             self.post_message(self.CompletionNavigate("down"))
             event.prevent_default()
             return True
-        elif key == "escape":
-            self.post_message(self.CompletionCancel())
         elif key == "tab":
             # Tab to complete
             self.post_message(self.CompletionSelect())
