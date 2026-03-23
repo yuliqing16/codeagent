@@ -111,28 +111,63 @@ class WebSearchTool(BaseTool):
     ) -> str:
         try:
             import aiohttp
+            import urllib.parse
+            import os
             
-            # Use a search API (example using Google Custom Search)
-            # Note: This requires API keys to be configured
-            # For now, return a placeholder message
+            num_results = numResults or 8
             
-            return f"""WebSearch tool called with query: {query}
+            # Check for API keys
+            google_api_key = os.environ.get("GOOGLE_SEARCH_API_KEY")
+            google_engine_id = os.environ.get("GOOGLE_SEARCH_ENGINE_ID")
+            
+            if google_api_key and google_engine_id:
+                # Use Google Custom Search API
+                encoded_query = urllib.parse.quote_plus(query)
+                url = f"https://www.googleapis.com/customsearch/v1?key={google_api_key}&cx={google_engine_id}&q={encoded_query}&num={num_results}"
+                
+                async with aiohttp.ClientSession() as session:
+                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as response:
+                        if response.status != 200:
+                            return f"Error: Google Search API failed with status {response.status}"
+                        
+                        data = await response.json()
+                
+                results = []
+                for item in data.get("items", []):
+                    results.append({
+                        "title": item.get("title", ""),
+                        "url": item.get("link", ""),
+                        "snippet": item.get("snippet", "")
+                    })
+                
+                if not results:
+                    return f"No search results found for: {query}"
+                
+                # Format results
+                output = []
+                for i, result in enumerate(results, 1):
+                    output.append(f"{i}. {result['title']}")
+                    output.append(f"   URL: {result['url']}")
+                    output.append(f"   {result['snippet']}")
+                    output.append("")
+                
+                return "\n".join(output)
+            
+            else:
+                # No API key configured
+                return f"""WebSearch is not configured. To enable web search:
 
-To enable web search, you need to configure a search API:
-1. Get a Google Custom Search API key from https://developers.google.com/custom-search/v1/overview
+Option 1: Google Custom Search API (Recommended)
+1. Get an API key from https://developers.google.com/custom-search/v1/overview
 2. Create a Custom Search Engine at https://programmablesearchengine.google.com/
-3. Set the following environment variables:
-   - GOOGLE_SEARCH_API_KEY: Your API key
-   - GOOGLE_SEARCH_ENGINE_ID: Your search engine ID
+3. Set environment variables:
+   export GOOGLE_SEARCH_API_KEY="your-api-key"
+   export GOOGLE_SEARCH_ENGINE_ID="your-engine-id"
 
-Alternatively, you can use other search APIs like:
-- Bing Web Search API
-- DuckDuckGo API
-- SerpAPI
+Option 2: Use WebFetch tool instead
+You can use the WebFetch tool to fetch specific URLs directly.
 
-numResults: {numResults or 8}
-allowed_domains: {allowed_domains}
-blocked_domains: {blocked_domains}"""
+Query: {query}"""
         
         except Exception as e:
             return f"Error performing web search: {str(e)}"
