@@ -1,9 +1,18 @@
 """Input widget for user messages with command completion"""
 
+from enum import Enum
+
 from textual.widgets import Input, Static
 from textual.message import Message
 from textual.containers import Vertical
 from textual.reactive import reactive
+
+
+class InputMode(Enum):
+    """Input mode types"""
+    PROMPT = "prompt"    # Default: send to AI
+    COMMAND = "command"  # Slash command
+    SHELL = "shell"      # Shell command
 
 
 class UserInput(Input):
@@ -47,6 +56,12 @@ class UserInput(Input):
     class CompletionCancel(Message):
         """Posted when user cancels completion"""
         pass
+    
+    class ShellSubmitted(Message):
+        """Posted when user submits a shell command"""
+        def __init__(self, command: str):
+            super().__init__()
+            self.command = command
     
     def on_input_submitted(self, event: Input.Submitted):
         """Handle Input.Submitted message from parent class"""
