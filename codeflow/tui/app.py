@@ -13,8 +13,10 @@ from codeflow.agent.core import Agent
 from codeflow.agent.context import ContextManager
 from codeflow.agent.history import SessionManager
 from codeflow.tools.registry import ToolRegistry
-from codeflow.tools.file_ops import FileReadTool, FileWriteTool, FileListTool
-from codeflow.tools.shell import ShellExecTool
+from codeflow.tools.file_ops import ReadTool, WriteTool, LSTool
+from codeflow.tools.shell import BashTool
+from codeflow.tools.search import GlobTool, GrepTool
+from codeflow.tools.web import WebFetchTool, WebSearchTool
 from codeflow.tui.widgets.chat import ChatWidget
 from codeflow.tui.widgets.input import UserInput, CommandCompleter, InputContainer, InputMode
 from codeflow.tui.widgets.preview import PreviewWidget
@@ -95,13 +97,25 @@ class CodeFlowApp(App):
     def _init_tools(self):
         """Initialize tool registry"""
         self.tools = ToolRegistry()
-        self.tools.register(FileReadTool())
-        self.tools.register(FileWriteTool())
-        self.tools.register(FileListTool())
-        self.tools.register(ShellExecTool(
+        
+        # File operations
+        self.tools.register(ReadTool())
+        self.tools.register(WriteTool())
+        self.tools.register(LSTool())
+        
+        # Shell execution
+        self.tools.register(BashTool(
             timeout=self.settings.tools.shell.timeout,
             blocked_commands=self.settings.tools.shell.blocked_commands
         ))
+        
+        # Search tools
+        self.tools.register(GlobTool())
+        self.tools.register(GrepTool())
+        
+        # Web tools
+        self.tools.register(WebFetchTool())
+        self.tools.register(WebSearchTool())
     
     def _init_agent(self):
         """Initialize agent"""
@@ -340,7 +354,7 @@ class CodeFlowApp(App):
         
         # Execute the shell command
         try:
-            shell_tool = self.tools.get("shell_exec")
+            shell_tool = self.tools.get("Bash")
             if shell_tool:
                 result = await shell_tool.execute(command)
                 chat.add_message("system", f"$ {command}\n{result}")

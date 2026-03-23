@@ -8,8 +8,10 @@ from codeflow.config import load_settings
 from codeflow.model.client import OpenAIClient
 from codeflow.agent.core import Agent
 from codeflow.tools.registry import ToolRegistry
-from codeflow.tools.file_ops import FileReadTool, FileWriteTool, FileListTool
-from codeflow.tools.shell import ShellExecTool
+from codeflow.tools.file_ops import ReadTool, WriteTool, LSTool
+from codeflow.tools.shell import BashTool
+from codeflow.tools.search import GlobTool, GrepTool
+from codeflow.tools.web import WebFetchTool, WebSearchTool
 from codeflow.skills.loader import SkillLoader
 from codeflow import debug as debug_module
 
@@ -35,13 +37,25 @@ class HeadlessRunner:
     def _init_tools(self):
         """Initialize tool registry"""
         self.tools = ToolRegistry()
-        self.tools.register(FileReadTool())
-        self.tools.register(FileWriteTool())
-        self.tools.register(FileListTool())
-        self.tools.register(ShellExecTool(
+        
+        # File operations
+        self.tools.register(ReadTool())
+        self.tools.register(WriteTool())
+        self.tools.register(LSTool())
+        
+        # Shell execution
+        self.tools.register(BashTool(
             timeout=self.settings.tools.shell.timeout,
             blocked_commands=self.settings.tools.shell.blocked_commands
         ))
+        
+        # Search tools
+        self.tools.register(GlobTool())
+        self.tools.register(GrepTool())
+        
+        # Web tools
+        self.tools.register(WebFetchTool())
+        self.tools.register(WebSearchTool())
     
     def _init_agent(self):
         """Initialize agent"""
