@@ -104,6 +104,7 @@ class CodeFlowApp(App):
         self._init_agent()
         self._init_commands()
         self._stream_buffer = ""
+        self._thinking_buffer = ""
         self._thinking_started = False
         self._streaming_started = False
     
@@ -235,8 +236,9 @@ class CodeFlowApp(App):
         
         # Update progress bar
         progress = chat.get_progress_bar()
-        progress.update_status("tool_call")
-        progress.update_operation(f"调用工具: {name}")
+        if progress:
+            progress.update_status("tool_call")
+            progress.update_operation(f"调用工具: {name}")
         
         # Add to ProgressPanel
         progress_panel = self.query_one("#progress-panel", ProgressPanel)
