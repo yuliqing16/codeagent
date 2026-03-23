@@ -24,6 +24,8 @@ class UserInput(Input):
     }
     """
     
+    current_mode: InputMode = reactive(InputMode.PROMPT)
+    
     class MessageSubmitted(Message):
         """Posted when user submits a regular message"""
         def __init__(self, text: str):
@@ -63,6 +65,24 @@ class UserInput(Input):
             super().__init__()
             self.command = command
     
+    def _get_mode_from_text(self, text: str) -> InputMode:
+        """Determine input mode from text content"""
+        if text.startswith("/"):
+            return InputMode.COMMAND
+        elif text.startswith("!"):
+            return InputMode.SHELL
+        else:
+            return InputMode.PROMPT
+    
+    def get_prefix(self) -> str:
+        """Get the prefix to display based on current mode"""
+        if self.current_mode == InputMode.COMMAND:
+            return "/ "
+        elif self.current_mode == InputMode.SHELL:
+            return "! "
+        else:
+            return "> "
+    
     def on_input_submitted(self, event: Input.Submitted):
         """Handle Input.Submitted message from parent class"""
         if self.value.strip():
@@ -73,12 +93,15 @@ class UserInput(Input):
             self.value = ""
     
     def on_input_changed(self, event: Input.Changed):
-        """Handle input changes for real-time completion"""
+        """Handle input changes for real-time completion and mode switching"""
         text = self.value
         cursor = self.cursor_position
         
+        # Update mode based on first character
+        self.current_mode = self._get_mode_from_text(text)
+        
         # Check if we're typing a command
-        if text.startswith("/"):
+        if self.current_mode == InputMode.COMMAND:
             # Find the command part (before space)
             before_cursor = text[:cursor]
             if " " not in before_cursor:
