@@ -66,9 +66,8 @@ def test_progress_bar_animation_position():
     bar._content_widget = MagicMock()
     bar.start("thinking", "思考中...")
     
-    # Get method from class to avoid Textual attribute override
-    animate_method = getattr(ProgressBarWidget, '_animate')
-    animate_method(bar)
+    # Call tick method directly
+    bar._tick()
     
     # Position should have changed from 0
     assert bar._pos != 0
@@ -83,8 +82,7 @@ def test_progress_bar_animation_direction():
     
     # Manually set position to test boundary
     bar._pos = 95
-    animate_method = getattr(ProgressBarWidget, '_animate')
-    animate_method(bar)
+    bar._tick()
     
     # Should have changed direction
     assert bar._direction == -1

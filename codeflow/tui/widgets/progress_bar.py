@@ -82,7 +82,7 @@ class ProgressBarWidget(Static):
         
         return text
     
-    def _animate(self):
+    def _tick(self):
         """Animation frame callback"""
         if self._status == "idle":
             return
@@ -116,7 +116,7 @@ class ProgressBarWidget(Static):
         # Start animation
         if self._animation_handle:
             self._animation_handle.stop()
-        self._animation_handle = self.set_interval(0.1, self._animate)
+        self._animation_handle = self.set_interval(0.1, self._tick)
         
         # Initial display
         if self._content_widget:
