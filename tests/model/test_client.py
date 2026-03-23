@@ -161,11 +161,79 @@ class TestParseChunk:
         assert chunk is None
     
     def test_parse_empty_choices(self):
-        """Edge case: empty choices array"""
+        """Edge case: empty choices array
+        
+        With the fix for null choices, empty array is treated the same:
+        we use or [{}] fallback, so we get an empty StreamChunk.
+        """
         client = OpenAIClient(base_url="https://test.com", api_key="test")
         data = json.dumps({"choices": []})
         chunk = client._parse_chunk(data)
-        assert chunk is None  # IndexError is caught
+        assert chunk is not None
+        assert chunk.content == ""
+    
+    def test_parse_null_choices(self):
+        """Edge case: choices is null (causes NoneType subscript error)
+        
+        This is the bug we fixed: data.get("choices", [{}]) returns None
+        when the key exists but value is null, causing NoneType[0] error.
+        """
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = json.dumps({"choices": None})
+        chunk = client._parse_chunk(data)
+        assert chunk is not None
+        assert chunk.content == ""
+    
+    def test_parse_null_delta(self):
+        """Edge case: delta is null"""
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = json.dumps({"choices": [{"delta": None}]})
+        chunk = client._parse_chunk(data)
+        assert chunk is not None
+        assert chunk.content == ""
+    
+    def test_parse_null_function_in_tool_call(self):
+        """Edge case: function is null in tool_calls
+        
+        When the API returns tool_calls with a null function object,
+        we should handle it gracefully instead of NoneType.get() error.
+        """
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = json.dumps({
+            "choices": [{
+                "delta": {
+                    "tool_calls": [{
+                        "id": "call_123",
+                        "function": None
+                    }]
+                }
+            }]
+        })
+        chunk = client._parse_chunk(data)
+        assert chunk is not None
+        assert chunk.tool_call is not None
+        assert chunk.tool_call["id"] == "call_123"
+        assert chunk.tool_call["name"] is None
+        assert chunk.tool_call["arguments"] == ""
+    
+    def test_parse_missing_function_in_tool_call(self):
+        """Edge case: function key missing in tool_calls"""
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = json.dumps({
+            "choices": [{
+                "delta": {
+                    "tool_calls": [{
+                        "id": "call_123"
+                    }]
+                }
+            }]
+        })
+        chunk = client._parse_chunk(data)
+        assert chunk is not None
+        assert chunk.tool_call is not None
+        assert chunk.tool_call["id"] == "call_123"
+        assert chunk.tool_call["name"] is None
+        assert chunk.tool_call["arguments"] == ""
 
 
 class TestRetryMechanism:

@@ -49,10 +49,17 @@ class ToolCallWidget(Static):
         color: #666666;
         text-style: italic;
     }
+    
+    ToolCallWidget.collapsed .result {
+        display: none;
+    }
     """
     
     MAX_DISPLAY_LINES = 10
     MAX_DISPLAY_CHARS = 500
+    
+    # 工具类型分类：读取类工具默认折叠结果
+    READ_TOOLS = {"file_read", "list_directory", "file_list"}
     
     def __init__(
         self,
@@ -71,6 +78,8 @@ class ToolCallWidget(Static):
         self._truncated = False
         self._display_result = ""
         self._expanded = False
+        # 读取类工具默认折叠
+        self._collapsed_by_default = tool_name in self.READ_TOOLS
         
         # Widget references
         self._header_widget: Static | None = None
@@ -212,9 +221,21 @@ class ToolCallWidget(Static):
         
         # Update result display
         if self._result_widget:
-            self._result_widget.display = True
-            result_style = Style(color="#d9534f") if is_error else Style(color="#cccccc")
-            self._result_widget.update(Text(self._display_result, style=result_style))
+            # 读取类工具且非错误：默认折叠，只显示简要信息
+            if self._collapsed_by_default and not is_error:
+                self.add_class("collapsed")
+                # 显示简要信息
+                lines = result.split("\n")
+                line_count = len(lines)
+                char_count = len(result)
+                brief = f"[{line_count} lines, {char_count} chars - press E to expand]"
+                self._result_widget.update(Text(brief, style=Style(color="#666666", italic=True)))
+                self._result_widget.display = True
+                self._truncated = True
+            else:
+                self._result_widget.display = True
+                result_style = Style(color="#d9534f") if is_error else Style(color="#cccccc")
+                self._result_widget.update(Text(self._display_result, style=result_style))
         
         # Show expand hint if truncated
         if self._expand_hint_widget and self._truncated:
@@ -224,6 +245,9 @@ class ToolCallWidget(Static):
         """Expand to show full result"""
         self._expanded = True
         self._display_result, self._truncated = self._truncate_result(self._result)
+        
+        # 移除折叠状态
+        self.remove_class("collapsed")
         
         if self._result_widget:
             is_error = self._status == "error"

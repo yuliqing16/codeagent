@@ -160,6 +160,8 @@ class ChatWidget(ScrollableContainer):
                 full_content = content
             self._messages.append(("assistant", full_content))
             self._streaming_widget = None
+            # Ensure we scroll to show the finalized message
+            self.scroll_end(animate=False)
     
     def add_tool_call(self, widget: "ToolCallWidget"):
         """Add a tool call widget to the chat"""

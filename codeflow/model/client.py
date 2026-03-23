@@ -147,21 +147,23 @@ class OpenAIClient:
         """Parse SSE chunk into StreamChunk"""
         try:
             data = json.loads(data_str)
-            delta = data.get("choices", [{}])[0].get("delta", {})
-            # Handle null values from API: use or "" instead of .get default
+            # Handle null values from API: use or instead of .get default
             # because .get(key, default) returns None when key exists but value is null
+            choices = data.get("choices") or [{}]
+            delta = choices[0].get("delta") or {}
             content = delta.get("content") or ""
             reasoning_content = delta.get("reasoning_content") or ""
             tool_calls = delta.get("tool_calls")
-            finish_reason = data.get("choices", [{}])[0].get("finish_reason")
+            finish_reason = choices[0].get("finish_reason")
             
             tool_call = None
             if tool_calls:
                 tc = tool_calls[0]
+                func = tc.get("function") or {}
                 tool_call = {
                     "id": tc.get("id"),
-                    "name": tc.get("function", {}).get("name"),
-                    "arguments": tc.get("function", {}).get("arguments", "")
+                    "name": func.get("name"),
+                    "arguments": func.get("arguments", "")
                 }
             
             return StreamChunk(
