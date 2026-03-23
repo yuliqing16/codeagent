@@ -239,3 +239,93 @@ class TestRetryMechanism:
         
         assert call_count == 1  # No retry
         await client.close()
+
+    @pytest.mark.asyncio
+    async def test_429_triggers_retry(self):
+        """Test that HTTP 429 triggers retry"""
+        client = OpenAIClient("https://api.test.com", "test-key")
+        client.retry_settings = RetrySettings(max_attempts=3, initial_wait=0.1, jitter=0)
+        
+        call_count = 0
+        
+        async def mock_stream(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count < 2:
+                # Simulate 429 response
+                response = MagicMock()
+                response.status_code = 429
+                raise httpx.HTTPStatusError("rate limited", request=MagicMock(), response=response)
+            yield StreamChunk(content='success', reasoning_content='', tool_call=None, finish_reason=None)
+        
+        client._stream_internal = mock_stream
+        
+        chunks = []
+        async for chunk in client.stream([]):
+            chunks.append(chunk)
+        
+        assert call_count == 2
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_5xx_triggers_retry(self):
+        """Test that HTTP 5xx triggers retry"""
+        client = OpenAIClient("https://api.test.com", "test-key")
+        client.retry_settings = RetrySettings(max_attempts=3, initial_wait=0.1, jitter=0)
+        
+        call_count = 0
+        
+        async def mock_stream(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count < 2:
+                response = MagicMock()
+                response.status_code = 503
+                raise httpx.HTTPStatusError("service unavailable", request=MagicMock(), response=response)
+            yield StreamChunk(content='success', reasoning_content='', tool_call=None, finish_reason=None)
+        
+        client._stream_internal = mock_stream
+        
+        chunks = []
+        async for chunk in client.stream([]):
+            chunks.append(chunk)
+        
+        assert call_count == 2
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_network_error_triggers_retry(self):
+        """Test that network error triggers retry"""
+        client = OpenAIClient("https://api.test.com", "test-key")
+        client.retry_settings = RetrySettings(max_attempts=3, initial_wait=0.1, jitter=0)
+        
+        call_count = 0
+        
+        async def mock_stream(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count < 2:
+                raise httpx.ConnectError("connection failed", request=MagicMock())
+            yield StreamChunk(content='success', reasoning_content='', tool_call=None, finish_reason=None)
+        
+        client._stream_internal = mock_stream
+        
+        chunks = []
+        async for chunk in client.stream([]):
+            chunks.append(chunk)
+        
+        assert call_count == 2
+        await client.close()
+
+    def test_backoff_calculation(self):
+        """Test exponential backoff calculation"""
+        from codeflow.model.client import _calculate_backoff
+        
+        settings = RetrySettings(initial_wait=1.0, max_wait=60.0, jitter=0)
+        
+        # Force jitter to 0 by mocking random
+        with patch('random.uniform', return_value=0):
+            assert _calculate_backoff(1, settings) == 1.0   # 1 * 2^0
+            assert _calculate_backoff(2, settings) == 2.0   # 1 * 2^1
+            assert _calculate_backoff(3, settings) == 4.0   # 1 * 2^2
+            assert _calculate_backoff(7, settings) == 60.0  # capped at max_wait
