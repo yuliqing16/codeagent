@@ -45,12 +45,15 @@
 - 支持 context_lines 参数
 
 ### 7. WebFetch 工具 ✓
-- 工具定义正确
-- 需要配置 aiohttp 和 html2text 依赖
+- 获取网页内容正常
+- 支持 url 和 format 参数
+- 输出格式：markdown、text、html
+- 需要 aiohttp 和 html2text 依赖
 
 ### 8. WebSearch 工具 ✓
-- 工具定义正确
-- 需要配置搜索 API（如 Google Custom Search）
+- 返回配置提示正常
+- 需要配置 Google Custom Search API
+- 支持 query、numResults、allowed_domains、blocked_domains 参数
 
 ## 实际 Prompt 测试
 
@@ -88,6 +91,20 @@
 ```
 命令: python3 -m codeflow
 结果: ✓ TUI 界面正常启动
+```
+
+### 测试 7: WebFetch 工具
+```
+用户: 使用 WebFetch 获取 https://httpbin.org/html 的内容
+结果: ✓ 成功获取网页内容，返回 Moby-Dick 文本
+耗时: 1.5s
+```
+
+### 测试 8: WebSearch 工具
+```
+用户: 使用 WebSearch 搜索 'Python programming'
+结果: ✓ 返回配置提示消息
+耗时: 373ms
 ```
 
 ## 发现并修复的问题
