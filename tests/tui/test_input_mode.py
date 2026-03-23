@@ -1,6 +1,9 @@
 """Tests for input mode functionality"""
 
 import pytest
+from textual.app import App
+from textual.widgets import Input
+
 from codeflow.tui.widgets.input import UserInput, InputMode
 
 
@@ -53,3 +56,48 @@ class TestInputMode:
         widget = UserInput()
         widget.current_mode = InputMode.SHELL
         assert widget.get_prefix() == "! "
+    
+    def test_double_slash_is_command_mode(self):
+        """Double slash should still be COMMAND mode"""
+        widget = UserInput()
+        mode = widget._get_mode_from_text("//comment")
+        assert mode == InputMode.COMMAND
+    
+    def test_double_exclamation_is_shell_mode(self):
+        """Double exclamation should still be SHELL mode"""
+        widget = UserInput()
+        mode = widget._get_mode_from_text("!!history")
+        assert mode == InputMode.SHELL
+
+
+class InputTestApp(App):
+    """Simple test app for testing UserInput"""
+    
+    def compose(self):
+        yield UserInput()
+
+
+class TestInputModeAsync:
+    """Async tests for input mode with app context"""
+    
+    @pytest.mark.asyncio
+    async def test_esc_resets_mode_to_prompt(self):
+        """ESC key should reset mode to PROMPT"""
+        async with InputTestApp().run_test() as pilot:
+            input_widget = pilot.app.query_one(UserInput)
+            # Set mode to COMMAND
+            input_widget.current_mode = InputMode.COMMAND
+            # Simulate ESC key
+            await pilot.press("escape")
+            assert input_widget.current_mode == InputMode.PROMPT
+    
+    @pytest.mark.asyncio
+    async def test_esc_clears_input_value(self):
+        """ESC key should clear input value"""
+        async with InputTestApp().run_test() as pilot:
+            input_widget = pilot.app.query_one(UserInput)
+            # Set some input value
+            input_widget.value = "test input"
+            # Simulate ESC key
+            await pilot.press("escape")
+            assert input_widget.value == ""
