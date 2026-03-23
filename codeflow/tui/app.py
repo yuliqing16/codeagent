@@ -16,7 +16,7 @@ from codeflow.tools.registry import ToolRegistry
 from codeflow.tools.file_ops import FileReadTool, FileWriteTool, FileListTool
 from codeflow.tools.shell import ShellExecTool
 from codeflow.tui.widgets.chat import ChatWidget
-from codeflow.tui.widgets.input import UserInput, CommandCompleter, InputContainer
+from codeflow.tui.widgets.input import UserInput, CommandCompleter, InputContainer, InputMode
 from codeflow.tui.widgets.preview import PreviewWidget
 from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.tool_call import ToolCallWidget
@@ -326,6 +326,28 @@ class CodeFlowApp(App):
             
         except Exception as e:
             chat.add_message("system", f"Command error: {str(e)}")
+    
+    async def on_user_input_shell_submitted(self, event: UserInput.ShellSubmitted):
+        """Handle shell command submission"""
+        chat = self.query_one("#chat-panel", ChatWidget)
+        command = event.command
+        
+        if not command:
+            return
+        
+        # Show the command in chat
+        chat.add_message("user", f"!{command}")
+        
+        # Execute the shell command
+        try:
+            shell_tool = self.tools.get("shell_exec")
+            if shell_tool:
+                result = await shell_tool.execute(command)
+                chat.add_message("system", f"$ {command}\n{result}")
+            else:
+                chat.add_message("system", "Error: Shell tool not available")
+        except Exception as e:
+            chat.add_message("system", f"Error executing command: {str(e)}")
     
     def on_user_input_completion_requested(self, event: UserInput.CompletionRequested):
         """Handle completion request"""
