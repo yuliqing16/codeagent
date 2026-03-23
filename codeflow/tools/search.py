@@ -132,7 +132,7 @@ Common Python patterns:
         self,
         pattern: str,
         path: Optional[str] = None,
-        glob_pattern: Optional[str] = None,
+        glob: Optional[str] = None,
         output_mode: str = "files_with_matches",
         context_lines: Optional[int] = None,
         line_numbers: Optional[bool] = None,
@@ -153,10 +153,11 @@ Common Python patterns:
             if os.path.isfile(search_path):
                 files_to_search = [search_path]
             else:
-                if glob_pattern:
+                if glob:
                     # Use glob pattern to filter files
-                    full_glob_pattern = os.path.join(search_path, glob_pattern)
-                    files_to_search = glob.glob(full_glob_pattern, recursive=True)
+                    import glob as glob_module
+                    full_glob_pattern = os.path.join(search_path, glob)
+                    files_to_search = glob_module.glob(full_glob_pattern, recursive=True)
                 else:
                     # Search all files
                     files_to_search = []
