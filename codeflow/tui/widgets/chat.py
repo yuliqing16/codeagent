@@ -136,11 +136,16 @@ class ChatWidget(ScrollableContainer):
         self.mount(msg_widget)
         self.scroll_end(animate=False)
     
-    def start_streaming(self) -> StreamingMessageWidget:
-        """Start a new streaming message"""
-        self._streaming_widget = StreamingMessageWidget()
-        self.mount(self._streaming_widget)
-        self.scroll_end(animate=False)
+    def ensure_streaming(self) -> StreamingMessageWidget:
+        """Get or create streaming widget.
+        
+        Creates a new streaming widget if none exists.
+        This allows tool calls to be inserted between content chunks.
+        """
+        if self._streaming_widget is None:
+            self._streaming_widget = StreamingMessageWidget()
+            self.mount(self._streaming_widget)
+            self.scroll_end(animate=False)
         return self._streaming_widget
     
     def get_streaming_widget(self) -> StreamingMessageWidget | None:
@@ -164,17 +169,12 @@ class ChatWidget(ScrollableContainer):
             self.scroll_end(animate=False)
     
     def add_tool_call(self, widget: "ToolCallWidget"):
-        """Add a tool call widget to the chat
+        """Add a tool call widget to the chat.
         
-        Tool calls are inserted before the streaming widget to maintain
-        proper time ordering: user message -> tool calls -> assistant response
+        Tool calls are appended after any finalized content,
+        maintaining proper time ordering.
         """
-        if self._streaming_widget:
-            # Insert before streaming widget so tool calls appear before the response
-            self.mount(widget, before=self._streaming_widget)
-        else:
-            # No streaming widget, just append
-            self.mount(widget)
+        self.mount(widget)
         self.scroll_end(animate=False)
     
     def clear(self):

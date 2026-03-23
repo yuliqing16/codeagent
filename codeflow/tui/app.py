@@ -153,8 +153,17 @@ class CodeFlowApp(App):
     
     def _on_tool_start(self, name: str, args: dict, call_id: str):
         """Handle tool call start"""
-        # Add to Chat (inserted before streaming widget for proper ordering)
         chat = self.query_one("#chat-panel", ChatWidget)
+        
+        # Finalize any current streaming content before adding tool call
+        # This ensures proper ordering: content -> tool call -> more content
+        chat.finish_streaming()
+        
+        # Reset buffers for new content section after tool call
+        self._stream_buffer = ""
+        self._thinking_buffer = ""
+        
+        # Add tool call widget
         widget = ToolCallWidget(call_id=call_id, tool_name=name, args=args)
         self._tool_call_widgets[call_id] = widget
         chat.add_tool_call(widget)
@@ -231,31 +240,34 @@ class CodeFlowApp(App):
             chat.add_message("system", "Error: No model selected. Press 'M' to select a model.")
             return
         
-        # Start streaming message
-        streaming = chat.start_streaming()
+        # Don't create streaming widget upfront - wait for actual content
         self._stream_buffer = ""
         self._thinking_buffer = ""
+        self._full_response = ""  # Accumulate all assistant content for session
         
         try:
             async for chunk in self.agent.process(user_text):
                 # Handle reasoning/thinking content
                 if chunk.reasoning_content:
                     self._thinking_buffer += chunk.reasoning_content
+                    streaming = chat.ensure_streaming()
                     streaming.update_thinking(self._thinking_buffer)
                     chat.scroll_end(animate=False)
                 
                 # Handle main content
                 if chunk.content:
                     self._stream_buffer += chunk.content
+                    self._full_response += chunk.content  # Accumulate for session
+                    streaming = chat.ensure_streaming()
                     streaming.update_content(self._stream_buffer)
                     chat.scroll_end(animate=False)
             
             # Finalize streaming
             chat.finish_streaming()
             
-            # Save to session
-            if self._stream_buffer:
-                self.session_manager.add_message("assistant", self._stream_buffer)
+            # Save to session (use accumulated full response)
+            if self._full_response:
+                self.session_manager.add_message("assistant", self._full_response)
                 self.session_manager.save_session()  # Auto-save
         
         except Exception as e:
