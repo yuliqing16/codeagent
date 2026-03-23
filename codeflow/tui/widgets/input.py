@@ -22,9 +22,25 @@ class UserInput(Input):
     UserInput {
         margin: 0;
     }
+    
+    UserInput.prompt-mode {
+        border-left: thick $primary;
+    }
+    
+    UserInput.command-mode {
+        border-left: thick $accent;
+    }
+    
+    UserInput.shell-mode {
+        border-left: thick $warning;
+    }
     """
     
     current_mode: InputMode = reactive(InputMode.PROMPT)
+    
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.add_class("prompt-mode")
     
     class MessageSubmitted(Message):
         """Posted when user submits a regular message"""
@@ -83,6 +99,19 @@ class UserInput(Input):
         else:
             return "> "
     
+    def _update_mode_style(self):
+        """Update CSS class based on current mode"""
+        self.remove_class("prompt-mode")
+        self.remove_class("command-mode")
+        self.remove_class("shell-mode")
+        
+        if self.current_mode == InputMode.COMMAND:
+            self.add_class("command-mode")
+        elif self.current_mode == InputMode.SHELL:
+            self.add_class("shell-mode")
+        else:
+            self.add_class("prompt-mode")
+    
     def on_input_submitted(self, event: Input.Submitted):
         """Handle Input.Submitted message from parent class"""
         if self.value.strip():
@@ -118,6 +147,9 @@ class UserInput(Input):
         else:
             # Not a command - hide completer
             self.post_message(self.CompletionCancel())
+        
+        # Update visual style
+        self._update_mode_style()
     
     def on_key(self, event):
         """Handle key events for completion navigation and mode reset"""
