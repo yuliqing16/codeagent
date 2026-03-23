@@ -60,6 +60,7 @@ class ShellExecTool(BaseTool):
                 )
             except asyncio.TimeoutError:
                 proc.kill()
+                await proc.wait()  # Wait for process to fully terminate
                 return f"Error: Command timed out after {timeout}s"
             
             output = []

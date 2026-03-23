@@ -48,6 +48,8 @@ def main():
             sys.exit(1)
     
     # Interactive TUI mode
+    # Allow Ctrl+C to send SIGINT signal (Textual disables this by default)
+    os.environ["TEXTUAL_ALLOW_SIGNALS"] = "1"
     app = CodeFlowApp(debug=debug_enabled)
     app.run()
 

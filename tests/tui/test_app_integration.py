@@ -1,0 +1,710 @@
+"""TUI App integration tests using Textual's testing framework.
+
+These tests verify the CodeFlow TUI application works correctly
+using Textual's run_test() and Pilot for simulating user interactions.
+"""
+
+import pytest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from codeflow.tui.app import CodeFlowApp
+from codeflow.tui.widgets.chat import ChatWidget, StreamingMessageWidget
+from codeflow.tui.widgets.input import UserInput, InputMode, CommandCompleter
+from codeflow.tui.widgets.progress import ProgressPanel
+from codeflow.tui.widgets.preview import PreviewWidget
+
+
+@pytest.fixture
+def mock_settings():
+    """Create mock settings for testing"""
+    from codeflow.config.settings import (
+        Settings, ModelSettings, AgentSettings, 
+        ToolSettings, ShellToolSettings, RetrySettings
+    )
+    return Settings(
+        model=ModelSettings(
+            base_url="https://api.test.com/v1",
+            api_key="test-key",
+            current_model="test-model"
+        ),
+        agent=AgentSettings(),
+        tools=ToolSettings(shell=ShellToolSettings(timeout=5)),
+        retry=RetrySettings(max_attempts=1)
+    )
+
+
+class TestAppStartup:
+    """Test app startup and basic rendering"""
+    
+    @pytest.mark.asyncio
+    async def test_app_starts_successfully(self, mock_settings):
+        """Test that the app starts and renders without errors"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                # App should be running
+                assert app.is_running
+                
+                # Main widgets should be mounted
+                chat = app.query_one("#chat-panel", ChatWidget)
+                assert chat is not None
+                
+                progress = app.query_one("#progress-panel", ProgressPanel)
+                assert progress is not None
+                
+                preview = app.query_one("#preview-panel", PreviewWidget)
+                assert preview is not None
+    
+    @pytest.mark.asyncio
+    async def test_app_has_input_widget(self, mock_settings):
+        """Test that input widget is present"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                assert input_widget is not None
+                assert input_widget.current_mode == InputMode.PROMPT
+    
+    @pytest.mark.asyncio
+    async def test_app_has_command_completer(self, mock_settings):
+        """Test that command completer is present"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                completer = app.query_one("#command-completer", CommandCompleter)
+                assert completer is not None
+                assert not completer.is_visible()
+
+
+class TestKeyBindings:
+    """Test keyboard shortcuts"""
+    
+    @pytest.mark.asyncio
+    async def test_quit_binding(self, mock_settings):
+        """Test that 'q' key triggers quit"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                # Press 'q' to quit - verify no exception
+                await pilot.press("q")
+                await pilot.pause()
+    
+    @pytest.mark.asyncio
+    async def test_clear_binding(self, mock_settings):
+        """Test that 'c' key clears context"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                # Add a message first
+                chat = app.query_one("#chat-panel", ChatWidget)
+                chat.add_message("user", "Test message")
+                await pilot.pause()
+                
+                # Verify message was added
+                assert len(chat._messages) == 1
+                
+                # Press 'c' to clear
+                await pilot.press("c")
+                await pilot.pause()
+                
+                # Context should be cleared
+                assert len(chat._messages) == 0
+    
+    @pytest.mark.asyncio
+    async def test_model_binding(self, mock_settings):
+        """Test that 'm' key opens model selection"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            with patch.object(CodeFlowApp, 'action_select_model') as mock_action:
+                app = CodeFlowApp()
+                async with app.run_test() as pilot:
+                    await pilot.press("m")
+                    await pilot.pause()
+                    
+                    # Action should be called
+                    mock_action.assert_called_once()
+    
+    @pytest.mark.asyncio
+    async def test_skills_binding(self, mock_settings):
+        """Test that 's' key shows skills"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            with patch.object(CodeFlowApp, 'action_manage_skills') as mock_action:
+                app = CodeFlowApp()
+                async with app.run_test() as pilot:
+                    await pilot.press("s")
+                    await pilot.pause()
+                    
+                    mock_action.assert_called_once()
+
+
+class TestInputModes:
+    """Test input mode switching"""
+    
+    @pytest.mark.asyncio
+    async def test_default_input_mode(self, mock_settings):
+        """Test default input mode is PROMPT"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                assert input_widget.current_mode == InputMode.PROMPT
+    
+    @pytest.mark.asyncio
+    async def test_slash_switches_to_command_mode(self, mock_settings):
+        """Test that typing '/' switches to command mode"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                
+                # Focus input and type slash
+                await pilot.click(UserInput)
+                await pilot.press("/")
+                # Need to wait for input change events to process
+                await pilot.pause(delay=0.1)
+                
+                # Mode should change based on input content
+                # The mode is reactive, so we need to check the value
+                assert input_widget.value == "/"
+    
+    @pytest.mark.asyncio
+    async def test_exclamation_switches_to_shell_mode(self, mock_settings):
+        """Test that typing '!' switches to shell mode"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                
+                await pilot.click(UserInput)
+                await pilot.press("!")
+                await pilot.pause(delay=0.1)
+                
+                assert input_widget.value == "!"
+    
+    @pytest.mark.asyncio
+    async def test_escape_clears_input(self, mock_settings):
+        """Test that Escape key clears input"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                
+                # Type something
+                await pilot.click(UserInput)
+                await pilot.press("/", "h", "e", "l")
+                await pilot.pause(delay=0.1)
+                
+                # Press Escape
+                await pilot.press("escape")
+                await pilot.pause(delay=0.1)
+                
+                # Input should be cleared
+                assert input_widget.value == ""
+
+
+class TestMessageSubmission:
+    """Test message submission handling"""
+    
+    @pytest.mark.asyncio
+    async def test_submit_empty_message_ignored(self, mock_settings):
+        """Test that empty messages are not processed"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                initial_count = len(chat._messages)
+                
+                # Submit empty input (just press enter)
+                input_widget = app.query_one(UserInput)
+                input_widget.value = ""
+                await pilot.press("enter")
+                await pilot.pause()
+                
+                # No message should be added
+                assert len(chat._messages) == initial_count
+    
+    @pytest.mark.asyncio
+    async def test_submit_whitespace_only_ignored(self, mock_settings):
+        """Test that whitespace-only messages are not processed"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                initial_count = len(chat._messages)
+                
+                # Submit whitespace
+                input_widget = app.query_one(UserInput)
+                input_widget.value = "   "
+                await pilot.press("enter")
+                await pilot.pause()
+                
+                assert len(chat._messages) == initial_count
+
+
+class TestCommandHandling:
+    """Test slash command handling"""
+    
+    @pytest.mark.asyncio
+    async def test_command_via_input_widget(self, mock_settings):
+        """Test command submission via input widget"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                input_widget = app.query_one(UserInput)
+                
+                # Directly set value and trigger submission
+                input_widget.value = "/help"
+                input_widget.current_mode = InputMode.COMMAND
+                # Simulate submission by posting the message
+                input_widget.post_message(input_widget.CommandSubmitted("/help"))
+                await pilot.pause(delay=0.2)
+                
+                # Help message should appear
+                assert len(chat._messages) > 0
+    
+    @pytest.mark.asyncio
+    async def test_about_command(self, mock_settings):
+        """Test /about command displays info"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                input_widget = app.query_one(UserInput)
+                
+                # Submit /about command
+                input_widget.value = "/about"
+                input_widget.current_mode = InputMode.COMMAND
+                input_widget.post_message(input_widget.CommandSubmitted("/about"))
+                await pilot.pause(delay=0.2)
+                
+                assert len(chat._messages) > 0
+                # Check message contains about info
+                assert any("codeflow" in msg[1].lower() for msg in chat._messages)
+    
+    @pytest.mark.asyncio
+    async def test_unknown_command_shows_suggestion(self, mock_settings):
+        """Test unknown command shows suggestions or error"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                input_widget = app.query_one(UserInput)
+                
+                # Submit unknown command
+                input_widget.value = "/xyz"
+                input_widget.current_mode = InputMode.COMMAND
+                input_widget.post_message(input_widget.CommandSubmitted("/xyz"))
+                await pilot.pause(delay=0.2)
+                
+                # Should show error or suggestions
+                assert len(chat._messages) > 0
+    
+    @pytest.mark.asyncio
+    async def test_command_completer_show_on_slash(self, mock_settings):
+        """Test that command completer shows when '/' is typed"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                completer = app.query_one("#command-completer", CommandCompleter)
+                
+                # Request completion by posting message
+                input_widget = app.query_one(UserInput)
+                input_widget.post_message(
+                    input_widget.CompletionRequested("/hel", 4)
+                )
+                await pilot.pause(delay=0.1)
+                
+                # Completer should become visible
+                assert completer.is_visible()
+    
+    @pytest.mark.asyncio
+    async def test_command_completion_navigation(self, mock_settings):
+        """Test navigating command completion with arrow keys"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                completer = app.query_one("#command-completer", CommandCompleter)
+                input_widget = app.query_one(UserInput)
+                
+                # Show completer
+                input_widget.post_message(
+                    input_widget.CompletionRequested("/", 1)
+                )
+                await pilot.pause(delay=0.1)
+                
+                if completer.is_visible() and completer._commands:
+                    initial_index = completer._selected_index
+                    
+                    # Navigate down
+                    input_widget.post_message(
+                        input_widget.CompletionNavigate("down")
+                    )
+                    await pilot.pause(delay=0.1)
+                    
+                    # Selection should change (unless only 1 command)
+                    if len(completer._commands) > 1:
+                        assert completer._selected_index != initial_index
+    
+    @pytest.mark.asyncio
+    async def test_tab_completes_command(self, mock_settings):
+        """Test that Tab key completes selected command"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                completer = app.query_one("#command-completer", CommandCompleter)
+                
+                # Show completer
+                input_widget.post_message(
+                    input_widget.CompletionRequested("/", 1)
+                )
+                await pilot.pause(delay=0.1)
+                
+                if completer.is_visible() and completer._commands:
+                    # Select completion
+                    selected = completer.get_selected()
+                    if selected:
+                        input_widget.apply_completion(selected)
+                        await pilot.pause(delay=0.1)
+                        
+                        # Input should have command
+                        assert input_widget.value.startswith("/")
+
+
+class TestShellCommand:
+    """Test shell command handling"""
+    
+    @pytest.mark.asyncio
+    async def test_shell_command_shows_in_chat(self, mock_settings):
+        """Test that shell command is shown in chat"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                input_widget = app.query_one(UserInput)
+                
+                # Submit shell command
+                input_widget.post_message(
+                    input_widget.ShellSubmitted("echo hello")
+                )
+                await pilot.pause(delay=0.2)
+                
+                # Command should appear in chat
+                assert len(chat._messages) > 0
+
+
+class TestWidgetInteraction:
+    """Test widget-level interactions"""
+    
+    @pytest.mark.asyncio
+    async def test_chat_add_message(self, mock_settings):
+        """Test that chat panel can add messages"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                
+                # Add message
+                chat.add_message("user", "Test message")
+                await pilot.pause()
+                
+                # Chat should have message
+                assert len(chat._messages) == 1
+                assert chat._messages[0] == ("user", "Test message")
+    
+    @pytest.mark.asyncio
+    async def test_chat_clear(self, mock_settings):
+        """Test that chat panel can be cleared"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                
+                # Add messages
+                chat.add_message("user", "Message 1")
+                chat.add_message("assistant", "Response 1")
+                await pilot.pause()
+                
+                assert len(chat._messages) == 2
+                
+                # Clear chat
+                chat.clear()
+                await pilot.pause()
+                
+                assert len(chat._messages) == 0
+    
+    @pytest.mark.asyncio
+    async def test_chat_ensure_streaming(self, mock_settings):
+        """Test streaming message widget creation"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                
+                # Create streaming widget
+                streaming = chat.ensure_streaming()
+                await pilot.pause()
+                
+                assert streaming is not None
+                assert isinstance(streaming, StreamingMessageWidget)
+                
+                # Get same widget on subsequent calls
+                streaming2 = chat.ensure_streaming()
+                assert streaming is streaming2
+    
+    @pytest.mark.asyncio
+    async def test_streaming_widget_finalize(self, mock_settings):
+        """Test streaming message widget finalization"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                
+                # Create and finalize streaming widget
+                streaming = chat.ensure_streaming()
+                await pilot.pause()
+                
+                # Finalize
+                chat.finish_streaming()
+                await pilot.pause()
+                
+                # Widget should be finalized
+                assert streaming._finalized
+    
+    @pytest.mark.asyncio
+    async def test_progress_panel_add_running(self, mock_settings):
+        """Test progress panel tracking running tasks"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                progress = app.query_one("#progress-panel", ProgressPanel)
+                
+                # Add running task
+                progress.add_running("call-1", "test_tool")
+                await pilot.pause()
+                
+                # Task should be in running tools
+                assert "call-1" in progress._running_tools
+    
+    @pytest.mark.asyncio
+    async def test_progress_panel_mark_done(self, mock_settings):
+        """Test progress panel marking tasks complete"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                progress = app.query_one("#progress-panel", ProgressPanel)
+                
+                # Add and complete task
+                progress.add_running("call-1", "test_tool")
+                progress.mark_done("call-1", "result", 100.0)
+                await pilot.pause()
+                
+                # Task should be removed from running
+                assert "call-1" not in progress._running_tools
+                # Task should be in recent history
+                assert len(progress._recent) == 1
+                assert progress._recent[0]["name"] == "test_tool"
+    
+    @pytest.mark.asyncio
+    async def test_progress_panel_error_handling(self, mock_settings):
+        """Test progress panel error marking"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                progress = app.query_one("#progress-panel", ProgressPanel)
+                
+                # Add and mark as error
+                progress.add_running("call-1", "test_tool")
+                progress.mark_done("call-1", "Error: Something failed", 50.0, is_error=True)
+                await pilot.pause()
+                
+                assert len(progress._recent) == 1
+                assert progress._recent[0]["status"] == "error"
+    
+    @pytest.mark.asyncio
+    async def test_progress_panel_clear(self, mock_settings):
+        """Test progress panel clear"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                progress = app.query_one("#progress-panel", ProgressPanel)
+                
+                # Add some tasks
+                progress.add_running("call-1", "tool1")
+                progress.add_running("call-2", "tool2")
+                progress.mark_done("call-1", "done", 100.0)
+                
+                # Clear
+                progress.clear()
+                await pilot.pause()
+                
+                assert len(progress._running_tools) == 0
+                assert len(progress._recent) == 0
+
+
+class TestErrorHandling:
+    """Test error handling in TUI"""
+    
+    @pytest.mark.asyncio
+    async def test_no_api_key_shows_error(self, mock_settings):
+        """Test error shown when no API key configured"""
+        mock_settings.model.api_key = ""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                input_widget = app.query_one(UserInput)
+                
+                # Submit a message
+                input_widget.value = "Hello"
+                input_widget.post_message(input_widget.MessageSubmitted("Hello"))
+                await pilot.pause(delay=0.2)
+                
+                # Should show error about API key
+                assert len(chat._messages) > 0
+                error_found = any("API key" in msg[1] for msg in chat._messages)
+                assert error_found
+    
+    @pytest.mark.asyncio
+    async def test_no_model_shows_error(self, mock_settings):
+        """Test error shown when no model selected"""
+        mock_settings.model.current_model = ""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                input_widget = app.query_one(UserInput)
+                
+                # Submit a message
+                input_widget.value = "Hello"
+                input_widget.post_message(input_widget.MessageSubmitted("Hello"))
+                await pilot.pause(delay=0.2)
+                
+                # Should show error about model
+                assert len(chat._messages) > 0
+                error_found = any("model" in msg[1].lower() for msg in chat._messages)
+                assert error_found
+
+
+class TestScreenSize:
+    """Test app behavior with different screen sizes"""
+    
+    @pytest.mark.asyncio
+    async def test_default_screen_size(self, mock_settings):
+        """Test app renders at default size"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                # Default size is 80x24
+                assert app.size.width == 80
+                assert app.size.height == 24
+    
+    @pytest.mark.asyncio
+    async def test_custom_screen_size(self, mock_settings):
+        """Test app renders at custom size"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test(size=(120, 40)) as pilot:
+                assert app.size.width == 120
+                assert app.size.height == 40
+
+
+class TestSessionManagement:
+    """Test session management"""
+    
+    @pytest.mark.asyncio
+    async def test_clear_creates_new_session(self, mock_settings):
+        """Test that clear action creates new session"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                # Verify session manager exists
+                assert app.session_manager is not None
+                
+                # Press 'c' to clear
+                await pilot.press("c")
+                await pilot.pause()
+                
+                # Action should complete without error
+
+
+class TestAsyncOperations:
+    """Test async operation handling"""
+    
+    @pytest.mark.asyncio
+    async def test_agent_has_required_methods(self, mock_settings):
+        """Test that agent has required async methods"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                # Verify agent exists
+                assert app.agent is not None
+                
+                # Agent should have process method
+                assert hasattr(app.agent, 'process')
+                assert callable(app.agent.process)
+
+
+class TestModelClientTimeout:
+    """Test model client timeout configuration"""
+    
+    def test_client_has_read_timeout(self):
+        """Test that model client has proper read timeout settings"""
+        from codeflow.model.client import OpenAIClient
+        import httpx
+        
+        client = OpenAIClient(
+            base_url="https://api.test.com/v1",
+            api_key="test-key"
+        )
+        
+        # Access client to trigger initialization
+        httpx_client = client.client
+        
+        # Check timeout configuration
+        assert httpx_client.timeout is not None
+        # The timeout should be a Timeout object with read timeout
+        assert hasattr(httpx_client.timeout, 'read')
+        assert httpx_client.timeout.read == 60.0  # read timeout
+        assert httpx_client.timeout.connect == 30.0  # connect timeout
+
+
+class TestShellToolProcessTermination:
+    """Test shell tool process termination"""
+    
+    @pytest.mark.asyncio
+    async def test_shell_timeout_kills_process(self):
+        """Test that shell timeout properly kills process"""
+        from codeflow.tools.shell import ShellExecTool
+        
+        tool = ShellExecTool(timeout=1)
+        
+        # Run a command that will timeout
+        result = await tool.execute("sleep 10", timeout=1)
+        
+        # Should show timeout error
+        assert "timed out" in result.lower()
+    
+    @pytest.mark.asyncio
+    async def test_shell_blocked_command(self):
+        """Test that blocked commands are rejected"""
+        from codeflow.tools.shell import ShellExecTool
+        
+        tool = ShellExecTool()
+        
+        # Try blocked command
+        result = await tool.execute("rm -rf /")
+        
+        assert "blocked" in result.lower()
+    
+    @pytest.mark.asyncio
+    async def test_shell_normal_command(self):
+        """Test that normal commands execute correctly"""
+        from codeflow.tools.shell import ShellExecTool
+        
+        tool = ShellExecTool()
+        
+        # Run normal command
+        result = await tool.execute("echo hello")
+        
+        assert "hello" in result

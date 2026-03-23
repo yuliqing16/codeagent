@@ -50,7 +50,17 @@ class OpenAIClient:
     @property
     def client(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(timeout=120.0)
+            # Set read_timeout to handle stalled API responses
+            # This prevents infinite waiting when server sends data but then stalls
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(
+                    timeout=120.0,  # Global timeout
+                    connect=30.0,   # Connection timeout
+                    read=60.0,      # Read timeout (between chunks)
+                    write=30.0,     # Write timeout
+                    pool=10.0       # Pool acquisition timeout
+                )
+            )
         return self._client
     
     async def close(self):
