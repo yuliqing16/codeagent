@@ -31,7 +31,21 @@ class ActivateSkillTool(BaseTool):
     
     async def execute(self, name: str, input: str = "") -> str:
         """Execute skill activation"""
-        return await self.agent.execute_skill(name, input)
+        skill = self.agent.skills.get(name)
+        if not skill:
+            return f"Error: Skill '{name}' not found"
+        
+        desc = skill.description or ""
+        activation_msg = f"✅ **Skill Activated**: `{name}`\n\n> {desc}\n\n"
+        
+        result = await self.agent.execute_skill(name, input)
+        
+        # If it's a simple prompt injection, return the activation message + success
+        if result == "Skill prompt injected into context":
+            return activation_msg + "Specialized instructions have been added to the system context."
+        
+        # For subagents or other results, prepend the activation message if not already included
+        return activation_msg + result
 
 
 class SkillTool(ActivateSkillTool):

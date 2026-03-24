@@ -5,6 +5,6 @@ trigger:
   type: manual
 prompt_file: prompt.md
 allowed_tools:
-  - file_read
-  - shell_exec
+  - Read
+  - Bash
 as_subagent: true

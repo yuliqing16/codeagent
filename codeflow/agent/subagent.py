@@ -86,57 +86,85 @@ class SubAgent:
                 messages = self.context.build_messages()
                 tools = self._get_tools()
                 
-                current_tool_call = None
-                tool_call_buffer = ""
-                last_content = ""
+                tool_calls_collected = []
+                current_tool_id = None
+                current_tool_name = ""
+                current_tool_args = ""
+                
+                full_content = ""
+                is_tool_turn = False
                 
                 async for chunk in self.model_client.stream(messages, tools=tools):
                     if chunk.content:
-                        last_content += chunk.content
+                        full_content += chunk.content
                     
                     if chunk.tool_call:
-                        if chunk.tool_call.get("id"):
-                            current_tool_call = chunk.tool_call
-                            tool_call_buffer = chunk.tool_call.get("arguments", "")
-                        elif current_tool_call:
-                            tool_call_buffer += chunk.tool_call.get("arguments", "")
+                        is_tool_turn = True
+                        tc = chunk.tool_call
+                        if tc.get("id"):
+                            if current_tool_id:
+                                tool_calls_collected.append({
+                                    "id": current_tool_id,
+                                    "name": current_tool_name,
+                                    "arguments": current_tool_args
+                                })
+                            current_tool_id = tc.get("id")
+                            current_tool_name = tc.get("name", "")
+                            current_tool_args = tc.get("arguments", "")
+                        else:
+                            current_tool_args += tc.get("arguments", "")
                     
-                    if chunk.finish_reason == "tool_calls" and current_tool_call:
-                        # Execute tool
-                        current_tool_call["arguments"] = tool_call_buffer
-                        call_id = current_tool_call.get("id", f"call_{self.task_id}")
-                        result = await self._execute_tool(current_tool_call)
-                        
-                        # Add assistant message with tool_calls
-                        from codeflow.agent.context import ToolCall
-                        tool_call_obj = ToolCall(
-                            id=call_id,
+                    if chunk.finish_reason == "tool_calls":
+                        is_tool_turn = True
+                
+                if current_tool_id:
+                    tool_calls_collected.append({
+                        "id": current_tool_id,
+                        "name": current_tool_name,
+                        "arguments": current_tool_args
+                    })
+
+                if is_tool_turn and tool_calls_collected:
+                    # 1. Add assistant message with tool_calls
+                    from codeflow.agent.context import ToolCall
+                    tool_call_objs = [
+                        ToolCall(
+                            id=tc["id"],
                             type="function",
-                            name=current_tool_call.get("name", ""),
-                            arguments=current_tool_call.get("arguments", "{}")
+                            name=tc["name"],
+                            arguments=tc["arguments"]
                         )
-                        self.context.add_message(
-                            role="assistant",
-                            content=last_content or None,
-                            tool_calls=[tool_call_obj]
-                        )
+                        for tc in tool_calls_collected
+                    ]
+                    self.context.add_message(
+                        role="assistant",
+                        content=full_content or None,
+                        tool_calls=tool_call_objs
+                    )
+
+                    # 2. Execute all tool calls
+                    for tc in tool_calls_collected:
+                        if self.on_progress:
+                            self.on_progress(self.task_id, f"tool: {tc['name']}")
                         
-                        # Add tool result message with tool_call_id
+                        result = await self._execute_tool(tc)
                         self.context.add_message(
                             role="tool",
                             content=result,
-                            tool_call_id=call_id
+                            tool_call_id=tc["id"]
                         )
-                        
-                        if self.on_progress:
-                            self.on_progress(self.task_id, f"tool: {current_tool_call['name']}")
-                        break
+                    
+                    # 3. Continue to next turn
+                    continue
                 else:
                     # No tool call, we're done
+                    if full_content:
+                        self.context.add_message("assistant", full_content)
+                    
                     self._status = "completed"
                     return SubAgentResult(
                         task_id=self.task_id,
-                        content=last_content,
+                        content=full_content,
                         success=True
                     )
             

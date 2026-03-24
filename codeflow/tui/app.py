@@ -213,6 +213,7 @@ class CodeFlowApp(App):
         self.command_registry.register(AboutCommand())
         self.command_registry.register(ToolsCommand())
         self.command_registry.register(SkillsCommand())
+        self.command_registry.register(SkillCommand())
         self.command_registry.register(QuitCommand())
         self.command_registry.register(ModelCommand())
         self.command_registry.register(AuthCommand())
@@ -243,7 +244,8 @@ class CodeFlowApp(App):
         # Initialize status bar context display
         input_container = self.query_one("#input-container", InputContainer)
         status_bar = input_container.get_status_bar()
-        status_bar.update_context(0, self.settings.get_max_context_tokens())
+        current_tokens = self.agent.context.count_tokens()
+        status_bar.update_context(current_tokens, self.settings.get_max_context_tokens())
     
     def on_resize(self):
         """Handle terminal resize events"""
@@ -312,6 +314,11 @@ class CodeFlowApp(App):
         # Update ProgressPanel
         progress = self.query_one("#progress-panel", ProgressPanel)
         progress.mark_done(call_id, result, elapsed_ms, is_error=is_error)
+
+        # Update context token count
+        input_container = self.query_one("#input-container", InputContainer)
+        status_bar = input_container.get_status_bar()
+        status_bar.update_context(self.agent.context.count_tokens(), self.settings.get_max_context_tokens())
 
         # Record tool call stats
         stats = get_stats()
@@ -391,6 +398,9 @@ class CodeFlowApp(App):
         stats = get_stats()
         stats.start_api_call()
         input_tokens = self.agent.context.count_tokens()
+        
+        # Update context usage to reflect what is being sent
+        status_bar.update_context(input_tokens, self.settings.get_max_context_tokens())
 
         try:
             # Start thinking state

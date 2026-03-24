@@ -38,6 +38,15 @@ class Agent:
         self.skills.load_all()
         self.on_subagent = on_subagent
         
+        # Update available skills in context
+        skill_list = []
+        for name, skill in self.skills.skills.items():
+            skill_list.append(f"- **{name}**: {skill.description}")
+        
+        self.context.system_layer.update_vars({
+            "AVAILABLE_SKILLS": "\n".join(skill_list)
+        })
+        
         # Register skill tools
         from codeflow.tools.skills import ActivateSkillTool, SkillTool
         self.tools.register(ActivateSkillTool(self))
@@ -61,15 +70,16 @@ class Agent:
                 tools=tool_specs
             )
             
-            current_tool_call = None
-            tool_call_buffer = ""
-            last_chunk = None
+            tool_calls_collected = []
+            current_tool_id = None
+            current_tool_name = ""
+            current_tool_args = ""
+            
             full_content = ""
             full_reasoning = ""
+            is_tool_turn = False
             
             async for chunk in self.model_client.stream(messages, tools=tool_specs):
-                last_chunk = chunk
-                
                 # Stream reasoning content (thinking)
                 if chunk.reasoning_content:
                     full_reasoning += chunk.reasoning_content
@@ -82,47 +92,71 @@ class Agent:
                         self.on_stream(chunk.content)
                     yield chunk
                 
-                # Handle tool calls
+                # Handle tool calls in chunks
                 if chunk.tool_call:
-                    if chunk.tool_call.get("id"):
-                        # New tool call
-                        current_tool_call = chunk.tool_call
-                        tool_call_buffer = chunk.tool_call.get("arguments", "")
-                    elif current_tool_call:
-                        # Continuation of tool call
-                        tool_call_buffer += chunk.tool_call.get("arguments", "")
-                
-                if chunk.finish_reason == "tool_calls" and current_tool_call:
-                    # Execute tool
-                    current_tool_call["arguments"] = tool_call_buffer
-                    call_id = current_tool_call.get("id", f"call_{time.time()}")
-                    result = await self._execute_tool(current_tool_call)
-                    
-                    # Add assistant message with tool_calls
-                    from codeflow.agent.context import ToolCall
-                    tool_call_obj = ToolCall(
-                        id=call_id,
+                    is_tool_turn = True
+                    tc = chunk.tool_call
+                    if tc.get("id"):
+                        # If we have a previous tool call being built, save it
+                        if current_tool_id:
+                            tool_calls_collected.append({
+                                "id": current_tool_id,
+                                "name": current_tool_name,
+                                "arguments": current_tool_args
+                            })
+                        
+                        # Start new tool call
+                        current_tool_id = tc.get("id")
+                        current_tool_name = tc.get("name", "")
+                        current_tool_args = tc.get("arguments", "")
+                    else:
+                        # Append arguments
+                        current_tool_args += tc.get("arguments", "")
+
+                if chunk.finish_reason == "tool_calls":
+                    is_tool_turn = True
+            
+            # Save the last tool call if any
+            if current_tool_id:
+                tool_calls_collected.append({
+                    "id": current_tool_id,
+                    "name": current_tool_name,
+                    "arguments": current_tool_args
+                })
+
+            if is_tool_turn and tool_calls_collected:
+                # 1. Add assistant message with tool_calls to context
+                from codeflow.agent.context import ToolCall
+                tool_call_objs = [
+                    ToolCall(
+                        id=tc["id"],
                         type="function",
-                        name=current_tool_call.get("name", ""),
-                        arguments=current_tool_call.get("arguments", "{}")
+                        name=tc["name"],
+                        arguments=tc["arguments"]
                     )
-                    self.context.add_message(
-                        role="assistant",
-                        content=full_content or None,
-                        tool_calls=[tool_call_obj]
-                    )
-                    
-                    # Add tool result message with tool_call_id
+                    for tc in tool_calls_collected
+                ]
+                self.context.add_message(
+                    role="assistant",
+                    content=full_content or None,
+                    tool_calls=tool_call_objs
+                )
+
+                # 2. Execute all tool calls
+                for tc in tool_calls_collected:
+                    result = await self._execute_tool(tc)
+                    # Add each tool result message
                     self.context.add_message(
                         role="tool",
                         content=result,
-                        tool_call_id=call_id
+                        tool_call_id=tc["id"]
                     )
-                    break
+                
+                # 3. Continue to let the model see the results
+                continue
             else:
-                # No tool call, we're done
+                # Regular message (non-tool turn)
                 if full_content:
-                    # Log model response
                     debug.log_model_response(full_content, full_reasoning)
                     self.context.add_message("assistant", full_content)
                 break

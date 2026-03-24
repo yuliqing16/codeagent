@@ -81,6 +81,29 @@ class SkillsCommand(BaseCommand):
         return CommandResult(success=True, message="No skills available")
 
 
+class SkillCommand(BaseCommand):
+    """Manually activate a skill"""
+    
+    name = "skill"
+    description = "Activate a specific skill (e.g. /skill code-review [input])"
+    
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        if not ctx.args:
+            return CommandResult(success=True, message="Usage: /skill <name> [input]")
+        
+        name = ctx.args[0]
+        input_text = " ".join(ctx.args[1:]) if len(ctx.args) > 1 else ""
+        
+        try:
+            # We use the tool's execution logic to get the same formatted output
+            from codeflow.tools.skills import ActivateSkillTool
+            tool = ActivateSkillTool(ctx.app.agent)
+            result = await tool.execute(name, input_text)
+            return CommandResult(success=True, message=result)
+        except Exception as e:
+            return CommandResult(success=False, message=f"Error activating skill: {e}")
+
+
 class QuitCommand(BaseCommand):
     """Exit the application"""
 

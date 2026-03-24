@@ -23,16 +23,13 @@ class ContextUsageDisplay(Static):
         super().__init__(**kwargs)
         self._current_tokens = 0
         self._max_tokens = 100000
-    
-    def render(self) -> str:
-        """Render the display"""
-        return self._build_display()
+        self.update(self._format_display())
     
     def set_context(self, current_tokens: int, max_tokens: int):
         """Update context usage display"""
         self._current_tokens = current_tokens
         self._max_tokens = max_tokens
-        self.refresh()
+        self.update(self._format_display())
     
     def _get_color(self) -> str:
         """Get color based on usage percentage"""
@@ -45,10 +42,9 @@ class ContextUsageDisplay(Static):
         else:
             return "green"
     
-    def _build_display(self) -> str:
-        """Build context usage display"""
+    def _format_display(self) -> str:
+        """Build context usage display string"""
         percentage = self._current_tokens / self._max_tokens * 100 if self._max_tokens > 0 else 0
-        color = self._get_color()
         
         # Build progress bar
         bar_width = 10

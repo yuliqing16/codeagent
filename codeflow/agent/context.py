@@ -1,7 +1,11 @@
 """Context management for conversation history and files"""
 
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Optional, Any
+from typing import Optional, List, Dict, Any, Tuple
+import time
+import os
+from datetime import datetime
 import tiktoken
 
 
@@ -29,13 +33,201 @@ class FileContext:
     path: str
     content: str
     last_modified: float = 0.0
+    last_accessed: float = 0.0
     
     def to_context_string(self) -> str:
         return f"--- {self.path} ---\n{self.content}\n--- end ---"
 
 
+class ContextLayer(ABC):
+    """Abstract base class for context layers"""
+    
+    def __init__(self):
+        self._encoder = tiktoken.get_encoding("cl100k_base")
+
+    @abstractmethod
+    def count_tokens(self) -> int:
+        pass
+
+    @abstractmethod
+    def render(self, budget: Optional[int] = None) -> List[Dict]:
+        pass
+
+
+class SystemLayer(ContextLayer):
+    """Manages system prompts and immutable instructions"""
+    
+    def __init__(self, prompt: str = ""):
+        super().__init__()
+        self.prompt = prompt
+        self.dynamic_vars: Dict[str, str] = {}
+
+    def set_prompt(self, prompt: str):
+        self.prompt = prompt
+
+    def update_vars(self, vars: Dict[str, str]):
+        self.dynamic_vars.update(vars)
+
+    def _get_rendered_prompt(self) -> str:
+        # Simple substitution
+        text = self.prompt
+        for k, v in self.dynamic_vars.items():
+            text = text.replace(f"${{{k}}}", v)
+        return text
+
+    def count_tokens(self) -> int:
+        return len(self._encoder.encode(self._get_rendered_prompt()))
+
+    def render(self, budget: Optional[int] = None) -> List[Dict]:
+        return [{"role": "system", "content": self._get_rendered_prompt()}]
+
+
+class ProjectLayer(ContextLayer):
+    """Manages file context with LRU eviction"""
+    
+    def __init__(self):
+        super().__init__()
+        self.files: Dict[str, FileContext] = {}
+
+    def add_file(self, path: str, content: str):
+        self.files[path] = FileContext(
+            path=path,
+            content=content,
+            last_modified=time.time(),
+            last_accessed=time.time()
+        )
+
+    def remove_file(self, path: str):
+        self.files.pop(path, None)
+
+    def get_file(self, path: str) -> Optional[FileContext]:
+        if path in self.files:
+            self.files[path].last_accessed = time.time()
+            return self.files[path]
+        return None
+
+    def count_tokens(self) -> int:
+        total = 0
+        for f in self.files.values():
+            total += len(self._encoder.encode(f.to_context_string()))
+        return total
+
+    def render(self, budget: Optional[int] = None) -> List[Dict]:
+        # Sort files by last_accessed (most recent first)
+        sorted_files = sorted(self.files.values(), key=lambda f: f.last_accessed, reverse=True)
+        
+        selected_files = []
+        current_tokens = 0
+        
+        for f in sorted_files:
+            file_str = f.to_context_string()
+            file_tokens = len(self._encoder.encode(file_str))
+            
+            if budget is not None and current_tokens + file_tokens > budget:
+                continue
+                
+            selected_files.append(file_str)
+            current_tokens += file_tokens
+            
+        if not selected_files:
+            return []
+            
+        content = "Loaded files:\n" + "\n\n".join(selected_files)
+        return [{"role": "system", "content": content}]
+        
+    def clear(self):
+        self.files.clear()
+
+
+class ConversationLayer(ContextLayer):
+    """Manages conversation history with summarization"""
+    
+    def __init__(self):
+        super().__init__()
+        self.messages: List[Message] = []
+        self.summary: Optional[str] = None
+
+    def add_message(self, message: Message):
+        self.messages.append(message)
+
+    def set_summary(self, summary: str):
+        self.summary = summary
+
+    def prune_older_messages(self, count: int):
+        """Remove the first `count` messages"""
+        if count > 0:
+            self.messages = self.messages[count:]
+
+    def count_tokens(self) -> int:
+        total = 0
+        if self.summary:
+            total += len(self._encoder.encode(f"Previous conversation summary: {self.summary}"))
+            
+        for msg in self.messages:
+            total += len(self._encoder.encode(msg.role))
+            if msg.content:
+                total += len(self._encoder.encode(msg.content))
+            if msg.tool_calls:
+                for tc in msg.tool_calls:
+                    total += len(self._encoder.encode(tc.name))
+                    total += len(self._encoder.encode(tc.arguments))
+        return total
+
+    def render(self, budget: Optional[int] = None) -> List[Dict]:
+        result = []
+        if self.summary:
+            result.append({"role": "system", "content": f"Previous conversation summary: {self.summary}"})
+        
+        rendered_msgs = []
+        current_tokens = 0
+        if self.summary:
+            current_tokens += len(self._encoder.encode(result[0]["content"]))
+            
+        # Iterate backwards
+        for msg in reversed(self.messages):
+            msg_dict = self._msg_to_dict(msg)
+            msg_tokens = len(self._encoder.encode(str(msg_dict))) 
+            
+            if budget is not None and current_tokens + msg_tokens > budget:
+                break
+                
+            rendered_msgs.insert(0, msg_dict)
+            current_tokens += msg_tokens
+            
+        return result + rendered_msgs
+
+    def _msg_to_dict(self, msg: Message) -> Dict:
+        if msg.role == "assistant" and msg.tool_calls:
+            return {
+                "role": "assistant",
+                "content": msg.content,
+                "tool_calls": [
+                    {
+                        "id": tc.id,
+                        "type": tc.type,
+                        "function": {"name": tc.name, "arguments": tc.arguments}
+                    } for tc in msg.tool_calls
+                ]
+            }
+        elif msg.role == "tool":
+            return {
+                "role": "tool",
+                "tool_call_id": msg.tool_call_id,
+                "content": msg.content or ""
+            }
+        else:
+            d = {"role": msg.role}
+            if msg.content:
+                d["content"] = msg.content
+            return d
+            
+    def clear(self):
+        self.messages.clear()
+        self.summary = None
+
+
 class ContextManager:
-    """Manages conversation context and loaded files"""
+    """Orchestrates System, Project, and Conversation layers"""
     
     SYSTEM_PROMPT = """You are an interactive CLI tool that helps users with software engineering tasks. Use the instructions below and the tools available to you to assist the user.
 
@@ -123,12 +315,7 @@ It is critical that you mark todos as completed as soon as you are done with a t
 # Superpowers
 You are an expert software engineer. You MUST use the following specialized skills to handle tasks:
 
-- **brainstorming**: Use BEFORE any creative work to explore ideas and create design specs.
-- **writing-plans**: Use after brainstorming to create a detailed implementation plan.
-- **test-driven-development (tdd)**: Use when implementing any feature or bugfix.
-- **systematic-debugging**: Use when encountering any bug or test failure.
-- **verification-before-completion**: Use before claiming any task is complete.
-- **using-git-worktrees**: Use to set up isolated workspaces for feature development.
+${AVAILABLE_SKILLS}
 
 ## The Rule
 IF A SKILL APPLIES TO YOUR TASK, YOU MUST ACTIVATE IT USING THE `activate_skill` OR `Skill` TOOL.
@@ -239,10 +426,15 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
 </example>"""
     
     def __init__(self, max_tokens: int = 100000):
-        self.messages: list[Message] = []
-        self.files: dict[str, FileContext] = {}
         self.max_tokens = max_tokens
-        self._encoder = tiktoken.get_encoding("cl100k_base")
+        
+        # Initialize layers
+        self.system_layer = SystemLayer()
+        self.project_layer = ProjectLayer()
+        self.conversation_layer = ConversationLayer()
+        
+        # Load default system prompt
+        self.system_layer.set_prompt(self.SYSTEM_PROMPT)
     
     def add_message(
         self,
@@ -252,7 +444,7 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         tool_call_id: Optional[str] = None
     ):
         """Add a message to the conversation"""
-        self.messages.append(Message(
+        self.conversation_layer.add_message(Message(
             role=role,
             content=content,
             tool_calls=tool_calls,
@@ -261,100 +453,53 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
     
     def add_file(self, path: str, content: str, last_modified: float = 0.0):
         """Add a file to the context"""
-        import time
-        self.files[path] = FileContext(
-            path=path,
-            content=content,
-            last_modified=last_modified or time.time()
-        )
+        self.project_layer.add_file(path, content)
     
     def remove_file(self, path: str):
         """Remove a file from context"""
-        self.files.pop(path, None)
+        self.project_layer.remove_file(path)
     
     def clear(self):
         """Clear all messages and files"""
-        self.messages.clear()
-        self.files.clear()
+        self.conversation_layer.clear()
+        self.project_layer.clear()
     
     def count_tokens(self) -> int:
         """Count total tokens in context"""
-        total = 0
-        
-        # Count system prompt
-        total += len(self._encoder.encode(self.SYSTEM_PROMPT))
-        
-        # Count messages
-        for msg in self.messages:
-            total += len(self._encoder.encode(msg.role))
-            if msg.content:
-                total += len(self._encoder.encode(msg.content))
-            if msg.tool_calls:
-                for tc in msg.tool_calls:
-                    total += len(self._encoder.encode(tc.name))
-                    total += len(self._encoder.encode(tc.arguments))
-        
-        # Count files
-        for file_ctx in self.files.values():
-            total += len(self._encoder.encode(file_ctx.to_context_string()))
-        
-        return total
+        return (self.system_layer.count_tokens() + 
+                self.project_layer.count_tokens() + 
+                self.conversation_layer.count_tokens())
     
     def build_messages(self) -> list[dict]:
         """Build messages list for API call"""
-        import os
-        from datetime import datetime
+        # 1. Update System Vars
+        self.system_layer.update_vars({
+            "Working directory": os.getcwd(),
+            "Today's date": datetime.now().strftime("%Y-%m-%d")
+        })
         
-        system_prompt = self.SYSTEM_PROMPT
-        system_prompt = system_prompt.replace("${Working directory}", os.getcwd())
-        system_prompt = system_prompt.replace("${Today's date}", datetime.now().strftime("%Y-%m-%d"))
+        # 2. Allocate Budget
+        # Reserve output tokens (approx 4k)
+        OUTPUT_RESERVE = 4096
+        available_input = self.max_tokens - OUTPUT_RESERVE
         
-        result = [{"role": "system", "content": system_prompt}]
+        # System gets priority
+        system_tokens = self.system_layer.count_tokens()
         
-        # Add file context if any
-        if self.files:
-            file_context = "\n\n".join(f.to_context_string() for f in self.files.values())
-            result.append({
-                "role": "system",
-                "content": f"Loaded files:\n{file_context}"
-            })
+        # Project gets up to 30% of remaining
+        remaining_after_system = available_input - system_tokens
+        project_budget = int(remaining_after_system * 0.3)
         
-        # Add conversation messages
-        for msg in self.messages:
-            if msg.role == "assistant" and msg.tool_calls:
-                # Assistant message with tool calls
-                msg_dict = {
-                    "role": "assistant",
-                    "content": msg.content,
-                    "tool_calls": [
-                        {
-                            "id": tc.id,
-                            "type": tc.type,
-                            "function": {
-                                "name": tc.name,
-                                "arguments": tc.arguments
-                            }
-                        }
-                        for tc in msg.tool_calls
-                    ]
-                }
-                result.append(msg_dict)
-            elif msg.role == "tool":
-                # Tool result message - must include tool_call_id
-                msg_dict = {
-                    "role": "tool",
-                    "tool_call_id": msg.tool_call_id,
-                    "content": msg.content or ""
-                }
-                result.append(msg_dict)
-            else:
-                # Regular message (user, system, or assistant without tool calls)
-                msg_dict = {"role": msg.role}
-                if msg.content:
-                    msg_dict["content"] = msg.content
-                result.append(msg_dict)
+        # Conversation gets the rest
+        conversation_budget = remaining_after_system - project_budget
         
-        return result
+        # 3. Render Layers
+        messages = []
+        messages.extend(self.system_layer.render())
+        messages.extend(self.project_layer.render(budget=project_budget))
+        messages.extend(self.conversation_layer.render(budget=conversation_budget))
+        
+        return messages
     
     def should_compress(self) -> bool:
         """Check if context should be compressed"""
@@ -362,12 +507,19 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
     
     def compress(self, summary: str):
         """Compress old messages into a summary"""
-        # Keep only recent messages, summarize older ones
-        keep_count = min(10, len(self.messages))
-        
-        if len(self.messages) > keep_count:
-            old_messages = self.messages[:-keep_count]
-            self.messages = [
-                Message(role="system", content=f"Previous conversation summary: {summary}"),
-                *self.messages[-keep_count:]
-            ]
+        self.conversation_layer.set_summary(summary)
+        # Prune old messages
+        # Simple heuristic: clear all but last 10 messages
+        msg_count = len(self.conversation_layer.messages)
+        if msg_count > 10:
+            self.conversation_layer.prune_older_messages(msg_count - 10)
+    
+    # Delegate messages property for compatibility with tests
+    @property
+    def messages(self) -> List[Message]:
+        return self.conversation_layer.messages
+
+    # Delegate files property for compatibility with tests
+    @property
+    def files(self) -> Dict[str, FileContext]:
+        return self.project_layer.files
