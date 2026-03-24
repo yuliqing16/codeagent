@@ -7,6 +7,8 @@ from textual.message import Message
 from textual.containers import Vertical
 from textual.reactive import reactive
 
+from codeflow.tui.widgets.status_bar import StatusBarWidget
+
 
 class InputMode(Enum):
     """Input mode types"""
@@ -308,5 +310,10 @@ class InputContainer(Vertical):
         self.command_registry = command_registry
     
     def compose(self):
+        yield StatusBarWidget(id="status-bar")
         yield CommandCompleter(self.command_registry, id="command-completer")
         yield UserInput(placeholder="Type a message...")
+    
+    def get_status_bar(self) -> StatusBarWidget:
+        """Get status bar widget"""
+        return self.query_one("#status-bar", StatusBarWidget)

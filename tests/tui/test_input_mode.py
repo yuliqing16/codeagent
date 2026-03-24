@@ -101,3 +101,38 @@ class TestInputModeAsync:
             # Simulate ESC key
             await pilot.press("escape")
             assert input_widget.value == ""
+
+
+@pytest.mark.asyncio
+async def test_input_container_has_status_bar():
+    """Test that InputContainer includes StatusBarWidget"""
+    from codeflow.commands.registry import CommandRegistry
+    from codeflow.tui.widgets.input import InputContainer
+    from codeflow.tui.widgets.status_bar import StatusBarWidget
+    
+    registry = CommandRegistry()
+    container = InputContainer(registry)
+    
+    # Check that StatusBarWidget is in compose
+    composed = list(container.compose())
+    widget_types = [type(w) for w in composed]
+    assert StatusBarWidget in widget_types
+
+
+@pytest.mark.asyncio
+async def test_input_container_get_status_bar():
+    """Test that InputContainer provides get_status_bar method"""
+    from codeflow.commands.registry import CommandRegistry
+    from codeflow.tui.widgets.input import InputContainer
+    from codeflow.tui.widgets.status_bar import StatusBarWidget
+    
+    registry = CommandRegistry()
+    
+    class TestApp(App):
+        def compose(self):
+            yield InputContainer(registry)
+    
+    async with TestApp().run_test() as pilot:
+        container = pilot.app.query_one(InputContainer)
+        status_bar = container.get_status_bar()
+        assert isinstance(status_bar, StatusBarWidget)
