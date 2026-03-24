@@ -38,8 +38,14 @@ echo "正在运行测试..."
 echo ""
 
 # 运行 pytest 并将输出同时显示在终端和保存到文件
-# 使用 -x 在第一个失败时停止，使用 --timeout=60 限制每个测试60秒
-pytest tests/ -v --tb=short -x --timeout=60 2>&1 | tee "$TEST_OUTPUT_FILE" || true
+# 使用 --timeout=60 限制每个测试60秒
+# 默认跳过 Snapshot 测试（需要 pytest-textual-snapshot 插件）
+if [ "$RUN_SNAPSHOT_TESTS" = "1" ]; then
+    pytest tests/ -v --tb=short --timeout=60 2>&1 | tee "$TEST_OUTPUT_FILE" || true
+else
+    echo "跳过 Snapshot 测试（设置 RUN_SNAPSHOT_TESTS=1 启用）"
+    pytest tests/ -v --tb=short --timeout=60 --ignore=tests/tui/test_snapshots.py 2>&1 | tee "$TEST_OUTPUT_FILE" || true
+fi
 
 # 获取测试结果
 TEST_EXIT_CODE=${PIPESTATUS[0]}
