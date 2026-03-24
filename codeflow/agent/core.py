@@ -37,6 +37,11 @@ class Agent:
         self.skills = skills or SkillLoader()
         self.skills.load_all()
         self.on_subagent = on_subagent
+        
+        # Register skill tools
+        from codeflow.tools.skills import ActivateSkillTool, SkillTool
+        self.tools.register(ActivateSkillTool(self))
+        self.tools.register(SkillTool(self))
     
     async def process(self, user_input: str) -> AsyncIterator[StreamChunk]:
         """Process a user message and yield response chunks"""

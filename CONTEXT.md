@@ -1,36 +1,22 @@
 # CodeFlow 测试上下文报告
 
 ## 测试执行信息
-- **执行时间**: 2026-03-24 14:15:22
-- **Git 分支**: master
-- **Git 提交**: ac022fc
-- **测试报告**: tests/reports/test_report_20260324_141522.txt
+- **执行时间**: 2026-03-24 17:03:19
+- **Git 分支**: newv1
+- **Git 提交**: 2fc045b
+- **测试报告**: tests/reports/test_report_20260324_170319.txt
 
 ## 测试结果统计
 | 类型 | 数量 |
 |------|------|
-| ✅ 通过 (Passed) | 254 |
-| ❌ 失败 (Failed) | 0 |
+| ✅ 通过 (Passed) | 256 |
+| ❌ 失败 (Failed) | 2 |
 | ⚠️  错误 (Error) | 0 |
 | ⏭️  跳过 (Skipped) | 0 |
-| **总计** | **254** |
+| **总计** | **258** |
 
 ## 详细结果
 ```
-    @pytest.mark.snapshot
-
-tests/tui/test_snapshots.py:50
-  /root/code/rawagent/tests/tui/test_snapshots.py:50: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
-    @pytest.mark.snapshot
-
-tests/tui/test_snapshots.py:59
-  /root/code/rawagent/tests/tui/test_snapshots.py:59: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
-    @pytest.mark.snapshot
-
-tests/tui/test_snapshots.py:79
-  /root/code/rawagent/tests/tui/test_snapshots.py:79: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
-    @pytest.mark.snapshot
-
 tests/tui/test_snapshots.py:100
   /root/code/rawagent/tests/tui/test_snapshots.py:100: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
     @pytest.mark.snapshot
@@ -63,10 +49,24 @@ tests/tui/test_snapshots.py:220
   /root/code/rawagent/tests/tui/test_snapshots.py:220: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
     @pytest.mark.snapshot
 
+../../../usr/local/lib/python3.13/dist-packages/pytest_textual_snapshot.py:350
+  /usr/local/lib/python3.13/dist-packages/pytest_textual_snapshot.py:350: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    now=datetime.utcnow(),
+
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+[1;31mTextual Snapshot Report[0m
+
+[1;30;41m1[0m[30;41m mismatched snapshots[0m
+
+[1mView the [0m]8;id=635999;file:///root/code/rawagent/snapshot_report.html\[1mfailure report[0m]8;;\[1m.[0m
+
+[2;35m/root/code/rawagent/[0m[2;95msnapshot_report.html[0m
+
 --------------------------- snapshot report summary ----------------------------
-13 snapshots passed.
-====================== 254 passed, 13 warnings in 36.55s =======================
+1 snapshot failed. 12 snapshots passed.
+=========================== short test summary info ============================
+FAILED tests/tui/test_snapshots.py::test_status_bar_with_context - AssertionE...
+================= 1 failed, 256 passed, 14 warnings in 48.41s ==================
 ```
 
 ## 测试文件列表
@@ -83,6 +83,7 @@ tests/tui/test_snapshots.py:220
 - tests/tools/test_file_ops.py
 - tests/tools/test_registry.py
 - tests/tools/test_shell.py
+- tests/tools/test_skills.py
 - tests/tools/test_todo.py
 - tests/tui/test_app_integration.py
 - tests/tui/test_chat.py

@@ -158,3 +158,16 @@ async def test_agent_tool_end_callback():
     assert end_calls[0][1] == "result-data"
     assert end_calls[0][2] > 0  # elapsed_ms should be positive
     assert end_calls[0][3] == "call-456"
+
+
+def test_agent_skill_tool_registration():
+    """Test that skill tools are automatically registered in Agent"""
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    
+    agent = Agent(model_client=mock_client)
+    
+    assert "activate_skill" in agent.tools.list_names()
+    assert "Skill" in agent.tools.list_names()
+    assert agent.tools.get("activate_skill").agent == agent
+    assert agent.tools.get("Skill").agent == agent

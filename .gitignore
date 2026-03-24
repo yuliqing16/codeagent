@@ -38,3 +38,8 @@ htmlcov/
 
 # Debug
 debug.txt
+
+# Test generated files
+snapshot_report.html
+tests/reports/
+tests/tui/__snapshots__/

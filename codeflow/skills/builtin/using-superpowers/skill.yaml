@@ -1,0 +1,9 @@
+name: using-superpowers
+description: Entry point for superpower skills
+version: 1.0.0
+trigger:
+  type: keyword
+  keywords:
+    - "superpowers"
+prompt_file: prompt.md
+as_subagent: false

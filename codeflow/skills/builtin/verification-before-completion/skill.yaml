@@ -1,0 +1,11 @@
+name: verification-before-completion
+description: Use when about to claim work is complete, fixed, or passing, before committing or creating PRs
+version: 1.0.0
+trigger:
+  type: keyword
+  keywords:
+    - "verify"
+    - "done"
+    - "complete"
+prompt_file: prompt.md
+as_subagent: false
