@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from codeflow.tui.app import CodeFlowApp
 from codeflow.tui.widgets.chat import ChatWidget, StreamingMessageWidget
-from codeflow.tui.widgets.input import UserInput, InputMode, CommandCompleter
+from codeflow.tui.widgets.input import UserInput, InputMode, CommandCompleter, InputContainer
 from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.preview import PreviewWidget
 
@@ -708,6 +708,85 @@ class TestShellToolProcessTermination:
         result = await tool.execute("echo hello")
         
         assert "hello" in result
+
+
+class TestStatusBarWidget:
+    """Test StatusBarWidget integration in app"""
+    
+    @pytest.mark.asyncio
+    async def test_status_bar_exists_in_app(self, mock_settings):
+        """Test that StatusBarWidget exists in app"""
+        from codeflow.tui.widgets.status_bar import StatusBarWidget
+        
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                # StatusBarWidget should be in InputContainer
+                input_container = app.query_one("#input-container", InputContainer)
+                status_bar = input_container.query_one("#status-bar", StatusBarWidget)
+                assert status_bar is not None
+    
+    @pytest.mark.asyncio
+    async def test_app_can_update_context(self, mock_settings):
+        """Test that app can update context usage"""
+        from codeflow.tui.widgets.status_bar import StatusBarWidget
+        
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                # Get status bar via InputContainer
+                input_container = app.query_one("#input-container", InputContainer)
+                status_bar = input_container.get_status_bar()
+                
+                # Update context
+                status_bar.update_context(50000, 100000)
+                
+                # Check context display
+                assert status_bar._context_display._current_tokens == 50000
+                assert status_bar._context_display._max_tokens == 100000
+    
+    @pytest.mark.asyncio
+    async def test_app_can_start_progress(self, mock_settings):
+        """Test that app can start progress animation"""
+        from codeflow.tui.widgets.status_bar import StatusBarWidget
+        
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_container = app.query_one("#input-container", InputContainer)
+                status_bar = input_container.get_status_bar()
+                
+                # Start progress
+                status_bar.start("thinking", "思考中...")
+                
+                # Check progress state
+                assert status_bar._progress_display._status == "thinking"
+                assert status_bar._progress_display._current_operation == "思考中..."
+                
+                # Stop
+                status_bar.stop()
+                assert status_bar._progress_display._status == "idle"
+    
+    @pytest.mark.asyncio
+    async def test_app_clear_context_updates_status_bar(self, mock_settings):
+        """Test that clear_context action updates status bar"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                # Get status bar
+                input_container = app.query_one("#input-container", InputContainer)
+                status_bar = input_container.get_status_bar()
+                
+                # Set some context
+                status_bar.update_context(50000, 100000)
+                await pilot.pause()
+                
+                # Clear context
+                await pilot.press("c")
+                await pilot.pause()
+                
+                # Context should be 0 after clear
+                assert status_bar._context_display._current_tokens == 0
 
 
 class TestResponsiveLayout:

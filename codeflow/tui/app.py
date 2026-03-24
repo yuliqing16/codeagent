@@ -269,8 +269,10 @@ class CodeFlowApp(App):
         self._stream_buffer += content
     
     def _on_tool_start(self, name: str, args: dict, call_id: str):
-        """Handle tool call start with progress bar"""
+        """Handle tool call start with status bar"""
         chat = self.query_one("#chat-panel", ChatWidget)
+        input_container = self.query_one("#input-container", InputContainer)
+        status_bar = input_container.get_status_bar()
         
         # Finalize any current streaming content before adding tool call
         chat.finish_streaming()
@@ -284,11 +286,9 @@ class CodeFlowApp(App):
         self._tool_call_widgets[call_id] = widget
         chat.add_tool_call(widget)
         
-        # Update progress bar
-        progress = chat.get_progress_bar()
-        if progress:
-            progress.update_status("tool_call")
-            progress.update_operation(f"调用工具: {name}")
+        # Update status bar
+        status_bar.update_status("tool_call")
+        status_bar.update_operation(f"调用工具: {name}")
         
         # Add to ProgressPanel
         progress_panel = self.query_one("#progress-panel", ProgressPanel)
@@ -327,6 +327,11 @@ class CodeFlowApp(App):
         chat.clear()
         self.agent.context.clear()
         
+        # Update context usage to 0 in status bar
+        input_container = self.query_one("#input-container", InputContainer)
+        status_bar = input_container.get_status_bar()
+        status_bar.update_context(0, self.settings.agent.max_context_tokens)
+        
         # Save current session and start new one
         if self.session_manager.get_current_session():
             self.session_manager.save_session()
@@ -340,8 +345,10 @@ class CodeFlowApp(App):
         preview.show_file(path, content)
     
     async def on_user_input_message_submitted(self, event: UserInput.MessageSubmitted):
-        """Handle user input submission with progress bar"""
+        """Handle user input submission with status bar"""
         chat = self.query_one("#chat-panel", ChatWidget)
+        input_container = self.query_one("#input-container", InputContainer)
+        status_bar = input_container.get_status_bar()
         user_text = event.text.strip()
         
         if not user_text:
@@ -362,8 +369,7 @@ class CodeFlowApp(App):
             chat.add_message("system", "Error: No model selected. Press 'M' to select a model.")
             return
         
-        # Initialize progress bar
-        progress = chat.get_progress_bar()
+        # Initialize status bar
         self._thinking_started = False
         self._streaming_started = False
         
@@ -374,7 +380,7 @@ class CodeFlowApp(App):
         
         try:
             # Start thinking state
-            progress.start("thinking", "思考中...")
+            status_bar.start("thinking", "思考中...")
             
             async for chunk in self.agent.process(user_text):
                 # Handle reasoning/thinking content
@@ -390,8 +396,8 @@ class CodeFlowApp(App):
                 if chunk.content:
                     if not self._streaming_started:
                         self._streaming_started = True
-                        progress.update_status("streaming")
-                        progress.update_operation("回复中...")
+                        status_bar.update_status("streaming")
+                        status_bar.update_operation("回复中...")
                     
                     self._stream_buffer += chunk.content
                     self._full_response += chunk.content
@@ -401,7 +407,12 @@ class CodeFlowApp(App):
             
             # Finalize
             chat.finish_streaming()
-            progress.stop()
+            status_bar.stop()
+            
+            # Update context usage
+            current_tokens = self.agent.context.count_tokens()
+            max_tokens = self.settings.agent.max_context_tokens
+            status_bar.update_context(current_tokens, max_tokens)
             
             # Save to session
             if self._full_response:
@@ -409,7 +420,7 @@ class CodeFlowApp(App):
                 self.session_manager.save_session()
         
         except Exception as e:
-            progress.stop()
+            status_bar.stop()
             chat.finish_streaming()
             chat.add_message("system", f"Error: {str(e)}")
     
