@@ -284,9 +284,11 @@ class CodeFlowApp(App):
         # Finalize any current streaming content before adding tool call
         chat.finish_streaming()
         
-        # Reset buffers for new content section after tool call
+        # Reset buffers and flags for new content section after tool call
         self._stream_buffer = ""
         self._thinking_buffer = ""
+        self._thinking_started = False
+        self._streaming_started = False
         
         # Add tool call widget
         widget = ToolCallWidget(call_id=call_id, tool_name=name, args=args)
