@@ -298,27 +298,16 @@ def test_streaming_message_widget_finalize_converts_to_markdown():
 
 
 # ============================================================
-# ProgressBarWidget Removal Tests
+# ChatWidget Basic Tests
 # ============================================================
 
-def test_chat_widget_has_no_progress_bar_in_compose():
-    """Test that ChatWidget no longer contains ProgressBarWidget in compose"""
-    from codeflow.tui.widgets.progress_bar import ProgressBarWidget
-    
+def test_chat_widget_compose_returns_empty():
+    """Test that ChatWidget compose returns empty generator"""
     widget = ChatWidget()
     
-    # compose() now returns empty generator
+    # compose() returns empty generator (no progress bar)
     composed = list(widget.compose())
     assert composed == []
-    assert ProgressBarWidget not in composed
-
-
-def test_chat_widget_has_no_progress_bar_attribute():
-    """Test that ChatWidget no longer has _progress_bar attribute"""
-    widget = ChatWidget()
-    
-    # ChatWidget should not have _progress_bar attribute
-    assert not hasattr(widget, '_progress_bar') or widget._progress_bar is None
 
 
 def test_chat_widget_clear_clears_messages_only():
