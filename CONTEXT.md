@@ -1,46 +1,104 @@
 # CodeFlow 测试上下文报告
 
 ## 测试执行信息
-- **执行时间**: 2026-03-24 13:15:00
+- **执行时间**: 2026-03-24 14:07:22
 - **Git 分支**: master
-- **Git 提交**: 1a28ab9
-- **测试报告**: tests/reports/test_report_*.txt
+- **Git 提交**: 363d3c0
+- **测试报告**: tests/reports/test_report_20260324_140722.txt
 
 ## 测试结果统计
 | 类型 | 数量 |
 |------|------|
-| ✅ 通过 (Passed) | 220+ |
-| ❌ 失败 (Failed) | 0 |
-| ⚠️  错误 (Error) | 0 |
-| ⏭️  跳过 (Skipped) | 0 |
-| **总计** | **243** |
+| ✅ 通过 (Passed) | 244 |
+| ❌ 失败 (Failed) | 0
+0 |
+| ⚠️  错误 (Error) | 0
+0 |
+| ⏭️  跳过 (Skipped) | 0
+0 |
+| **总计** | **** |
 
-## 测试覆盖模块
-- Agent 模块 (核心逻辑、上下文、历史、SubAgent)
-- Commands 模块 (内置命令、命令注册)
-- Config 模块 (设置管理)
-- Model 模块 (API 客户端、重试机制)
-- Skills 模块 (技能加载)
-- Tools 模块 (文件操作、Shell、注册表、TODO)
-- TUI 模块 (App 集成、输入组件、状态栏)
-- Stats 模块 (统计收集)
+## 详细结果
+```
+    @pytest.mark.snapshot
+
+tests/tui/test_snapshots.py:50
+  /root/code/rawagent/tests/tui/test_snapshots.py:50: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.snapshot
+
+tests/tui/test_snapshots.py:59
+  /root/code/rawagent/tests/tui/test_snapshots.py:59: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.snapshot
+
+tests/tui/test_snapshots.py:79
+  /root/code/rawagent/tests/tui/test_snapshots.py:79: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.snapshot
+
+tests/tui/test_snapshots.py:100
+  /root/code/rawagent/tests/tui/test_snapshots.py:100: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.snapshot
+
+tests/tui/test_snapshots.py:122
+  /root/code/rawagent/tests/tui/test_snapshots.py:122: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.snapshot
+
+tests/tui/test_snapshots.py:143
+  /root/code/rawagent/tests/tui/test_snapshots.py:143: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.snapshot
+
+tests/tui/test_snapshots.py:163
+  /root/code/rawagent/tests/tui/test_snapshots.py:163: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.snapshot
+
+tests/tui/test_snapshots.py:172
+  /root/code/rawagent/tests/tui/test_snapshots.py:172: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.snapshot
+
+tests/tui/test_snapshots.py:181
+  /root/code/rawagent/tests/tui/test_snapshots.py:181: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.snapshot
+
+tests/tui/test_snapshots.py:202
+  /root/code/rawagent/tests/tui/test_snapshots.py:202: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.snapshot
+
+tests/tui/test_snapshots.py:220
+  /root/code/rawagent/tests/tui/test_snapshots.py:220: PytestUnknownMarkWarning: Unknown pytest.mark.snapshot - is this a typo?  You can register custom marks to avoid this warning - for details, see https://docs.pytest.org/en/stable/how-to/mark.html
+    @pytest.mark.snapshot
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+--------------------------- snapshot report summary ----------------------------
+13 snapshots passed.
+====================== 244 passed, 13 warnings in 30.28s =======================
+```
 
 ## 测试文件列表
-- tests/agent/test_*.py
-- tests/commands/test_*.py
-- tests/config/test_*.py
-- tests/model/test_*.py
-- tests/skills/test_*.py
-- tests/tools/test_*.py
-- tests/tui/test_*.py
+- tests/agent/test_context.py
+- tests/agent/test_core.py
+- tests/agent/test_history.py
+- tests/agent/test_subagent.py
+- tests/commands/test_builtin.py
+- tests/commands/test_registry.py
+- tests/config/test_settings.py
+- tests/model/test_client.py
+- tests/skills/test_loader.py
 - tests/test_stats.py
+- tests/tools/test_file_ops.py
+- tests/tools/test_registry.py
+- tests/tools/test_shell.py
+- tests/tools/test_todo.py
+- tests/tui/test_app_integration.py
+- tests/tui/test_chat.py
+- tests/tui/test_input_mode.py
+- tests/tui/test_preview.py
+- tests/tui/test_progress.py
+- tests/tui/test_snapshots.py
+- tests/tui/test_status_bar.py
+- tests/tui/test_tool_call.py
 
 ## 测试命令
 ```bash
 # 运行所有测试
-./test.sh
-
-# 或直接使用 pytest
 pytest tests/ -v
 
 # 运行特定模块测试
@@ -53,19 +111,6 @@ pytest tests/tui/test_snapshots.py -v
 
 # 运行并更新快照
 pytest tests/tui/test_snapshots.py --snapshot-update
-```
-
-## 使用 test.sh 脚本
-```bash
-# 运行全量测试
-./test.sh
-
-# 脚本功能：
-# 1. 运行所有 pytest 测试
-# 2. 生成详细的测试报告 (tests/reports/test_report_*.txt)
-# 3. 生成 CONTEXT.md 上下文文件
-# 4. 显示测试统计摘要
-# 5. 返回非零退出码表示测试失败
 ```
 
 ---

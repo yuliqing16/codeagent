@@ -1,6 +1,6 @@
 #!/bin/bash
 # CodeFlow 全量测试脚本
-# 运行所有测试用例并将结果保存到上下文文件
+# 运行所有测试用例（含 Snapshot）并将结果保存到上下文文件
 
 set -e
 
@@ -30,22 +30,28 @@ echo "提交: $GIT_COMMIT"
 echo "=========================================="
 echo ""
 
+# 检查并安装依赖
+echo "检查并安装依赖..."
+echo "=========================================="
+
+# 安装/更新项目及 dev 依赖
+echo "正在安装依赖（包括 pytest-textual-snapshot）..."
+pip install -e ".[dev]" -q
+
+echo "依赖安装完成"
+echo ""
+
 # 创建报告目录
 mkdir -p "$TEST_OUTPUT_DIR"
 
 # 运行测试并捕获输出
-echo "正在运行测试..."
+echo "正在运行全量测试（含 Snapshot 测试）..."
+echo "=========================================="
 echo ""
 
 # 运行 pytest 并将输出同时显示在终端和保存到文件
 # 使用 --timeout=60 限制每个测试60秒
-# 默认跳过 Snapshot 测试（需要 pytest-textual-snapshot 插件）
-if [ "$RUN_SNAPSHOT_TESTS" = "1" ]; then
-    pytest tests/ -v --tb=short --timeout=60 2>&1 | tee "$TEST_OUTPUT_FILE" || true
-else
-    echo "跳过 Snapshot 测试（设置 RUN_SNAPSHOT_TESTS=1 启用）"
-    pytest tests/ -v --tb=short --timeout=60 --ignore=tests/tui/test_snapshots.py 2>&1 | tee "$TEST_OUTPUT_FILE" || true
-fi
+pytest tests/ -v --tb=short --timeout=60 2>&1 | tee "$TEST_OUTPUT_FILE" || true
 
 # 获取测试结果
 TEST_EXIT_CODE=${PIPESTATUS[0]}
@@ -57,10 +63,10 @@ echo "生成测试报告..."
 echo "=========================================="
 
 # 统计测试结果
-PASSED=$(grep -c "PASSED" "$TEST_OUTPUT_FILE" 2>/dev/null || echo "0")
-FAILED=$(grep -c "FAILED" "$TEST_OUTPUT_FILE" 2>/dev/null || echo "0")
-ERROR=$(grep -c "ERROR" "$TEST_OUTPUT_FILE" 2>/dev/null || echo "0")
-SKIPPED=$(grep -c "SKIPPED" "$TEST_OUTPUT_FILE" 2>/dev/null || echo "0")
+PASSED=$(grep -c "PASSED" "$TEST_OUTPUT_FILE" 2>/dev/null | tr -d '\n' || echo "0")
+FAILED=$(grep -c "FAILED" "$TEST_OUTPUT_FILE" 2>/dev/null | tr -d '\n' || echo "0")
+ERROR=$(grep -c "ERROR" "$TEST_OUTPUT_FILE" 2>/dev/null | tr -d '\n' || echo "0")
+SKIPPED=$(grep -c "SKIPPED" "$TEST_OUTPUT_FILE" 2>/dev/null | tr -d '\n' || echo "0")
 TOTAL=$((PASSED + FAILED + ERROR + SKIPPED))
 
 # 创建上下文文件

@@ -17,8 +17,6 @@ from codeflow.config.settings import (
     Settings, ModelSettings, AgentSettings,
     ToolSettings, ShellToolSettings, RetrySettings
 )
-
-
 @pytest.fixture
 def mock_settings():
     """Create mock settings for testing"""
@@ -32,44 +30,35 @@ def mock_settings():
         tools=ToolSettings(shell=ShellToolSettings(timeout=5)),
         retry=RetrySettings(max_attempts=1)
     )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_initial_startup(snap_compare, mock_settings):
+def test_initial_startup(snap_compare, mock_settings):
     """Snapshot test: App initial startup state"""
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(80, 24)
         )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_wide_screen_layout(snap_compare, mock_settings):
+
+def test_wide_screen_layout(snap_compare, mock_settings):
     """Snapshot test: Wide screen layout (100 columns)"""
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(100, 30)
         )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_narrow_screen_layout(snap_compare, mock_settings):
+
+def test_narrow_screen_layout(snap_compare, mock_settings):
     """Snapshot test: Narrow screen layout (60 columns)"""
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(60, 30)
         )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_with_messages(snap_compare, mock_settings):
+
+def test_with_messages(snap_compare, mock_settings):
     """Snapshot test: Chat with some messages"""
     from codeflow.tui.app import CodeFlowApp
     
@@ -83,15 +72,13 @@ async def test_with_messages(snap_compare, mock_settings):
     
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(80, 24),
             run_before=setup_messages
         )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_command_completer_visible(snap_compare, mock_settings):
+
+def test_command_completer_visible(snap_compare, mock_settings):
     """Snapshot test: Command completer dropdown visible"""
     from codeflow.tui.app import CodeFlowApp
     from codeflow.tui.widgets.input import UserInput
@@ -106,15 +93,13 @@ async def test_command_completer_visible(snap_compare, mock_settings):
     
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(80, 24),
             run_before=show_completer
         )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_status_bar_with_context(snap_compare, mock_settings):
+
+def test_status_bar_with_context(snap_compare, mock_settings):
     """Snapshot test: Status bar showing context usage"""
     from codeflow.tui.app import CodeFlowApp
     from codeflow.tui.widgets.input import InputContainer
@@ -130,15 +115,13 @@ async def test_status_bar_with_context(snap_compare, mock_settings):
     
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(80, 24),
             run_before=set_context
         )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_progress_panel_with_tools(snap_compare, mock_settings):
+
+def test_progress_panel_with_tools(snap_compare, mock_settings):
     """Snapshot test: Progress panel showing running tools"""
     from codeflow.tui.app import CodeFlowApp
     from codeflow.tui.widgets.progress import ProgressPanel
@@ -153,15 +136,13 @@ async def test_progress_panel_with_tools(snap_compare, mock_settings):
     
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(100, 30),
             run_before=add_tools
         )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_input_modes(snap_compare, mock_settings):
+
+def test_input_modes(snap_compare, mock_settings):
     """Snapshot test: Different input modes (prompt, command, shell)"""
     from codeflow.tui.app import CodeFlowApp
     from codeflow.tui.widgets.input import UserInput, InputMode
@@ -175,37 +156,31 @@ async def test_input_modes(snap_compare, mock_settings):
     
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(80, 24),
             run_before=set_shell_mode
         )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_tall_terminal(snap_compare, mock_settings):
+
+def test_tall_terminal(snap_compare, mock_settings):
     """Snapshot test: Tall terminal (50 lines)"""
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(80, 50)
         )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_short_terminal(snap_compare, mock_settings):
+
+def test_short_terminal(snap_compare, mock_settings):
     """Snapshot test: Short terminal (15 lines)"""
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(80, 15)
         )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_with_long_messages(snap_compare, mock_settings):
+
+def test_with_long_messages(snap_compare, mock_settings):
     """Snapshot test: Chat with long/wrapped messages"""
     from codeflow.tui.app import CodeFlowApp
     
@@ -220,15 +195,13 @@ async def test_with_long_messages(snap_compare, mock_settings):
     
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(80, 24),
             run_before=add_long_message
         )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_empty_chat(snap_compare, mock_settings):
+
+def test_empty_chat(snap_compare, mock_settings):
     """Snapshot test: Empty chat state"""
     from codeflow.tui.app import CodeFlowApp
     
@@ -240,18 +213,16 @@ async def test_empty_chat(snap_compare, mock_settings):
     
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(80, 24),
             run_before=clear_chat
         )
-
-
 @pytest.mark.snapshot
-@pytest.mark.asyncio
-async def test_mobile_layout(snap_compare, mock_settings):
+
+def test_mobile_layout(snap_compare, mock_settings):
     """Snapshot test: Mobile/narrow layout (40 columns)"""
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
-            "codeflow/__main__.py",
+            "../../codeflow/__main__.py",
             terminal_size=(40, 30)
         )
