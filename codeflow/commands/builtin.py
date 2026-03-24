@@ -5,6 +5,7 @@ import platform
 
 from codeflow import __version__
 from codeflow.commands.base import BaseCommand, CommandContext, CommandResult
+from codeflow.stats import get_stats
 
 
 class HelpCommand(BaseCommand):
@@ -82,10 +83,10 @@ class SkillsCommand(BaseCommand):
 
 class QuitCommand(BaseCommand):
     """Exit the application"""
-    
+
     name = "quit"
     description = "Exit the application"
-    
+
     async def execute(self, ctx: CommandContext) -> CommandResult:
         ctx.app.exit()
         return CommandResult(success=True, message="Goodbye!")

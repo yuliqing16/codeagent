@@ -34,6 +34,7 @@ from codeflow.commands.builtin import (
     ExportCommand, CompressCommand
 )
 from codeflow import debug as debug_module
+from codeflow.stats import get_stats
 
 
 class CodeFlowApp(App):
@@ -301,17 +302,21 @@ class CodeFlowApp(App):
     
     def _on_tool_end(self, name: str, result: str, elapsed_ms: float, call_id: str):
         """Handle tool call end"""
+        is_error = result.startswith("Error:")
+
         # Update ToolCallWidget
         if call_id in self._tool_call_widgets:
             widget = self._tool_call_widgets[call_id]
-            is_error = result.startswith("Error:")
             widget.set_result(result, elapsed_ms, is_error=is_error)
             del self._tool_call_widgets[call_id]
-        
+
         # Update ProgressPanel
         progress = self.query_one("#progress-panel", ProgressPanel)
-        is_error = result.startswith("Error:")
         progress.mark_done(call_id, result, elapsed_ms, is_error=is_error)
+
+        # Record tool call stats
+        stats = get_stats()
+        stats.record_tool_call(name, call_id, elapsed_ms, is_error=is_error)
     
     def action_select_model(self):
         """Open model selection dialog"""
@@ -377,16 +382,21 @@ class CodeFlowApp(App):
         # Initialize status bar
         self._thinking_started = False
         self._streaming_started = False
-        
+
         # Reset buffers
         self._stream_buffer = ""
         self._thinking_buffer = ""
         self._full_response = ""
-        
+
+        # Start API call timing
+        stats = get_stats()
+        stats.start_api_call()
+        input_tokens = self.agent.context.count_tokens()
+
         try:
             # Start thinking state
             status_bar.start("thinking", "思考中...")
-            
+
             async for chunk in self.agent.process(user_text):
                 # Handle reasoning/thinking content
                 if chunk.reasoning_content:
@@ -413,20 +423,34 @@ class CodeFlowApp(App):
             # Finalize
             chat.finish_streaming()
             status_bar.stop()
-            
+
             # Update context usage
             current_tokens = self.agent.context.count_tokens()
             max_tokens = self.settings.get_max_context_tokens()
             status_bar.update_context(current_tokens, max_tokens)
-            
+
+            # Record API call stats
+            output_tokens = len(self._full_response.split()) if self._full_response else 0
+            stats.end_api_call(
+                model_name=self.model_client.current_model or "unknown",
+                input_tokens=input_tokens,
+                output_tokens=output_tokens
+            )
+
             # Save to session
             if self._full_response:
                 self.session_manager.add_message("assistant", self._full_response)
                 self.session_manager.save_session()
-        
+
         except Exception as e:
             status_bar.stop()
             chat.finish_streaming()
+            # Still record the API call even if it failed
+            stats.end_api_call(
+                model_name=self.model_client.current_model or "unknown",
+                input_tokens=input_tokens,
+                output_tokens=0
+            )
             chat.add_message("system", f"Error: {str(e)}")
     
     async def on_user_input_command_submitted(self, event: UserInput.CommandSubmitted):
@@ -542,3 +566,20 @@ class CodeFlowApp(App):
         """Handle completion cancel"""
         completer = self.query_one("#command-completer", CommandCompleter)
         completer.hide()
+
+    def exit(self, result=None):
+        """Exit the application with summary report"""
+        # Get stats and prepare report
+        stats = get_stats()
+        stats.finish()
+        report = stats.format_report()
+
+        # Print report BEFORE calling parent exit (while terminal is still in normal mode)
+        print(report, flush=True)
+
+        # Call parent exit
+        super().exit(result)
+
+    def action_quit(self):
+        """Handle quit action (Q key or Ctrl+Q)"""
+        self.exit()

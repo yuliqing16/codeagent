@@ -4,7 +4,23 @@ import argparse
 import asyncio
 import sys
 import os
+import signal
+import atexit
 from codeflow.tui.app import CodeFlowApp
+from codeflow.stats import get_stats
+
+
+def print_exit_report():
+    """Print exit report - registered with atexit"""
+    try:
+        stats = get_stats()
+        stats.finish()
+        report = stats.format_report()
+        # Write to stderr to avoid stdout buffering issues
+        sys.stderr.write(report)
+        sys.stderr.flush()
+    except Exception:
+        pass  # Don't fail if stats can't be printed
 
 
 def parse_args():
@@ -27,9 +43,15 @@ def parse_args():
     return parser.parse_args()
 
 
+def signal_handler(signum, frame):
+    """Handle Ctrl+C (SIGINT) and kill (SIGTERM) to show summary report"""
+    print_exit_report()
+    sys.exit(0)
+
+
 def main():
     args = parse_args()
-    
+
     # Enable debug logging if requested
     debug_enabled = args.debug
     if debug_enabled:
@@ -37,7 +59,7 @@ def main():
         work_dir = os.getcwd()
         enable_debug(work_dir)
         print(f"Debug logging enabled: {os.path.join(work_dir, 'debug.txt')}")
-    
+
     # Headless mode: run non-interactively
     if args.message is not None:
         from codeflow.headless import run_headless
@@ -46,10 +68,18 @@ def main():
             sys.exit(0)
         else:
             sys.exit(1)
-    
+
     # Interactive TUI mode
     # Allow Ctrl+C to send SIGINT signal (Textual disables this by default)
     os.environ["TEXTUAL_ALLOW_SIGNALS"] = "1"
+
+    # Register exit report handler - ensures report is printed on any exit
+    atexit.register(print_exit_report)
+
+    # Register signal handlers for Ctrl+C and kill
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+
     app = CodeFlowApp(debug=debug_enabled)
     app.run()
 
