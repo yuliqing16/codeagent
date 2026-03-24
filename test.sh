@@ -34,9 +34,18 @@ echo ""
 echo "检查并安装依赖..."
 echo "=========================================="
 
+# 检测是否需要 --break-system-packages 参数
+NEED_BREAK_FLAG=""
+if pip install --help 2>/dev/null | grep -q "break-system-packages"; then
+    if python3 -m pip install --dry-run setuptools 2>&1 | grep -q "externally-managed-environment"; then
+        echo "检测到外部管理环境，使用 --break-system-packages 参数..."
+        NEED_BREAK_FLAG="--break-system-packages"
+    fi
+fi
+
 # 安装/更新项目及 dev 依赖
 echo "正在安装依赖（包括 pytest-textual-snapshot）..."
-pip install -e ".[dev]" -q
+pip install -e ".[dev]" $NEED_BREAK_FLAG -q
 
 echo "依赖安装完成"
 echo ""

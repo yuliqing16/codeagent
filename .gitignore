@@ -43,3 +43,6 @@ debug.txt
 snapshot_report.html
 tests/reports/
 tests/tui/__snapshots__/
+
+# Context files
+CONTEXT.md
