@@ -74,9 +74,13 @@ class CodeFlowApp(App):
         row-span: 1;
     }
     
-    #progress-panel, #preview-panel, #control-panel {
+    #progress-panel, #preview-panel {
         column-span: 1;
         row-span: 1;
+    }
+    
+    #preview-panel {
+        row-span: 2;
     }
     
     .side-panel-hidden {
@@ -231,10 +235,6 @@ class CodeFlowApp(App):
             yield ChatWidget(id="chat-panel", classes="panel")
             yield ProgressPanel(id="progress-panel", classes="panel side-panel")
             yield PreviewWidget(id="preview-panel", classes="panel side-panel")
-            yield Container(
-                Static("Control Panel", id="control-content"),
-                id="control-panel", classes="panel side-panel"
-            )
         yield InputContainer(self.command_registry, id="input-container")
     
     def on_mount(self):
