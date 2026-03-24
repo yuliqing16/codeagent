@@ -239,6 +239,11 @@ class CodeFlowApp(App):
     def on_mount(self):
         """Initialize layout based on screen size"""
         self._update_layout_for_screen_size()
+        
+        # Initialize status bar context display
+        input_container = self.query_one("#input-container", InputContainer)
+        status_bar = input_container.get_status_bar()
+        status_bar.update_context(0, self.settings.agent.max_context_tokens)
     
     def on_resize(self):
         """Handle terminal resize events"""

@@ -13,8 +13,9 @@ class ContextUsageDisplay(Static):
     DEFAULT_CSS = """
     ContextUsageDisplay {
         width: auto;
-        min-width: 20;
+        min-width: 25;
         content-align: left middle;
+        padding: 0 1;
     }
     """
     
@@ -23,11 +24,15 @@ class ContextUsageDisplay(Static):
         self._current_tokens = 0
         self._max_tokens = 100000
     
+    def render(self) -> str:
+        """Render the display"""
+        return self._build_display()
+    
     def set_context(self, current_tokens: int, max_tokens: int):
         """Update context usage display"""
         self._current_tokens = current_tokens
         self._max_tokens = max_tokens
-        self._refresh_display()
+        self.refresh()
     
     def _get_color(self) -> str:
         """Get color based on usage percentage"""
@@ -40,11 +45,7 @@ class ContextUsageDisplay(Static):
         else:
             return "green"
     
-    def _refresh_display(self):
-        """Refresh the display"""
-        super().update(self._build_display())
-    
-    def _build_display(self) -> Text:
+    def _build_display(self) -> str:
         """Build context usage display"""
         percentage = self._current_tokens / self._max_tokens * 100 if self._max_tokens > 0 else 0
         color = self._get_color()
@@ -54,14 +55,8 @@ class ContextUsageDisplay(Static):
         filled = int(percentage * bar_width / 100)
         empty = bar_width - filled
         
-        text = Text()
-        text.append("Context: ", style="dim")
-        text.append(f"{percentage:.0f}%", style="bold")
-        text.append(" ")
-        text.append("█" * filled, style=Style(color=color))
-        text.append("░" * empty, style="dim")
-        
-        return text
+        # 使用简单字符串，添加颜色标记
+        return f"Context: {percentage:.0f}% [{'█' * filled}{'░' * empty}]"
 
 
 class ProgressDisplay(Static):
@@ -188,8 +183,7 @@ class StatusBarWidget(Horizontal):
     
     DEFAULT_CSS = """
     StatusBarWidget {
-        dock: top;
-        height: 1;
+        height: auto;
         width: 100%;
         background: $surface;
         border-bottom: solid $border;

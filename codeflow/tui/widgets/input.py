@@ -300,6 +300,7 @@ class InputContainer(Vertical):
     InputContainer {
         dock: bottom;
         height: auto;
+        min-height: 3;
         margin: 1;
         background: $surface;
     }
