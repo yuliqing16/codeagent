@@ -243,7 +243,7 @@ class CodeFlowApp(App):
         # Initialize status bar context display
         input_container = self.query_one("#input-container", InputContainer)
         status_bar = input_container.get_status_bar()
-        status_bar.update_context(0, self.settings.agent.max_context_tokens)
+        status_bar.update_context(0, self.settings.get_max_context_tokens())
     
     def on_resize(self):
         """Handle terminal resize events"""
@@ -335,7 +335,7 @@ class CodeFlowApp(App):
         # Update context usage to 0 in status bar
         input_container = self.query_one("#input-container", InputContainer)
         status_bar = input_container.get_status_bar()
-        status_bar.update_context(0, self.settings.agent.max_context_tokens)
+        status_bar.update_context(0, self.settings.get_max_context_tokens())
         
         # Save current session and start new one
         if self.session_manager.get_current_session():
@@ -416,7 +416,7 @@ class CodeFlowApp(App):
             
             # Update context usage
             current_tokens = self.agent.context.count_tokens()
-            max_tokens = self.settings.agent.max_context_tokens
+            max_tokens = self.settings.get_max_context_tokens()
             status_bar.update_context(current_tokens, max_tokens)
             
             # Save to session

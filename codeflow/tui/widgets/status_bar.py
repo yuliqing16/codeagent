@@ -55,8 +55,12 @@ class ContextUsageDisplay(Static):
         filled = int(percentage * bar_width / 100)
         empty = bar_width - filled
         
-        # 使用简单字符串，添加颜色标记
-        return f"Context: {percentage:.0f}% [{'█' * filled}{'░' * empty}]"
+        # Format token counts in k (thousands)
+        current_k = self._current_tokens / 1000
+        max_k = self._max_tokens / 1000
+        
+        # Build display string: Context: 45% [████░░░░░░] [45k/100k]
+        return f"Context: {percentage:.0f}% [{'█' * filled}{'░' * empty}] [{current_k:.0f}k/{max_k:.0f}k]"
 
 
 class ProgressDisplay(Static):

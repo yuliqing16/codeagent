@@ -8,6 +8,209 @@ import yaml
 from pydantic import BaseModel, Field
 
 
+# Model context window limits (tokens)
+# Excludes small models (7B/13B etc.)
+MODEL_CONTEXT_LIMITS = {
+    # OpenAI
+    "gpt-4o": 128000,
+    "gpt-4o-mini": 128000,
+    "gpt-4-turbo": 128000,
+    "gpt-4-turbo-preview": 128000,
+    "gpt-4": 8192,
+    "gpt-4-32k": 32768,
+    "gpt-3.5-turbo": 16385,
+    "gpt-3.5-turbo-16k": 16385,
+    "o1-preview": 128000,
+    "o1-mini": 128000,
+    "o3-mini": 200000,
+    
+    # Anthropic
+    "claude-3-5-sonnet-latest": 200000,
+    "claude-3-5-sonnet-20241022": 200000,
+    "claude-3-5-sonnet-20240620": 200000,
+    "claude-3-opus-latest": 200000,
+    "claude-3-opus-20240229": 200000,
+    "claude-3-5-haiku-latest": 200000,
+    "claude-3-5-haiku-20241022": 200000,
+    "claude-3-haiku-20240307": 200000,
+    "claude-3-sonnet-20240229": 200000,
+    
+    # DeepSeek
+    "deepseek-chat": 64000,
+    "deepseek-reasoner": 64000,
+    "deepseek-coder": 64000,
+    
+    # Google Gemini
+    "gemini-1.5-pro": 2000000,
+    "gemini-1.5-pro-latest": 2000000,
+    "gemini-1.5-flash": 1000000,
+    "gemini-1.5-flash-latest": 1000000,
+    "gemini-2.0-flash-exp": 1000000,
+    "gemini-2.0-flash-thinking-exp": 1000000,
+    "gemini-exp-1206": 2000000,
+    "gemini-1.0-pro": 32000,
+    
+    # Alibaba Qwen
+    "qwen-max": 32000,
+    "qwen-max-latest": 32000,
+    "qwen-plus": 32000,
+    "qwen-plus-latest": 32000,
+    "qwen-turbo": 32000,
+    "qwen-turbo-latest": 32000,
+    "qwen-coder-plus": 32000,
+    "qwen-coder-plus-latest": 32000,
+    "qwen2.5-72b-instruct": 32000,
+    "qwen2.5-32b-instruct": 32000,
+    
+    # Moonshot
+    "moonshot-v1-128k": 128000,
+    "moonshot-v1-32k": 32000,
+    "moonshot-v1-8k": 8000,
+    
+    # 01.AI
+    "yi-large": 32000,
+    "yi-medium": 16000,
+    "yi-large-turbo": 32000,
+    
+    # Mistral
+    "mistral-large-latest": 128000,
+    "mistral-medium-latest": 32000,
+    "mistral-small-latest": 32000,
+    "codestral-latest": 32000,
+    "pixtral-large-latest": 128000,
+    
+    # Cohere
+    "command-r-plus": 128000,
+    "command-r": 128000,
+    
+    # AI21
+    "jamba-1.5-large": 256000,
+    "jamba-1.5-mini": 256000,
+    
+    # Perplexity
+    "sonar-reasoning-pro": 128000,
+    "sonar-reasoning": 128000,
+    "sonar-pro": 200000,
+    "sonar": 128000,
+    
+    # Zhipu AI (智谱)
+    "glm-4": 128000,
+    "glm-4-plus": 128000,
+    "glm-4-long": 1000000,
+    "glm-4-flash": 128000,
+    "glm-4-air": 128000,
+    "glm-4-airx": 128000,
+    "glm-4-9b": 128000,
+    "glm-4v": 8000,
+    "glm-4v-plus": 8000,
+    "glm-4.5": 128000,
+    "glm-4.5-air": 128000,
+    "glm-4.6": 200000,
+    "glm-4.7": 200000,
+    "glm-4.7-flash": 128000,
+    "glm-5": 200000,
+    "glm-5-turbo": 200000,
+    "chatglm3-6b": 32000,
+    
+    # MiniMax
+    "abab6.5": 200000,
+    "abab6.5s": 200000,
+    "abab6.5t": 200000,
+    "abab5.5": 16000,
+    "abab5.5s": 16000,
+    "minimax-m1": 1000000,
+    "minimax-m2.5": 1000000,
+    
+    # Stepfun (阶跃星辰)
+    "step-1-8k": 8000,
+    "step-1-32k": 32000,
+    "step-1-256k": 256000,
+    "step-2-mini": 32000,
+    "step-2-16k": 16000,
+    "step-2-32k": 32000,
+    "step-2-200k": 200000,
+    "step-3": 64000,
+    "step-3-32k": 32000,
+    "step-3-200k": 200000,
+    "step-3.5-flash": 256000,
+    
+    # Baichuan (百川)
+    "baichuan2-turbo": 32000,
+    "baichuan2-turbo-192k": 192000,
+    "baichuan3": 32000,
+    "baichuan4": 32000,
+    
+    # Xunfei Spark (讯飞星火)
+    "spark-v4.0": 8000,
+    "spark-v3.5": 8000,
+    "spark-v3.0": 8000,
+    "spark-v2.0": 8000,
+    "spark-v1.5": 8000,
+    "spark-pro": 8000,
+    "spark-pro-128k": 128000,
+    "spark-max": 32000,
+    "spark-max-32k": 32000,
+    
+    # Baidu ERNIE (文心)
+    "ernie-4.0": 8000,
+    "ernie-4.0-turbo": 8000,
+    "ernie-3.5": 8000,
+    "ernie-3.5-128k": 128000,
+    "ernie-speed": 128000,
+    "ernie-speed-128k": 128000,
+    "ernie-lite": 8000,
+    "ernie-tiny": 8000,
+    
+    # SenseChat (商汤)
+    "sensechat-5": 32000,
+    "sensechat-4": 8000,
+    "sensechat": 8000,
+    "sensechat-32k": 32000,
+    "sensechat-128k": 128000,
+    
+    # Hunyuan (腾讯混元)
+    "hunyuan-pro": 32000,
+    "hunyuan-standard": 32000,
+    "hunyuan-lite": 8000,
+    "hunyuan-turbo": 32000,
+    "hunyuan-turbo-vision": 8000,
+    "hunyuan-code": 8000,
+    "hunyuan-role": 8000,
+    "hunyuan-functioncall": 32000,
+}
+
+
+def get_model_context_limit(model_id: str, default: int = 100000) -> int:
+    """Get context window limit for a specific model
+    
+    Args:
+        model_id: The model identifier (e.g., "gpt-4o", "claude-3-5-sonnet-latest")
+                 Can also be in format "provider/model-id" (e.g., "openai/gpt-4o")
+        default: Default limit if model not found in mapping
+        
+    Returns:
+        Context window size in tokens
+    """
+    # Try exact match first
+    if model_id in MODEL_CONTEXT_LIMITS:
+        return MODEL_CONTEXT_LIMITS[model_id]
+    
+    # Extract model name from "provider/model-id" format
+    # e.g., "openai/gpt-4o" -> "gpt-4o", "siliconflow/deepseek-chat" -> "deepseek-chat"
+    actual_model = model_id.split("/")[-1] if "/" in model_id else model_id
+    
+    # Try exact match with extracted model name
+    if actual_model in MODEL_CONTEXT_LIMITS:
+        return MODEL_CONTEXT_LIMITS[actual_model]
+    
+    # Try prefix match (for dated versions like gpt-4o-2024-08-06)
+    for key, limit in MODEL_CONTEXT_LIMITS.items():
+        if actual_model.startswith(key) or key.startswith(actual_model.split("-")[-1]):
+            return limit
+    
+    return default
+
+
 class ModelSettings(BaseModel):
     base_url: str = "https://api.openai.com/v1"
     api_key: str = Field(default_factory=lambda: os.environ.get("OPENAI_API_KEY", ""))
@@ -59,6 +262,20 @@ class Settings(BaseModel):
     subagent: SubAgentSettings = Field(default_factory=SubAgentSettings)
     retry: RetrySettings = Field(default_factory=RetrySettings)
 
+    def get_max_context_tokens(self) -> int:
+        """Get max context tokens for current model
+        
+        Returns model-specific limit from MODEL_CONTEXT_LIMITS if available,
+        otherwise falls back to agent.max_context_tokens
+        """
+        if self.model.current_model:
+            model_limit = get_model_context_limit(
+                self.model.current_model, 
+                default=self.agent.max_context_tokens
+            )
+            return model_limit
+        return self.agent.max_context_tokens
+
 
 DEFAULT_CONFIG = """# CodeFlow Configuration
 model:
@@ -67,6 +284,8 @@ model:
   current_model: ""
 
 agent:
+  # Fallback max context tokens when model is not in built-in mapping
+  # Most mainstream models have auto-detected limits from MODEL_CONTEXT_LIMITS
   max_context_tokens: 100000
   auto_compress: true
   require_tool_confirm: false
