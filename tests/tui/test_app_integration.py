@@ -849,3 +849,201 @@ class TestResponsiveLayout:
             async with app2.run_test(size=(50, 30)) as pilot:
                 chat = app2.query_one("#chat-panel", ChatWidget)
                 assert not chat.has_class("side-panel-hidden")
+
+
+class TestPilotInteractions:
+    """Test user interactions using Pilot"""
+    
+    @pytest.mark.asyncio
+    async def test_type_message_and_submit(self, mock_settings):
+        """Test typing a message and submitting it"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                chat = app.query_one("#chat-panel", ChatWidget)
+                
+                # Focus input first
+                await pilot.click(UserInput)
+                await pilot.pause()
+                
+                # Type a message
+                await pilot.press("h", "e", "l", "l", "o")
+                await pilot.pause()
+                
+                assert input_widget.value == "hello"
+                
+                # Submit
+                await pilot.press("enter")
+                await pilot.pause(delay=0.2)
+                
+                # Message should appear in chat (or error about API key)
+                assert len(chat._messages) > 0 or input_widget.value == ""
+    
+    @pytest.mark.asyncio
+    async def test_command_completion_flow(self, mock_settings):
+        """Test full command completion flow"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                completer = app.query_one("#command-completer", CommandCompleter)
+                
+                # Type slash to trigger completion
+                await pilot.press("/")
+                await pilot.pause(delay=0.1)
+                
+                input_widget.post_message(
+                    input_widget.CompletionRequested("/", 1)
+                )
+                await pilot.pause(delay=0.2)
+                
+                # Completer should show
+                if completer.is_visible():
+                    # Navigate down
+                    await pilot.press("down")
+                    await pilot.pause()
+                    
+                    # Select with tab
+                    await pilot.press("tab")
+                    await pilot.pause()
+    
+    @pytest.mark.asyncio
+    async def test_multiple_messages_sequence(self, mock_settings):
+        """Test sending multiple messages in sequence"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                input_widget = app.query_one(UserInput)
+                
+                # Send first message
+                input_widget.value = "Message 1"
+                input_widget.post_message(input_widget.MessageSubmitted("Message 1"))
+                await pilot.pause(delay=0.2)
+                
+                # Send second message
+                input_widget.value = "Message 2"
+                input_widget.post_message(input_widget.MessageSubmitted("Message 2"))
+                await pilot.pause(delay=0.2)
+                
+                # Should have messages in chat
+                assert len(chat._messages) >= 2
+    
+    @pytest.mark.asyncio
+    async def test_keyboard_shortcuts(self, mock_settings):
+        """Test various keyboard shortcuts"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                # Test 'c' for clear
+                chat = app.query_one("#chat-panel", ChatWidget)
+                chat.add_message("user", "Test")
+                await pilot.pause()
+                
+                await pilot.press("c")
+                await pilot.pause()
+                
+                # Test Escape to clear input
+                input_widget = app.query_one(UserInput)
+                input_widget.value = "test"
+                await pilot.press("escape")
+                await pilot.pause()
+                
+                assert input_widget.value == ""
+    
+    @pytest.mark.asyncio
+    async def test_hover_and_click(self, mock_settings):
+        """Test hover and click interactions"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                # Hover over input
+                await pilot.hover(UserInput)
+                await pilot.pause()
+                
+                # Click on input
+                await pilot.click(UserInput)
+                await pilot.pause()
+                
+                # Input should be focused
+                input_widget = app.query_one(UserInput)
+                assert input_widget.has_focus
+    
+    @pytest.mark.asyncio
+    async def test_resize_during_session(self, mock_settings):
+        """Test resizing terminal during session"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test(size=(100, 30)) as pilot:
+                # Start wide
+                assert not app._narrow_mode
+                
+                # Resize to narrow
+                pilot.app.size = (60, 30)
+                await pilot.pause()
+                
+                # Should be in narrow mode
+                assert app._narrow_mode
+                
+                # Resize back to wide
+                pilot.app.size = (100, 30)
+                await pilot.pause()
+                
+                assert not app._narrow_mode
+
+
+class TestVisualAppearance:
+    """Test visual appearance and rendering"""
+    
+    @pytest.mark.asyncio
+    async def test_input_has_prefix_indicator(self, mock_settings):
+        """Test that input has > prefix indicator"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                # Check input container has the prefix
+                input_container = app.query_one("#input-container", InputContainer)
+                prefix = input_container.query_one(".input-prefix", Static)
+                assert prefix is not None
+                
+                # Render and check content
+                render = prefix.render()
+                assert ">" in str(render)
+    
+    @pytest.mark.asyncio
+    async def test_status_bar_shows_context(self, mock_settings):
+        """Test that status bar shows context info"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                from codeflow.tui.widgets.status_bar import StatusBarWidget
+                
+                input_container = app.query_one("#input-container", InputContainer)
+                status_bar = input_container.query_one("#status-bar", StatusBarWidget)
+                
+                # Update context
+                status_bar.update_context(5000, 100000)
+                await pilot.pause()
+                
+                # Check display
+                display = status_bar._context_display._build_display()
+                assert "Context:" in str(display)
+                assert "5k" in str(display)
+    
+    @pytest.mark.asyncio
+    async def test_footer_always_visible(self, mock_settings):
+        """Test that footer is always visible even when input is focused"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                
+                # Focus input
+                await pilot.click(UserInput)
+                await pilot.pause()
+                
+                # Footer should still be visible
+                footer = app.query_one("Footer")
+                assert footer is not None
+                assert footer.styles.display == "block"

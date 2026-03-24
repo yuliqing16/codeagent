@@ -4,7 +4,7 @@ from enum import Enum
 
 from textual.widgets import Input, Static
 from textual.message import Message
-from textual.containers import Vertical
+from textual.containers import Vertical, Horizontal
 from textual.reactive import reactive
 
 from codeflow.tui.widgets.status_bar import StatusBarWidget
@@ -23,20 +23,32 @@ class UserInput(Input):
     DEFAULT_CSS = """
     UserInput {
         margin: 0;
+        border: none;
+        background: $surface;
     }
-    
+
+    UserInput:focus {
+        border: none;
+    }
+
     UserInput.prompt-mode {
-        border-left: thick $primary;
+        border: none;
     }
-    
+
     UserInput.command-mode {
-        border-left: thick $accent;
+        border: none;
     }
-    
+
     UserInput.shell-mode {
-        border-left: thick $warning;
+        border: none;
     }
     """
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.add_class("prompt-mode")
+        # 禁用聚焦时隐藏 footer 的行为
+        self.show_footer = True
     
     current_mode: InputMode = reactive(InputMode.PROMPT)
     
@@ -295,25 +307,60 @@ class CommandCompleter(Static):
 
 class InputContainer(Vertical):
     """Container for input field and completer"""
-    
+
     DEFAULT_CSS = """
     InputContainer {
         dock: bottom;
         height: auto;
-        min-height: 3;
-        margin: 1;
+        margin: 0;
+        background: $surface;
+        border-top: solid $primary;
+    }
+
+    InputContainer .input-prefix {
+        width: 2;
+        color: $primary;
         background: $surface;
     }
-    """
+
+    InputContainer .input-row {
+        height: auto;
+        background: $surface;
+        border-bottom: solid $primary;
+    }
+
+    InputContainer UserInput {
+        width: 1fr;
+        background: $surface;
+        border: none;
+    }
+
+    InputContainer Footer {
+        background: $surface;
+        border: none;
+        height: 1;
+        margin: 0;
+        padding: 0;
+        display: block;
+    }
     
+    InputContainer Footer:focus {
+        display: block;
+    }
+    """
+
     def __init__(self, command_registry, **kwargs):
         super().__init__(**kwargs)
         self.command_registry = command_registry
-    
+
     def compose(self):
+        from textual.widgets import Footer
         yield StatusBarWidget(id="status-bar")
         yield CommandCompleter(self.command_registry, id="command-completer")
-        yield UserInput(placeholder="Type a message...")
+        with Horizontal(classes="input-row"):
+            yield Static("> ", classes="input-prefix")
+            yield UserInput(placeholder="")
+        yield Footer()
     
     def get_status_bar(self) -> StatusBarWidget:
         """Get status bar widget"""

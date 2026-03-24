@@ -235,7 +235,6 @@ class CodeFlowApp(App):
                 id="control-panel", classes="panel side-panel"
             )
         yield InputContainer(self.command_registry, id="input-container")
-        yield Footer()
     
     def on_mount(self):
         """Initialize layout based on screen size"""

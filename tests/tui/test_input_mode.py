@@ -106,17 +106,22 @@ class TestInputModeAsync:
 @pytest.mark.asyncio
 async def test_input_container_has_status_bar():
     """Test that InputContainer includes StatusBarWidget"""
+    from textual.app import App
     from codeflow.commands.registry import CommandRegistry
     from codeflow.tui.widgets.input import InputContainer
     from codeflow.tui.widgets.status_bar import StatusBarWidget
     
     registry = CommandRegistry()
-    container = InputContainer(registry)
     
-    # Check that StatusBarWidget is in compose
-    composed = list(container.compose())
-    widget_types = [type(w) for w in composed]
-    assert StatusBarWidget in widget_types
+    class TestApp(App):
+        def compose(self):
+            yield InputContainer(registry)
+    
+    async with TestApp().run_test() as pilot:
+        container = pilot.app.query_one(InputContainer)
+        # Check that StatusBarWidget exists
+        status_bar = container.query_one("#status-bar", StatusBarWidget)
+        assert status_bar is not None
 
 
 @pytest.mark.asyncio
