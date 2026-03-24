@@ -5,7 +5,6 @@ from textual.containers import ScrollableContainer, Vertical
 from rich.text import Text
 from rich.panel import Panel
 from rich.style import Style
-from codeflow.tui.widgets.progress_bar import ProgressBarWidget
 
 
 class MessageWidget(Static):
@@ -169,15 +168,11 @@ class StreamingMessageWidget(Static):
 
 
 class ChatWidget(ScrollableContainer):
-    """Chat history display with integrated progress bar"""
+    """Chat history display"""
     
     DEFAULT_CSS = """
     ChatWidget {
         layout: vertical;
-    }
-    
-    #chat-progress {
-        dock: bottom;
     }
     """
     
@@ -185,17 +180,10 @@ class ChatWidget(ScrollableContainer):
         super().__init__(**kwargs)
         self._messages: list[tuple[str, str]] = []
         self._streaming_widget: StreamingMessageWidget | None = None
-        self._progress_bar: ProgressBarWidget | None = None
     
     def compose(self):
-        """Compose chat widget with progress bar"""
-        yield ProgressBarWidget(id="chat-progress")
-    
-    def on_mount(self):
-        """Store progress bar reference"""
-        self._progress_bar = self.query_one("#chat-progress", ProgressBarWidget)
-        # Hide initially
-        self._progress_bar.stop()
+        """Compose chat widget - no progress bar"""
+        yield from []  # No static widgets to compose, messages are added dynamically
     
     def add_message(self, role: str, content: str):
         """Add a message to the chat"""
@@ -234,10 +222,6 @@ class ChatWidget(ScrollableContainer):
         """Add a tool call widget to the chat"""
         self.mount(widget)
         self.scroll_end(animate=False)
-    
-    def get_progress_bar(self) -> ProgressBarWidget | None:
-        """Get progress bar widget"""
-        return self._progress_bar
     
     def clear(self):
         """Clear all messages"""
