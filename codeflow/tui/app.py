@@ -29,7 +29,7 @@ from codeflow.commands.registry import CommandRegistry
 from codeflow.commands.base import CommandContext
 from codeflow.commands.builtin import (
     HelpCommand, ClearCommand, AboutCommand,
-    ToolsCommand, SkillsCommand, QuitCommand,
+    ToolsCommand, SkillsCommand, SkillCommand, QuitCommand,
     ModelCommand, AuthCommand, ChatCommand,
     ExportCommand, CompressCommand
 )

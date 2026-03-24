@@ -1012,7 +1012,7 @@ class TestVisualAppearance:
                 await pilot.pause()
                 
                 # Check display
-                display = status_bar._context_display._build_display()
+                display = status_bar._context_display._format_display()
                 assert "Context:" in str(display)
                 assert "5k" in str(display)
     

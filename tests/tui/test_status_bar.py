@@ -19,7 +19,7 @@ async def test_status_bar_renders_context_percentage():
         status_bar.update_context(45, 100)
         
         # Should show percentage
-        content = status_bar._context_display._build_display()
+        content = status_bar._context_display._format_display()
         assert "45%" in str(content)
 
 
@@ -65,7 +65,7 @@ async def test_context_usage_with_zero_max_tokens():
         status_bar.update_context(1000, 0)
         
         # Should display 0% without error
-        content = status_bar._context_display._build_display()
+        content = status_bar._context_display._format_display()
         assert "0%" in str(content)
 
 
