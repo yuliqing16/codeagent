@@ -1,9 +1,12 @@
 name: using-superpowers
-description: Entry point for superpower skills
+description: Guide for using all available superpower skills. MUST activate this skill when user asks about superpowers, available skills, or how to use skills.
 version: 1.0.0
 trigger:
   type: keyword
   keywords:
     - "superpowers"
+    - "available skills"
+    - "skill list"
+    - "what skills"
 prompt_file: prompt.md
-as_subagent: false
+as_subagent: true
