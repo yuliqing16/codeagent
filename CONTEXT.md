@@ -1,22 +1,19 @@
 # CodeFlow 测试上下文报告
 
 ## 测试执行信息
-- **执行时间**: 2026-03-24 14:07:22
+- **执行时间**: 2026-03-24 14:15:22
 - **Git 分支**: master
-- **Git 提交**: 363d3c0
-- **测试报告**: tests/reports/test_report_20260324_140722.txt
+- **Git 提交**: ac022fc
+- **测试报告**: tests/reports/test_report_20260324_141522.txt
 
 ## 测试结果统计
 | 类型 | 数量 |
 |------|------|
-| ✅ 通过 (Passed) | 244 |
-| ❌ 失败 (Failed) | 0
-0 |
-| ⚠️  错误 (Error) | 0
-0 |
-| ⏭️  跳过 (Skipped) | 0
-0 |
-| **总计** | **** |
+| ✅ 通过 (Passed) | 254 |
+| ❌ 失败 (Failed) | 0 |
+| ⚠️  错误 (Error) | 0 |
+| ⏭️  跳过 (Skipped) | 0 |
+| **总计** | **254** |
 
 ## 详细结果
 ```
@@ -69,7 +66,7 @@ tests/tui/test_snapshots.py:220
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
 --------------------------- snapshot report summary ----------------------------
 13 snapshots passed.
-====================== 244 passed, 13 warnings in 30.28s =======================
+====================== 254 passed, 13 warnings in 36.55s =======================
 ```
 
 ## 测试文件列表
