@@ -1,0 +1,13 @@
+name: project-initialization
+description: Analyze project structure and generate AGENTS.md with progressive documentation. MUST activate when user runs /init command.
+version: 1.0.0
+trigger:
+  type: manual
+keywords:
+  - "init"
+  - "initialize"
+  - "generate agents.md"
+prompt_file: prompt.md
+as_subagent: true
+max_turns: 15
+timeout: 300
