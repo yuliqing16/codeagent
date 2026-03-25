@@ -44,19 +44,26 @@ class ProjectAnalyzer:
         """Parse Python project configuration"""
         pyproject = self.root / "pyproject.toml"
         config = {"type": "python", "package_manager": "pip"}
-        
+
         if pyproject.exists():
-            content = pyproject.read_text()
-            # Extract basic info from pyproject.toml
-            if 'name = "' in content:
-                config["name"] = content.split('name = "')[1].split('"')[0]
-            if 'description = "' in content:
-                config["description"] = content.split('description = "')[1].split('"')[0]
-        
+            try:
+                import tomllib
+                with open(pyproject, "rb") as f:
+                    pyproject_data = tomllib.load(f)
+
+                # Extract project info from [project] section
+                project_data = pyproject_data.get("project", {})
+                config["name"] = project_data.get("name", "")
+                config["description"] = project_data.get("description", "")
+
+            except Exception:
+                # Fallback: try to read as text if TOML parsing fails
+                pass
+
         # Check for Poetry
         if (self.root / "poetry.lock").exists():
             config["package_manager"] = "poetry"
-        
+
         return config
     
     def _parse_node_project(self) -> dict[str, Any]:
