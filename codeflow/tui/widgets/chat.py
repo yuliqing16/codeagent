@@ -142,9 +142,10 @@ class StreamingMessageWidget(Static):
             return
         self._finalized = True
         
-        # Hide thinking if empty
-        if not self._thinking_content:
-            self._thinking_widget.display = False
+        # Always hide thinking widget after finalize
+        # Thinking content is already saved to history in finish_streaming()
+        # We only want to show the final response in the UI
+        self._thinking_widget.display = False
         
         # Replace plain text widget with Markdown widget (parse only once)
         if self._content:

@@ -44,12 +44,18 @@ class SubAgent:
         tool_registry: ToolRegistry,
         config: SubAgentConfig,
         on_progress: Optional[Callable[[str, str], None]] = None,
+        on_stream: Optional[Callable[[str], None]] = None,
+        on_tool_start: Optional[Callable[[str, dict, str], None]] = None,
+        on_tool_end: Optional[Callable[[str, str, float, str], None]] = None,
     ):
         self.task_id = task_id
         self.model_client = model_client
         self.tool_registry = tool_registry
         self.config = config
         self.on_progress = on_progress
+        self.on_stream = on_stream
+        self.on_tool_start = on_tool_start
+        self.on_tool_end = on_tool_end
         self.context = ContextManager()
         self.context.SYSTEM_PROMPT = config.system_prompt
         self._status = "pending"
@@ -97,6 +103,9 @@ class SubAgent:
                 async for chunk in self.model_client.stream(messages, tools=tools):
                     if chunk.content:
                         full_content += chunk.content
+                        # Stream content to UI in real-time
+                        if self.on_stream:
+                            self.on_stream(chunk.content)
                     
                     if chunk.tool_call:
                         is_tool_turn = True
@@ -197,9 +206,11 @@ class SubAgent:
     async def _execute_tool(self, tool_call: dict) -> str:
         """Execute a tool call"""
         import json
+        import time
         
         name = tool_call.get("name")
         args_str = tool_call.get("arguments", "{}")
+        call_id = tool_call.get("id", f"{name}-{time.time()}")
         
         try:
             args = json.loads(args_str) if args_str else {}
@@ -210,7 +221,21 @@ class SubAgent:
         if not tool:
             return f"Error: Unknown tool: {name}"
         
-        return await tool.execute(**args)
+        # Call on_tool_start callback
+        if self.on_tool_start:
+            self.on_tool_start(name, args, call_id)
+        
+        # Measure execution time
+        start_time = time.perf_counter()
+        result = await tool.execute(**args)
+        elapsed_ms = (time.perf_counter() - start_time) * 1000
+        
+        # Call on_tool_end callback
+        if self.on_tool_end:
+            is_error = result.startswith("Error:")
+            self.on_tool_end(name, result, elapsed_ms, call_id)
+        
+        return result
 
 
 class SubAgentManager:

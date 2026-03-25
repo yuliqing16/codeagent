@@ -8,8 +8,13 @@ You MUST report progress after completing each major phase. This keeps the user 
 
 1. **After Phase 1** (Information Gathering): Report "✅ Phase 1 complete: Analyzed [N] config files, detected [project type]"
 2. **After Phase 2** (Analysis): Report "✅ Phase 2 complete: Extracted [N] commands, identified [N] modules"
-3. **During Phase 3** (Document Generation): Report progress for each file: "📝 Generating AGENTS.md...", "📝 Generating docs/COMMANDS.md..."
-4. **After completion**: Report "✅ Documentation generation complete!"
+3. **During Phase 3** (Document Generation): Report progress for each file with FULL PATH:
+   - "📝 Generating AGENTS.md at project root..."
+   - "📝 Generating docs/COMMANDS.md..."
+   - "📝 Generating docs/ARCHITECTURE.md..."
+   - "📝 Generating docs/STYLE.md..."
+4. **After each file is written**: Report "✅ Created: [full file path]"
+5. **After completion**: Report "✅ Documentation generation complete! Files created: [list all files with paths]"
 
 ## Available Tools
 
@@ -156,11 +161,27 @@ The AGENTS.md file should include:
 
 #### Progressive Documentation (Optional)
 
-If the project is complex, also create:
+If the project is complex, also create progressive documentation in the `docs/` directory:
+
+**IMPORTANT: Before creating progressive docs:**
+1. First check if `docs/` directory exists by listing the root directory
+2. If it doesn't exist, the Write tool will create it automatically when you write to `docs/filename.md`
+3. Always use the full relative path `docs/FILENAME.md` when writing these files
+
+**Progressive documentation files to create:**
 
 1. **docs/COMMANDS.md** - Extended command reference
+   - Write to path: `docs/COMMANDS.md` (NOT just `COMMANDS.md`)
+   
 2. **docs/ARCHITECTURE.md** - System architecture and design patterns
+   - Write to path: `docs/ARCHITECTURE.md` (NOT just `ARCHITECTURE.md`)
+   
 3. **docs/STYLE.md** - Detailed style guide and conventions
+   - Write to path: `docs/STYLE.md` (NOT just `STYLE.md`)
+
+**After writing each file:**
+- Report the exact path where the file was created
+- Verify the file was written correctly by checking the tool result
 
 ### Phase 4: Smart Merge (if AGENTS.md exists)
 
@@ -181,7 +202,10 @@ If AGENTS.md already exists:
 2. Use relative paths in documentation
 3. Include actual commands extracted from config files, not placeholders
 4. Be specific about file locations and purposes
-5. If creating additional docs, ensure they are referenced from AGENTS.md
+5. **CRITICAL: Progressive documentation (COMMANDS.md, ARCHITECTURE.md, STYLE.md) MUST be created in the `docs/` directory, NOT in the project root**
+   - Correct: `docs/COMMANDS.md`
+   - Incorrect: `COMMANDS.md` (in root)
+6. If creating additional docs, ensure they are referenced from AGENTS.md
 
 ## Error Handling
 

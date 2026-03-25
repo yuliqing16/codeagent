@@ -311,7 +311,20 @@ class InitCommand(BaseCommand):
     async def execute(self, ctx: CommandContext) -> CommandResult:
         """Execute the init command by activating project-initialization skill"""
         try:
+            # Get chat widget for status display
+            from codeflow.tui.widgets.chat import ChatWidget
+            from codeflow.tui.widgets.input import InputContainer
+            chat = ctx.app.query_one("#chat-panel", ChatWidget)
+            input_container = ctx.app.query_one("#input-container", InputContainer)
+            status_bar = input_container.get_status_bar()
+            
+            # Add initial message and update status
+            chat.add_message("system", "🚀 Project initialization started...")
+            status_bar.update_status("thinking")
+            status_bar.update_operation("分析项目中...")
+            
             # Activate the project-initialization skill
+            # Note: streaming and tool calls will be handled by app callbacks
             tool = ActivateSkillTool(ctx.app.agent)
             
             # Pass working directory as input
@@ -321,11 +334,22 @@ class InitCommand(BaseCommand):
                 f"Initialize project documentation for: {working_dir}"
             )
             
+            # Finalize status
+            status_bar.stop()
+            
             return CommandResult(
                 success=True,
-                message=f"✅ Project initialization started\n\n{result}"
+                message=result
             )
         except Exception as e:
+            # Ensure status bar is stopped on error
+            try:
+                from codeflow.tui.widgets.input import InputContainer
+                input_container = ctx.app.query_one("#input-container", InputContainer)
+                status_bar = input_container.get_status_bar()
+                status_bar.stop()
+            except:
+                pass
             return CommandResult(
                 success=False,
                 message=f"❌ Failed to initialize project: {e}"

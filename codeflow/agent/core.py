@@ -230,6 +230,9 @@ class Agent:
                 tool_registry=self.tools,
                 config=config,
                 on_progress=self.on_subagent,
+                on_stream=self.on_stream,
+                on_tool_start=self.on_tool_start,
+                on_tool_end=self.on_tool_end,
             )
             
             result = await subagent.run(input_text)

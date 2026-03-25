@@ -1,6 +1,6 @@
 """Tool for activating skills"""
 
-from typing import Any
+from typing import Any, Optional
 from codeflow.tools.base import BaseTool
 
 
