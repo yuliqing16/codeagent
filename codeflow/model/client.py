@@ -162,7 +162,13 @@ class OpenAIClient:
             choices = data.get("choices") or [{}]
             delta = choices[0].get("delta") or {}
             content = delta.get("content") or ""
-            reasoning_content = delta.get("reasoning_content") or ""
+            # Support multiple possible field names for reasoning/thinking content
+            reasoning_content = (
+                delta.get("reasoning_content") or
+                delta.get("thinking") or
+                delta.get("thought") or
+                ""
+            )
             tool_calls = delta.get("tool_calls")
             finish_reason = choices[0].get("finish_reason")
             

@@ -111,7 +111,7 @@ class StreamingMessageWidget(Static):
         if self._finalized:
             return
         self._thinking_content = text
-        if text:
+        if text and self._thinking_widget is not None:
             self._thinking_widget.display = True
             # Use a panel-like format for thinking
             panel_text = Text()
@@ -142,16 +142,24 @@ class StreamingMessageWidget(Static):
             return
         self._finalized = True
         
-        # Always hide thinking widget after finalize
-        # Thinking content is already saved to history in finish_streaming()
-        # We only want to show the final response in the UI
-        self._thinking_widget.display = False
-        
         # Replace plain text widget with Markdown widget (parse only once)
         if self._content:
             markdown_widget = Markdown(self._content)
             self._content_widget.remove()
             self.mount(markdown_widget)
+        
+        # Update thinking widget with final formatted version (if there's thinking content)
+        if self._thinking_content:
+            # Add a separator between thinking and content
+            final_thinking = Text()
+            final_thinking.append("💭 思考过程\n", style="bold dim")
+            final_thinking.append("─" * 40 + "\n", style="dim")
+            final_thinking.append(self._thinking_content, style="dim italic")
+            final_thinking.append("\n" + "─" * 40, style="dim")
+            self._thinking_widget.update(final_thinking)
+            self._thinking_widget.display = True
+        else:
+            self._thinking_widget.display = False
         
         # Update header to show completion
         header = Text("🤖 Assistant", style="bold green")
