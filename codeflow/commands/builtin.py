@@ -6,6 +6,7 @@ import platform
 from codeflow import __version__
 from codeflow.commands.base import BaseCommand, CommandContext, CommandResult
 from codeflow.stats import get_stats
+from codeflow.tools.skills import ActivateSkillTool
 
 
 class HelpCommand(BaseCommand):
@@ -298,4 +299,34 @@ class ChatCommand(BaseCommand):
             return CommandResult(
                 success=True,
                 message=f"Unknown subcommand: {subcommand}. Use save, list, resume, or delete."
+            )
+
+
+class InitCommand(BaseCommand):
+    """Initialize project with AGENTS.md documentation"""
+    
+    name = "init"
+    description = "Generate AGENTS.md and project documentation"
+    
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        """Execute the init command by activating project-initialization skill"""
+        try:
+            # Activate the project-initialization skill
+            tool = ActivateSkillTool(ctx.app.agent)
+            
+            # Pass working directory as input
+            working_dir = "."  # Use current directory
+            result = await tool.execute(
+                "project-initialization",
+                f"Initialize project documentation for: {working_dir}"
+            )
+            
+            return CommandResult(
+                success=True,
+                message=f"✅ Project initialization started\n\n{result}"
+            )
+        except Exception as e:
+            return CommandResult(
+                success=False,
+                message=f"❌ Failed to initialize project: {e}"
             )

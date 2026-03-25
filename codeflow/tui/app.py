@@ -31,7 +31,7 @@ from codeflow.commands.builtin import (
     HelpCommand, ClearCommand, AboutCommand,
     ToolsCommand, SkillsCommand, SkillCommand, QuitCommand,
     ModelCommand, AuthCommand, ChatCommand,
-    ExportCommand, CompressCommand
+    ExportCommand, CompressCommand, InitCommand
 )
 from codeflow import debug as debug_module
 from codeflow.stats import get_stats
@@ -224,6 +224,7 @@ class CodeFlowApp(App):
         self.command_registry.register(ChatCommand())
         self.command_registry.register(ExportCommand())
         self.command_registry.register(CompressCommand())
+        self.command_registry.register(InitCommand())
     
     def _on_subagent(self, task_id: str, status: str):
         """Handle subagent progress"""
