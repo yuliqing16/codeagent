@@ -9,5 +9,5 @@ keywords:
   - "generate agents.md"
 prompt_file: prompt.md
 as_subagent: true
-max_turns: 15
+max_turns: 50
 timeout: 300
