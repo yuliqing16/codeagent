@@ -58,3 +58,45 @@ line-length = 88
         result = analyzer.analyze()
         
         assert result["style"]["linter"] == "ruff"
+
+    def test_detect_go_project(self, tmp_path):
+        """Test Go project detection"""
+        # Create go.mod
+        go_mod = tmp_path / "go.mod"
+        go_mod.write_text('''module github.com/example/testapp
+
+go 1.21
+''')
+        
+        analyzer = ProjectAnalyzer(str(tmp_path))
+        result = analyzer.analyze()
+        
+        assert result["project"]["type"] == "go"
+        assert result["project"]["package_manager"] == "go"
+
+    def test_detect_rust_project(self, tmp_path):
+        """Test Rust project detection"""
+        # Create Cargo.toml
+        cargo_toml = tmp_path / "Cargo.toml"
+        cargo_toml.write_text('''[package]
+name = "test-app"
+version = "0.1.0"
+edition = "2021"
+''')
+        
+        analyzer = ProjectAnalyzer(str(tmp_path))
+        result = analyzer.analyze()
+        
+        assert result["project"]["type"] == "rust"
+        assert result["project"]["package_manager"] == "cargo"
+
+    def test_detect_unknown_project(self, tmp_path):
+        """Test unknown project type detection"""
+        # Create a random file but no recognizable config
+        (tmp_path / "random.txt").write_text("not a project")
+        
+        analyzer = ProjectAnalyzer(str(tmp_path))
+        result = analyzer.analyze()
+        
+        assert result["project"]["type"] == "unknown"
+        assert result["project"]["description"] == "Unknown project type"
