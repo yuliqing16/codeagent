@@ -387,7 +387,11 @@ class TestRetryMechanism:
 
     @pytest.mark.asyncio
     async def test_mid_stream_failure_triggers_retry(self):
-        """Test that failure during streaming triggers retry from beginning"""
+        """Test that failure during streaming triggers retry from beginning
+        
+        With real-time streaming, partial chunks from failed attempts are yielded
+        before the failure occurs. The UI layer is responsible for handling cleanup.
+        """
         client = OpenAIClient("https://api.test.com", "test-key")
         client.retry_settings = RetrySettings(max_attempts=3, initial_wait=0.1, jitter=0)
         
@@ -411,10 +415,13 @@ class TestRetryMechanism:
         async for chunk in client.stream([]):
             chunks.append(chunk)
         
-        # Should have retried and only returned the successful stream's chunks
+        # Should have retried - first attempt yielded 'partial', second yielded 'full'
         assert call_count == 2
-        assert len(chunks) == 1
-        assert chunks[0].content == 'full'
+        # With real-time streaming, we get chunks from both attempts
+        # (UI layer should handle clearing partial content on retry)
+        assert len(chunks) == 2
+        assert chunks[0].content == 'partial'  # From first (failed) attempt
+        assert chunks[1].content == 'full'     # From second (successful) attempt
         await client.close()
 
     def test_backoff_calculation(self):

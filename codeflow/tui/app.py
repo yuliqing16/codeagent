@@ -417,7 +417,7 @@ class CodeFlowApp(App):
                         self._thinking_started = True
                     self._thinking_buffer += chunk.reasoning_content
                     streaming = chat.ensure_streaming()
-                    streaming.update_thinking(self._thinking_buffer)
+                    streaming.append_thinking(chunk.reasoning_content)  # 追加而非全量更新
                     chat.scroll_end(animate=False)
                 
                 # Handle main content
@@ -427,9 +427,9 @@ class CodeFlowApp(App):
                         status_bar.update_status("streaming")
                         status_bar.update_operation("回复中...")
                     
-                    # 注意：_stream_buffer 和 _full_response 已在 _on_stream 回调中更新
+                    # 追加内容而非全量更新，提升性能
                     streaming = chat.ensure_streaming()
-                    streaming.update_content(self._stream_buffer)
+                    streaming.append_content(chunk.content)  # 追加而非全量更新
                     chat.scroll_end(animate=False)
             
             # Finalize

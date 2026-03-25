@@ -124,23 +124,18 @@ class OpenAIClient:
     ) -> AsyncIterator[StreamChunk]:
         """Stream chat completion with retry support
         
-        Buffers chunks within each attempt and only yields on successful completion.
-        This ensures partial chunks from a failed mid-stream attempt are discarded.
+        Yields chunks in real-time for streaming output. If a failure occurs,
+        retries by re-creating the stream from scratch.
         """
         attempts = 0
         last_exception: Optional[Exception] = None
         
         while attempts < self.retry_settings.max_attempts:
-            chunks = []  # Buffer for this attempt
             try:
                 async for chunk in self._stream_internal(messages, tools, model):
-                    chunks.append(chunk)
-                # Success - yield all buffered chunks
-                for chunk in chunks:
-                    yield chunk
-                return
+                    yield chunk  # 实时输出，不缓冲
+                return  # 成功完成
             except Exception as e:
-                # Don't yield chunks from failed attempt (chunks is discarded)
                 if not _should_retry(e, self.retry_settings):
                     raise
                 last_exception = e
