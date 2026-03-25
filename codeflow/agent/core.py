@@ -211,6 +211,8 @@ class Agent:
     
     async def execute_skill(self, skill_name: str, input_text: str) -> str:
         """Execute a skill, optionally as a subagent"""
+        from codeflow.stats import get_stats
+        
         skill = self.skills.get(skill_name)
         if not skill:
             return f"Error: Skill '{skill_name}' not found"
@@ -235,7 +237,21 @@ class Agent:
                 on_tool_end=self.on_tool_end,
             )
             
+            # Record stats for subagent execution
+            stats = get_stats()
+            stats.start_api_call()
+            input_tokens = self.context.count_tokens()
+            
             result = await subagent.run(input_text)
+            
+            # Record completion stats
+            output_tokens = len(result.content.split()) if result.content else 0
+            stats.end_api_call(
+                model_name=self.model_client.current_model or "unknown",
+                input_tokens=input_tokens,
+                output_tokens=output_tokens
+            )
+            
             return result.content if result.success else f"Error: {result.error}"
         else:
             # Inject prompt directly

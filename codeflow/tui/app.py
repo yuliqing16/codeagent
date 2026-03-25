@@ -160,6 +160,7 @@ class CodeFlowApp(App):
         self._init_commands()
         self._stream_buffer = ""
         self._thinking_buffer = ""
+        self._full_response = ""
         self._thinking_started = False
         self._streaming_started = False
     
