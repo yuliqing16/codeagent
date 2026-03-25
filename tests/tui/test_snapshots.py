@@ -112,6 +112,7 @@ def test_status_bar_with_context(snap_compare, mock_settings):
         status_bar.update_context(50000, 128000)  # 50k / 128k
         status_bar.start("thinking", "思考中...")
         await pilot.pause(delay=0.1)
+        status_bar.stop()  # 停止动画以避免时间显示导致 snapshot 不稳定
     
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(

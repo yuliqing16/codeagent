@@ -274,6 +274,7 @@ class CodeFlowApp(App):
     def _on_stream(self, content: str):
         """Handle streaming content from agent"""
         self._stream_buffer += content
+        self._full_response += content
     
     def _on_tool_start(self, name: str, args: dict, call_id: str):
         """Handle tool call start with status bar"""
@@ -425,8 +426,7 @@ class CodeFlowApp(App):
                         status_bar.update_status("streaming")
                         status_bar.update_operation("回复中...")
                     
-                    self._stream_buffer += chunk.content
-                    self._full_response += chunk.content
+                    # 注意：_stream_buffer 和 _full_response 已在 _on_stream 回调中更新
                     streaming = chat.ensure_streaming()
                     streaming.update_content(self._stream_buffer)
                     chat.scroll_end(animate=False)
