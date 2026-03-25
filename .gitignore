@@ -42,7 +42,8 @@ debug.txt
 # Test generated files
 snapshot_report.html
 tests/reports/
-tests/tui/__snapshots__/
+# Note: tests/tui/__snapshots__/ should NOT be ignored
+# These are baseline snapshot files required for visual regression testing
 
 # Context files
 CONTEXT.md
