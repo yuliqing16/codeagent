@@ -31,6 +31,8 @@ class ActivateSkillTool(BaseTool):
     
     async def execute(self, name: str, input: str = "") -> str:
         """Execute skill activation"""
+        from codeflow import debug
+        
         skill = self.agent.skills.get(name)
         if not skill:
             return f"Error: Skill '{name}' not found"
@@ -38,7 +40,11 @@ class ActivateSkillTool(BaseTool):
         desc = skill.description or ""
         activation_msg = f"✅ **Skill Activated**: `{name}`\n\n> {desc}\n\n"
         
-        result = await self.agent.execute_skill(name, input)
+        try:
+            result = await self.agent.execute_skill(name, input)
+        except Exception as e:
+            debug.log_error(e, f"Error executing skill {name}")
+            return f"Error executing skill '{name}': {str(e)}"
         
         # If it's a simple prompt injection, return the activation message + success
         if result == "Skill prompt injected into context":

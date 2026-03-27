@@ -183,7 +183,7 @@ class OpenAIClient:
                 tool_call=tool_call,
                 finish_reason=finish_reason
             )
-        except (json.JSONDecodeError, KeyError, IndexError):
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError):
             return None
     
     async def complete(
@@ -211,7 +211,9 @@ class OpenAIClient:
         )
         resp.raise_for_status()
         data = resp.json()
-        return data["choices"][0]["message"]["content"]
+        choices = data.get("choices") or [{}]
+        message = choices[0].get("message") or {}
+        return message.get("content") or ""
 
 
 def _should_retry(exception: Exception, settings: RetrySettings) -> bool:

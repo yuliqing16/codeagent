@@ -169,7 +169,8 @@ class Agent:
         
         try:
             args = json.loads(args_str) if args_str else {}
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as e:
+            debug.log_error(e, f"Failed to parse tool arguments for {name}")
             return f"Error: Invalid JSON arguments: {args_str}"
         
         tool = self.tools.get(name)
@@ -181,15 +182,27 @@ class Agent:
         
         # Call on_tool_start callback
         if self.on_tool_start:
-            self.on_tool_start(name, args, call_id)
+            try:
+                self.on_tool_start(name, args, call_id)
+            except Exception as e:
+                debug.log_error(e, f"Error in on_tool_start callback for {name}")
         
         # Keep legacy callback for backward compatibility
         if self.on_tool_call:
-            self.on_tool_call(name, args)
+            try:
+                self.on_tool_call(name, args)
+            except Exception as e:
+                debug.log_error(e, f"Error in on_tool_call callback for {name}")
         
         # Measure execution time
         start_time = time.perf_counter()
-        result = await tool.execute(**args)
+        try:
+            result = await tool.execute(**args)
+            if result is None:
+                result = ""
+        except Exception as e:
+            debug.log_error(e, f"Error executing tool {name}")
+            result = f"Error: {type(e).__name__}: {str(e)}"
         elapsed_ms = (time.perf_counter() - start_time) * 1000
         
         # Log tool result
@@ -197,7 +210,10 @@ class Agent:
         
         # Call on_tool_end callback
         if self.on_tool_end:
-            self.on_tool_end(name, result, elapsed_ms, call_id)
+            try:
+                self.on_tool_end(name, result, elapsed_ms, call_id)
+            except Exception as e:
+                debug.log_error(e, f"Error in on_tool_end callback for {name}")
         
         return result
     

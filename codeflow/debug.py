@@ -2,6 +2,7 @@
 
 import os
 import json
+import traceback
 from datetime import datetime
 from typing import Optional
 
@@ -128,13 +129,15 @@ class DebugLogger:
         cls._write("-" * 40 + "\n\n")
     
     @classmethod
-    def log_error(cls, message: str, error: Exception) -> None:
-        """Log an error"""
+    def log_error(cls, error: Exception, message: str = "") -> None:
+        """Log an error with full traceback"""
         if not cls._enabled:
             return
         timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
         cls._write(f"[{timestamp}] ❌ ERROR: {message}\n")
-        cls._write(f"Exception: {type(error).__name__}: {str(error)}\n\n")
+        cls._write(f"Exception: {type(error).__name__}: {str(error)}\n")
+        cls._write(f"Traceback:\n{traceback.format_exc()}\n")
+        cls._write("-" * 40 + "\n\n")
 
 
 # Convenience functions
@@ -178,9 +181,9 @@ def log_tool_result(name: str, result: str, elapsed_ms: float, call_id: str = ""
     DebugLogger.log_tool_result(name, result, elapsed_ms, call_id)
 
 
-def log_error(message: str, error: Exception) -> None:
-    """Log error"""
-    DebugLogger.log_error(message, error)
+def log_error(error: Exception, message: str = "") -> None:
+    """Log error with full traceback"""
+    DebugLogger.log_error(error, message)
 
 
 def log_separator() -> None:

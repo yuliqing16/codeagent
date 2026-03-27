@@ -456,6 +456,8 @@ class CodeFlowApp(App):
                 self.session_manager.save_session()
 
         except Exception as e:
+            from codeflow import debug
+            debug.log_error(e, "Error in user input message processing")
             status_bar.stop()
             chat.finish_streaming()
             # Still record the API call even if it failed
@@ -517,6 +519,8 @@ class CodeFlowApp(App):
                 save_settings(self.settings)
             
         except Exception as e:
+            from codeflow import debug
+            debug.log_error(e, f"Error executing command: {command_text}")
             chat.add_message("system", f"Command error: {str(e)}")
     
     async def on_user_input_shell_submitted(self, event: UserInput.ShellSubmitted):
@@ -539,6 +543,8 @@ class CodeFlowApp(App):
             else:
                 chat.add_message("system", "Error: Shell tool not available")
         except Exception as e:
+            from codeflow import debug
+            debug.log_error(e, f"Error executing shell command: {command}")
             chat.add_message("system", f"Error executing command: {str(e)}")
     
     def on_user_input_completion_requested(self, event: UserInput.CompletionRequested):
