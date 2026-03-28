@@ -2,6 +2,7 @@
 
 from enum import Enum
 
+from textual.css.query import NoMatches
 from textual.events import Key
 from textual.message import Message
 from textual.containers import Vertical, Horizontal
@@ -54,7 +55,11 @@ class UserInput(Input):
         super().__init__(**kwargs)
         self.add_class("prompt-mode")
         self.show_footer = True
-        self._normalizing_input = False
+        self._ignored_input_changed_events = 0
+        self._history: dict[InputMode, list[str]] = {mode: [] for mode in InputMode}
+        self._history_navigation_mode: InputMode | None = None
+        self._history_navigation_index: int | None = None
+        self._history_draft = ""
     
     class MessageSubmitted(Message):
         """Posted when user submits a regular message"""
@@ -141,58 +146,144 @@ class UserInput(Input):
     def _set_mode(self, mode: InputMode):
         """Set mode only when it actually changes."""
         if self.current_mode != mode:
+            self._clear_history_navigation()
             self.current_mode = mode
+
+    def _set_value_programmatically(
+        self,
+        value: str,
+        cursor_position: int | None = None,
+    ):
+        """Update the input value without treating it as a user edit."""
+        self._ignored_input_changed_events += 1
+        self.value = value
+        self.cursor_position = len(value) if cursor_position is None else min(cursor_position, len(value))
 
     def _set_value_without_prefix(self, value: str, cursor_position: int | None = None):
         """Normalize prefixed content without recursively reprocessing the change."""
-        self._normalizing_input = True
-        try:
-            self.value = value
-            self.cursor_position = len(value) if cursor_position is None else min(cursor_position, len(value))
-        finally:
-            self._normalizing_input = False
+        self._set_value_programmatically(value, cursor_position)
 
-    def _normalize_prefixed_value(self):
+    def _clear_history_navigation(self):
+        """Leave history navigation mode and forget the stored draft."""
+        self._history_navigation_mode = None
+        self._history_navigation_index = None
+        self._history_draft = ""
+
+    def _record_history_entry(self, text: str):
+        """Store a submitted input entry for the current mode."""
+        normalized_text = text.strip()
+        if not normalized_text:
+            return
+
+        self._history[self.current_mode].append(normalized_text)
+        self._clear_history_navigation()
+
+    def _apply_history_value(self, value: str):
+        """Restore a history value into the input and keep completion out of the way."""
+        self._set_value_programmatically(value)
+        self.post_message(self.CompletionCancel())
+
+    def _navigate_history(self, direction: str) -> bool:
+        """Move through the history list for the active input mode."""
+        entries = self._history[self.current_mode]
+        if not entries:
+            return False
+
+        if self._history_navigation_mode != self.current_mode or self._history_navigation_index is None:
+            if direction == "down":
+                return False
+
+            self._history_navigation_mode = self.current_mode
+            self._history_navigation_index = len(entries) - 1
+            self._history_draft = self.value
+            self._apply_history_value(entries[self._history_navigation_index])
+            return True
+
+        if direction == "up":
+            if self._history_navigation_index > 0:
+                self._history_navigation_index -= 1
+            self._apply_history_value(entries[self._history_navigation_index])
+            return True
+
+        if self._history_navigation_index < len(entries) - 1:
+            self._history_navigation_index += 1
+            self._apply_history_value(entries[self._history_navigation_index])
+            return True
+
+        draft = self._history_draft
+        self._clear_history_navigation()
+        self._apply_history_value(draft)
+        return True
+
+    def _completion_navigation_active(self) -> bool:
+        """Whether arrow keys should control the command completer instead of history."""
+        if self.current_mode != InputMode.COMMAND:
+            return False
+
+        before_cursor = self.value[:self.cursor_position]
+        if not before_cursor or " " in before_cursor:
+            return False
+
+        try:
+            completer = self.app.query_one("#command-completer", CommandCompleter)
+        except (AttributeError, NoMatches):
+            return False
+
+        return completer.is_visible()
+
+    def _normalize_prefixed_value(self) -> bool:
         """Convert pasted slash/bang-prefixed text into explicit mode + compact value."""
         if not self.value:
-            return
+            return False
 
         if self.value.startswith("/"):
             self._set_mode(InputMode.COMMAND)
             self._set_value_without_prefix(self.value[1:], max(self.cursor_position - 1, 0))
-            return
+            return True
 
         if self.value.startswith("!"):
             self._set_mode(InputMode.SHELL)
             self._set_value_without_prefix(self.value[1:], max(self.cursor_position - 1, 0))
-            return
+            return True
+
+        return False
     
     def on_input_submitted(self, event: Input.Submitted):
         """Handle Input.Submitted message from parent class"""
         submitted_text = self.value.strip()
+        self.post_message(self.CompletionCancel())
 
         if self.current_mode == InputMode.SHELL:
             if submitted_text:
+                self._record_history_entry(submitted_text)
                 self.post_message(self.ShellSubmitted(submitted_text))
         elif self.current_mode == InputMode.COMMAND:
+            if submitted_text:
+                self._record_history_entry(submitted_text)
             command_text = f"/{submitted_text}" if submitted_text else "/"
             self.post_message(self.CommandSubmitted(command_text))
         elif submitted_text:
+            self._record_history_entry(submitted_text)
             self.post_message(self.MessageSubmitted(self.value))
 
         if self.current_mode != InputMode.PROMPT or submitted_text:
-            self.value = ""
+            self._set_value_programmatically("")
             self.current_mode = InputMode.PROMPT  # Reset mode after submit
     
     def on_input_changed(self, event: Input.Changed):
         """Handle input changes for real-time completion and mode switching"""
-        if self._normalizing_input:
+        if self._ignored_input_changed_events:
+            self._ignored_input_changed_events -= 1
             return
 
-        self._normalize_prefixed_value()
+        if self._normalize_prefixed_value():
+            return
 
         text = self.value
         cursor = self.cursor_position
+
+        if self._history_navigation_mode is not None:
+            self._clear_history_navigation()
 
         if self.current_mode == InputMode.PROMPT and not text:
             self._set_mode(InputMode.PROMPT)
@@ -215,14 +306,11 @@ class UserInput(Input):
         """Handle key events for completion navigation and mode reset"""
         key = event.key
         character = event.character or ""
-        command_name_in_progress = (
-            self.current_mode == InputMode.COMMAND
-            and " " not in self.value[:self.cursor_position]
-        )
+        completion_navigation_active = self._completion_navigation_active()
         
         # ESC: clear input and reset to prompt mode
         if key == "escape":
-            self.value = ""
+            self._set_value_programmatically("")
             self.current_mode = InputMode.PROMPT
             self.post_message(self.CompletionCancel())
             return False  # Don't prevent default, let parent handle too
@@ -245,17 +333,21 @@ class UserInput(Input):
             return True
         
         # Navigation keys when completer might be active
-        if key == "up" and command_name_in_progress:
+        if key == "up" and completion_navigation_active:
             self.post_message(self.CompletionNavigate("up"))
             event.prevent_default()
             return True
-        elif key == "down" and command_name_in_progress:
+        elif key == "down" and completion_navigation_active:
             self.post_message(self.CompletionNavigate("down"))
             event.prevent_default()
             return True
-        elif key == "tab" and command_name_in_progress:
+        elif key == "tab" and completion_navigation_active:
             # Tab to complete
             self.post_message(self.CompletionSelect())
+            event.prevent_default()
+            return True
+
+        if key in {"up", "down"} and self._navigate_history(key):
             event.prevent_default()
             return True
         

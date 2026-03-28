@@ -1197,22 +1197,102 @@ class TestExtendedPilotScenarios:
     
     @pytest.mark.asyncio
     async def test_command_history_navigation(self, mock_settings):
-        """Test command history with up/down arrows"""
+        """Command history should be recalled in a mounted app"""
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
             async with app.run_test() as pilot:
                 input_widget = app.query_one(UserInput)
-                
-                # Type a command
+
                 await pilot.click(UserInput)
                 await pilot.press("/", "h", "e", "l", "p")
-                await pilot.pause()
-                
-                # Navigate with arrow keys
+                await pilot.press("enter")
+                await pilot.pause(delay=0.2)
+                await pilot.press("/", "a", "b", "o", "u", "t")
+                await pilot.press("enter")
+                await pilot.pause(delay=0.2)
+
+                await pilot.press("/")
+                await pilot.pause(delay=0.1)
                 await pilot.press("up")
-                await pilot.pause()
-                
+                await pilot.pause(delay=0.1)
+                assert input_widget.current_mode == InputMode.COMMAND
+                assert input_widget.value == "about"
+
+                await pilot.press("up")
+                await pilot.pause(delay=0.1)
+                assert input_widget.value == "help"
+
                 await pilot.press("down")
+                await pilot.pause(delay=0.1)
+                assert input_widget.value == "about"
+
+    @pytest.mark.asyncio
+    async def test_prompt_history_restores_draft_in_running_app(self, mock_settings):
+        """Prompt history should restore the pending draft after navigating back down"""
+        async def fake_process(_user_text):
+            if False:
+                yield None
+
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            app.agent.process = fake_process
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+
+                await pilot.click(UserInput)
+                await pilot.press("h", "e", "l", "l", "o", "enter")
+                await pilot.pause(delay=0.2)
+                await pilot.press("d", "r", "a", "f", "t")
+                await pilot.pause(delay=0.1)
+
+                await pilot.press("up")
+                await pilot.pause(delay=0.1)
+                assert input_widget.value == "hello"
+
+                await pilot.press("down")
+                await pilot.pause(delay=0.1)
+                assert input_widget.value == "draft"
+
+    @pytest.mark.asyncio
+    async def test_command_completion_navigation_still_has_priority(self, mock_settings):
+        """Arrow keys should continue navigating the command completer when it is active"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                completer = app.query_one("#command-completer", CommandCompleter)
+
+                await pilot.click(UserInput)
+                await pilot.press("/", "h")
+                await pilot.pause(delay=0.2)
+
+                assert completer.is_visible()
+                initial_index = completer._selected_index
+
+                await pilot.press("down")
+                await pilot.pause(delay=0.1)
+
+                if len(completer._commands) > 1:
+                    assert completer._selected_index != initial_index
+                assert input_widget.value == "h"
+
+    @pytest.mark.asyncio
+    async def test_command_completer_hides_after_command_submit(self, mock_settings):
+        """Submitting a slash command should hide the command completer"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                completer = app.query_one("#command-completer", CommandCompleter)
+
+                await pilot.click(UserInput)
+                await pilot.press("/", "h")
+                await pilot.pause(delay=0.2)
+                assert completer.is_visible()
+
+                await pilot.press("enter")
+                await pilot.pause(delay=0.2)
+                assert not completer.is_visible()
                 await pilot.pause()
     
     @pytest.mark.asyncio

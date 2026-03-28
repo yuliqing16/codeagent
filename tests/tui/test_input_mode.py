@@ -142,6 +142,87 @@ class TestInputModeAsync:
             assert input_widget.current_mode == InputMode.SHELL
             assert input_widget.value == "ls"
 
+    @pytest.mark.asyncio
+    async def test_prompt_history_recall_with_arrow_keys(self):
+        """Submitted prompt messages should be recallable with up/down"""
+        async with InputTestApp().run_test() as pilot:
+            input_widget = pilot.app.query_one(UserInput)
+
+            await pilot.click(UserInput)
+            await pilot.press("f", "i", "r", "s", "t", "enter")
+            await pilot.pause(delay=0.1)
+            await pilot.press("s", "e", "c", "o", "n", "d", "enter")
+            await pilot.pause(delay=0.1)
+
+            await pilot.press("up")
+            await pilot.pause(delay=0.1)
+            assert input_widget.value == "second"
+
+            await pilot.press("up")
+            await pilot.pause(delay=0.1)
+            assert input_widget.value == "first"
+
+            await pilot.press("down")
+            await pilot.pause(delay=0.1)
+            assert input_widget.value == "second"
+
+    @pytest.mark.asyncio
+    async def test_down_restores_draft_after_history_navigation(self):
+        """Navigating back to the newest history position should restore the draft"""
+        async with InputTestApp().run_test() as pilot:
+            input_widget = pilot.app.query_one(UserInput)
+
+            await pilot.click(UserInput)
+            await pilot.press("f", "i", "r", "s", "t", "enter")
+            await pilot.pause(delay=0.1)
+            await pilot.press("d", "r", "a", "f", "t")
+            await pilot.pause(delay=0.1)
+
+            await pilot.press("up")
+            await pilot.pause(delay=0.1)
+            assert input_widget.value == "first"
+
+            await pilot.press("down")
+            await pilot.pause(delay=0.1)
+            assert input_widget.value == "draft"
+
+    @pytest.mark.asyncio
+    async def test_histories_are_kept_separate_per_mode(self):
+        """Prompt, command, and shell modes should recall their own histories only"""
+        async with InputTestApp().run_test() as pilot:
+            input_widget = pilot.app.query_one(UserInput)
+
+            await pilot.click(UserInput)
+            await pilot.press("/", "h", "e", "l", "p", "enter")
+            await pilot.pause(delay=0.1)
+            await pilot.press("p", "r", "o", "m", "p", "t", "enter")
+            await pilot.pause(delay=0.1)
+            await pilot.press("!", "l", "s", "enter")
+            await pilot.pause(delay=0.1)
+
+            await pilot.press("up")
+            await pilot.pause(delay=0.1)
+            assert input_widget.current_mode == InputMode.PROMPT
+            assert input_widget.value == "prompt"
+
+            await pilot.press("escape")
+            await pilot.pause(delay=0.1)
+            await pilot.press("/")
+            await pilot.pause(delay=0.1)
+            await pilot.press("up")
+            await pilot.pause(delay=0.1)
+            assert input_widget.current_mode == InputMode.COMMAND
+            assert input_widget.value == "help"
+
+            await pilot.press("escape")
+            await pilot.pause(delay=0.1)
+            await pilot.press("!")
+            await pilot.pause(delay=0.1)
+            await pilot.press("up")
+            await pilot.pause(delay=0.1)
+            assert input_widget.current_mode == InputMode.SHELL
+            assert input_widget.value == "ls"
+
 
 @pytest.mark.asyncio
 async def test_input_container_has_status_bar():
