@@ -22,6 +22,12 @@ class ToolRegistry:
         """List all registered tool names"""
         return list(self._tools.keys())
     
-    def to_openai_tools(self) -> list[dict]:
-        """Convert all tools to OpenAI format"""
-        return [tool.to_openai_spec() for tool in self._tools.values()]
+    def to_openai_tools(self, allowed_names: Optional[set[str]] = None) -> list[dict]:
+        """Convert tools to OpenAI format, optionally filtering by allowed names."""
+        if allowed_names is None:
+            return [tool.to_openai_spec() for tool in self._tools.values()]
+        return [
+            tool.to_openai_spec()
+            for name, tool in self._tools.items()
+            if name in allowed_names
+        ]

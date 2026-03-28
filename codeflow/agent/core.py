@@ -9,6 +9,11 @@ from codeflow.tools.registry import ToolRegistry
 from codeflow.skills.base import Skill
 from codeflow.skills.loader import SkillLoader
 from codeflow.agent.subagent import SubAgent, SubAgentConfig
+from codeflow.collaboration import (
+    CollaborationMode,
+    get_mode_allowed_tools,
+    get_mode_system_prompts,
+)
 from codeflow import debug
 
 
@@ -52,16 +57,43 @@ class Agent:
         self.tools.register(ActivateSkillTool(self))
         self.tools.register(SkillTool(self))
     
-    async def process(self, user_input: str) -> AsyncIterator[StreamChunk]:
-        """Process a user message and yield response chunks"""
+    async def process(
+        self,
+        user_input: str,
+        collaboration_mode: Optional[CollaborationMode] = None,
+        system_prompts: Optional[list[str]] = None,
+        allowed_tools: Optional[set[str]] = None,
+    ) -> AsyncIterator[StreamChunk]:
+        """Process a user message with optional per-request overlays."""
         # Log user input
         debug.log_user_input(user_input)
         
         self.context.add_message("user", user_input)
+
+        extra_system_prompts = list(system_prompts or [])
+        allowed_tool_names = None if allowed_tools is None else set(allowed_tools)
+
+        if collaboration_mode is not None:
+            extra_system_prompts = [
+                *get_mode_system_prompts(collaboration_mode),
+                *extra_system_prompts,
+            ]
+            mode_allowed_tools = get_mode_allowed_tools(
+                collaboration_mode,
+                self.tools.list_names(),
+            )
+            if mode_allowed_tools is None:
+                allowed_tool_names = allowed_tool_names
+            elif allowed_tool_names is None:
+                allowed_tool_names = set(mode_allowed_tools)
+            else:
+                allowed_tool_names &= set(mode_allowed_tools)
         
         while True:
-            messages = self.context.build_messages()
-            tool_specs = self.tools.to_openai_tools() if self.tools.list_names() else None
+            messages = self.context.build_messages(extra_system_prompts=extra_system_prompts)
+            tool_specs = self.tools.to_openai_tools(allowed_names=allowed_tool_names)
+            if not tool_specs:
+                tool_specs = None
             
             # Log model request
             debug.log_model_request(
@@ -144,7 +176,7 @@ class Agent:
 
                 # 2. Execute all tool calls
                 for tc in tool_calls_collected:
-                    result = await self._execute_tool(tc)
+                    result = await self._execute_tool(tc, allowed_tools=allowed_tool_names)
                     # Add each tool result message
                     self.context.add_message(
                         role="tool",
@@ -161,11 +193,18 @@ class Agent:
                     self.context.add_message("assistant", full_content)
                 break
     
-    async def _execute_tool(self, tool_call: dict) -> str:
+    async def _execute_tool(
+        self,
+        tool_call: dict,
+        allowed_tools: Optional[set[str]] = None,
+    ) -> str:
         """Execute a tool call and return result"""
         name = tool_call.get("name")
         args_str = tool_call.get("arguments", "{}")
         call_id = tool_call.get("id", f"{name}-{time.time()}")
+
+        if allowed_tools is not None and name not in allowed_tools:
+            return f"Error: Tool '{name}' is not allowed for this request"
         
         try:
             args = json.loads(args_str) if args_str else {}
@@ -217,10 +256,21 @@ class Agent:
         
         return result
     
-    async def run_task(self, user_input: str) -> str:
+    async def run_task(
+        self,
+        user_input: str,
+        collaboration_mode: Optional[CollaborationMode] = None,
+        system_prompts: Optional[list[str]] = None,
+        allowed_tools: Optional[set[str]] = None,
+    ) -> str:
         """Run a task and return final response"""
         full_response = []
-        async for chunk in self.process(user_input):
+        async for chunk in self.process(
+            user_input,
+            collaboration_mode=collaboration_mode,
+            system_prompts=system_prompts,
+            allowed_tools=allowed_tools,
+        ):
             if chunk.content:
                 full_response.append(chunk.content)
         return "".join(full_response)

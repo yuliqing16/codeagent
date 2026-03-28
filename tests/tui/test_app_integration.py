@@ -10,8 +10,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from textual.widgets import Static
 from textual.geometry import Size
+from codeflow.collaboration import CollaborationMode
+from codeflow.model.client import StreamChunk
 from codeflow.tui.app import CodeFlowApp
-from codeflow.tui.widgets.chat import ChatWidget, StreamingMessageWidget
+from codeflow.tui.widgets.chat import (
+    ChatWidget,
+    DecisionSelectorWidget,
+    PlanCardWidget,
+    StreamingMessageWidget,
+)
 from codeflow.tui.widgets.input import UserInput, InputMode, CommandCompleter, InputContainer
 from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.preview import PreviewWidget
@@ -1373,3 +1380,225 @@ class TestExtendedPilotScenarios:
                 # Scroll should work
                 chat.scroll_end(animate=False)
                 await pilot.pause()
+
+
+class TestCollaborationModes:
+    """Test build/plan collaboration mode behavior"""
+
+    @pytest.mark.asyncio
+    async def test_default_collaboration_mode_is_build(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                assert app.collaboration_mode == CollaborationMode.BUILD
+
+    @pytest.mark.asyncio
+    async def test_shift_tab_cycles_collaboration_mode(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_container = app.query_one("#input-container", InputContainer)
+
+                assert "Build" in input_container.get_mode_hint_text()
+
+                await pilot.press("shift+tab")
+                await pilot.pause(delay=0.1)
+
+                assert app.collaboration_mode == CollaborationMode.PLAN
+                assert "Plan" in input_container.get_mode_hint_text()
+
+                await pilot.press("shift+tab")
+                await pilot.pause(delay=0.1)
+
+                assert app.collaboration_mode == CollaborationMode.BUILD
+                assert "Build" in input_container.get_mode_hint_text()
+
+    @pytest.mark.asyncio
+    async def test_prompt_submission_passes_collaboration_mode_to_agent(self, mock_settings):
+        captured = []
+
+        async def fake_process(
+            user_text,
+            collaboration_mode=None,
+            system_prompts=None,
+            allowed_tools=None,
+        ):
+            captured.append((user_text, collaboration_mode, system_prompts, allowed_tools))
+            if False:
+                yield None
+
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            app.agent.process = fake_process
+            app.collaboration_mode = CollaborationMode.PLAN
+
+            async with app.run_test() as pilot:
+                await pilot.click(UserInput)
+                await pilot.press("p", "l", "a", "n", "enter")
+                await pilot.pause(delay=0.2)
+
+        assert captured
+        assert captured[0][0] == "plan"
+        assert captured[0][1] == CollaborationMode.PLAN
+
+
+class TestPlanWidgets:
+    """Integration tests for plan-mode widgets"""
+
+    def test_plan_mode_invalid_response_uses_todo_fallback(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+        app.collaboration_mode = CollaborationMode.PLAN
+
+        app._current_request_todo_result = (
+            "○ [1] 设计游戏核心逻辑 (pending)\n"
+            "○ [2] 实现终端 UI (pending)"
+        )
+
+        normalized = app._normalize_plan_mode_response(
+            "```python\nclass Game2048:\n    pass\n```"
+        )
+
+        assert "```plan" in normalized
+        assert "设计游戏核心逻辑" in normalized
+        assert "class Game2048" not in normalized
+
+    def test_plan_mode_invalid_response_without_todo_uses_decision_fallback(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+        app.collaboration_mode = CollaborationMode.PLAN
+
+        normalized = app._normalize_plan_mode_response(
+            "```python\nprint('oops')\n```"
+        )
+
+        assert "```decision" in normalized
+        assert "print('oops')" not in normalized
+
+    @pytest.mark.asyncio
+    async def test_latest_plan_card_replaces_previous_visible_plan(self, mock_settings):
+        responses = [
+            "```plan\n# First Plan\n1. One\n```",
+            "```plan\n# Second Plan\n1. Two\n```",
+        ]
+
+        async def fake_process(
+            user_text,
+            collaboration_mode=None,
+            system_prompts=None,
+            allowed_tools=None,
+        ):
+            yield StreamChunk(content=responses.pop(0), finish_reason="stop")
+
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            app.agent.process = fake_process
+            app.collaboration_mode = CollaborationMode.PLAN
+
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+
+                await pilot.click(UserInput)
+                await pilot.press("f", "i", "r", "s", "t", "enter")
+                await pilot.pause(delay=0.3)
+
+                assert chat.get_latest_plan_markdown() == "# First Plan\n1. One"
+                assert len(chat.query(PlanCardWidget)) == 1
+
+                await pilot.click(UserInput)
+                await pilot.press("s", "e", "c", "o", "n", "d", "enter")
+                await pilot.pause(delay=0.3)
+
+                assert chat.get_latest_plan_markdown() == "# Second Plan\n1. Two"
+                assert len(chat.query(PlanCardWidget)) == 1
+
+    @pytest.mark.asyncio
+    async def test_decision_selector_submits_selected_option(self, mock_settings):
+        calls = []
+
+        async def fake_process(
+            user_text,
+            collaboration_mode=None,
+            system_prompts=None,
+            allowed_tools=None,
+        ):
+            calls.append(user_text)
+            if len(calls) == 1:
+                yield StreamChunk(
+                    content=(
+                        "```decision\n"
+                        "title: 选择实现范围\n"
+                        "option: 基础版\n"
+                        "option: 完整版\n"
+                        "option_input: 其他...\n"
+                        "```"
+                    ),
+                    finish_reason="stop",
+                )
+
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            app.agent.process = fake_process
+            app.collaboration_mode = CollaborationMode.PLAN
+
+            async with app.run_test() as pilot:
+                await pilot.click(UserInput)
+                await pilot.press("s", "t", "a", "r", "t", "enter")
+                await pilot.pause(delay=0.3)
+
+                decision_widget = app.query_one(DecisionSelectorWidget)
+                assert decision_widget is not None
+
+                await pilot.press("down")
+                await pilot.pause(delay=0.1)
+                await pilot.press("enter")
+                await pilot.pause(delay=0.3)
+
+        assert calls == ["start", "完整版"]
+
+    @pytest.mark.asyncio
+    async def test_decision_selector_accepts_custom_input(self, mock_settings):
+        calls = []
+
+        async def fake_process(
+            user_text,
+            collaboration_mode=None,
+            system_prompts=None,
+            allowed_tools=None,
+        ):
+            calls.append(user_text)
+            if len(calls) == 1:
+                yield StreamChunk(
+                    content=(
+                        "```decision\n"
+                        "title: 选择实现范围\n"
+                        "option: 基础版\n"
+                        "option: 完整版\n"
+                        "option_input: 其他...\n"
+                        "```"
+                    ),
+                    finish_reason="stop",
+                )
+
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            app.agent.process = fake_process
+            app.collaboration_mode = CollaborationMode.PLAN
+
+            async with app.run_test() as pilot:
+                await pilot.click(UserInput)
+                await pilot.press("s", "t", "a", "r", "t", "enter")
+                await pilot.pause(delay=0.3)
+
+                decision_widget = app.query_one(DecisionSelectorWidget)
+                assert decision_widget is not None
+
+                await pilot.press("down")
+                await pilot.press("down")
+                await pilot.pause(delay=0.1)
+                await pilot.press("enter")
+                await pilot.pause(delay=0.2)
+                await pilot.press("c", "u", "s", "t", "o", "m", "enter")
+                await pilot.pause(delay=0.3)
+
+        assert calls == ["start", "custom"]

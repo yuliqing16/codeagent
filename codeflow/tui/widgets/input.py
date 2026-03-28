@@ -9,6 +9,7 @@ from textual.containers import Vertical, Horizontal
 from textual.reactive import reactive
 from textual.widgets import Input, Static
 
+from codeflow.collaboration import CollaborationMode
 from codeflow.tui.widgets.status_bar import StatusBarWidget
 
 
@@ -520,6 +521,13 @@ class InputContainer(Vertical):
         padding: 0;
     }
 
+    InputContainer .mode-hint {
+        height: auto;
+        min-height: 1;
+        padding: 0 1;
+        color: #64758b;
+    }
+
     InputContainer Footer {
         background: transparent;
         border: none;
@@ -540,6 +548,8 @@ class InputContainer(Vertical):
         self.command_registry = command_registry
         self._prefix_widget: Static | None = None
         self._input_widget: UserInput | None = None
+        self._mode_hint_widget: Static | None = None
+        self._collaboration_mode = CollaborationMode.BUILD
         self.add_class("input-tray")
 
     def compose(self):
@@ -551,6 +561,8 @@ class InputContainer(Vertical):
             self._prefix_widget = Static(self._input_widget.get_prefix(), classes="input-prefix")
             yield self._prefix_widget
             yield self._input_widget
+        self._mode_hint_widget = Static(self._build_mode_hint_text(), classes="mode-hint")
+        yield self._mode_hint_widget
         yield Footer()
 
     def _refresh_prefix(self):
@@ -560,6 +572,24 @@ class InputContainer(Vertical):
             self._prefix_widget.remove_class("command-mode")
             self._prefix_widget.remove_class("shell-mode")
             self._prefix_widget.add_class(f"{self._input_widget.current_mode.value}-mode")
+        self._refresh_mode_hint()
+
+    def _build_mode_hint_text(self) -> str:
+        input_label = "Prompt"
+        if self._input_widget is not None:
+            input_label = self._input_widget.current_mode.value.capitalize()
+        return f"{self._collaboration_mode.label} · {input_label} · Shift+Tab 切换模式"
+
+    def _refresh_mode_hint(self):
+        if self._mode_hint_widget is not None:
+            self._mode_hint_widget.update(self._build_mode_hint_text())
+
+    def set_collaboration_mode(self, mode: CollaborationMode):
+        self._collaboration_mode = mode
+        self._refresh_mode_hint()
+
+    def get_mode_hint_text(self) -> str:
+        return self._build_mode_hint_text()
 
     def on_input_changed(self, event: Input.Changed):
         self._refresh_prefix()

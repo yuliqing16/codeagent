@@ -180,3 +180,16 @@ def test_count_rendered_tokens_includes_pending_user_message():
     )
 
     assert projected > baseline
+
+
+def test_build_messages_includes_extra_system_prompts():
+    ctx = ContextManager()
+
+    messages = ctx.build_messages(
+        extra_system_prompts=["PLAN MODE RULES", "SECOND OVERLAY"]
+    )
+
+    system_contents = [message["content"] for message in messages if message["role"] == "system"]
+
+    assert any("PLAN MODE RULES" in content for content in system_contents)
+    assert any("SECOND OVERLAY" in content for content in system_contents)
