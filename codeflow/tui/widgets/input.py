@@ -2,10 +2,11 @@
 
 from enum import Enum
 
-from textual.widgets import Input, Static
+from textual.events import Key
 from textual.message import Message
 from textual.containers import Vertical, Horizontal
 from textual.reactive import reactive
+from textual.widgets import Input, Static
 
 from codeflow.tui.widgets.status_bar import StatusBarWidget
 
@@ -26,7 +27,7 @@ class UserInput(Input):
         border: none;
         background: transparent;
         color: #e6edf7;
-        padding: 0 1;
+        padding: 0;
     }
 
     UserInput:focus {
@@ -53,6 +54,7 @@ class UserInput(Input):
         super().__init__(**kwargs)
         self.add_class("prompt-mode")
         self.show_footer = True
+        self._normalizing_input = False
     
     class MessageSubmitted(Message):
         """Posted when user submits a regular message"""
@@ -92,6 +94,12 @@ class UserInput(Input):
         def __init__(self, command: str):
             super().__init__()
             self.command = command
+
+    class ModeChanged(Message):
+        """Posted when input mode changes so the tray can refresh its prefix"""
+        def __init__(self, mode: InputMode):
+            super().__init__()
+            self.mode = mode
     
     def _get_mode_from_text(self, text: str) -> InputMode:
         """Determine input mode from text content"""
@@ -105,11 +113,11 @@ class UserInput(Input):
     def get_prefix(self) -> str:
         """Get the prefix to display based on current mode"""
         if self.current_mode == InputMode.COMMAND:
-            return "Cmd"
+            return "/"
         elif self.current_mode == InputMode.SHELL:
-            return "Sh"
+            return "!"
         else:
-            return "Ask"
+            return ">"
     
     def _update_mode_style(self):
         """Update CSS class based on current mode"""
@@ -123,29 +131,72 @@ class UserInput(Input):
             self.add_class("shell-mode")
         else:
             self.add_class("prompt-mode")
+
+    def watch_current_mode(self, mode: InputMode):
+        """Keep styling and tray prefix synchronized with current mode."""
+        self._update_mode_style()
+        if self.parent is not None:
+            self.post_message(self.ModeChanged(mode))
+
+    def _set_mode(self, mode: InputMode):
+        """Set mode only when it actually changes."""
+        if self.current_mode != mode:
+            self.current_mode = mode
+
+    def _set_value_without_prefix(self, value: str, cursor_position: int | None = None):
+        """Normalize prefixed content without recursively reprocessing the change."""
+        self._normalizing_input = True
+        try:
+            self.value = value
+            self.cursor_position = len(value) if cursor_position is None else min(cursor_position, len(value))
+        finally:
+            self._normalizing_input = False
+
+    def _normalize_prefixed_value(self):
+        """Convert pasted slash/bang-prefixed text into explicit mode + compact value."""
+        if not self.value:
+            return
+
+        if self.value.startswith("/"):
+            self._set_mode(InputMode.COMMAND)
+            self._set_value_without_prefix(self.value[1:], max(self.cursor_position - 1, 0))
+            return
+
+        if self.value.startswith("!"):
+            self._set_mode(InputMode.SHELL)
+            self._set_value_without_prefix(self.value[1:], max(self.cursor_position - 1, 0))
+            return
     
     def on_input_submitted(self, event: Input.Submitted):
         """Handle Input.Submitted message from parent class"""
-        if self.value.strip():
-            if self.current_mode == InputMode.SHELL:
-                # Shell command: remove ! prefix and submit
-                command = self.value.strip()[1:].strip()  # Remove ! and extra spaces
-                self.post_message(self.ShellSubmitted(command))
-            elif self.current_mode == InputMode.COMMAND:
-                self.post_message(self.CommandSubmitted(self.value))
-            else:
-                self.post_message(self.MessageSubmitted(self.value))
+        submitted_text = self.value.strip()
+
+        if self.current_mode == InputMode.SHELL:
+            if submitted_text:
+                self.post_message(self.ShellSubmitted(submitted_text))
+        elif self.current_mode == InputMode.COMMAND:
+            command_text = f"/{submitted_text}" if submitted_text else "/"
+            self.post_message(self.CommandSubmitted(command_text))
+        elif submitted_text:
+            self.post_message(self.MessageSubmitted(self.value))
+
+        if self.current_mode != InputMode.PROMPT or submitted_text:
             self.value = ""
             self.current_mode = InputMode.PROMPT  # Reset mode after submit
     
     def on_input_changed(self, event: Input.Changed):
         """Handle input changes for real-time completion and mode switching"""
+        if self._normalizing_input:
+            return
+
+        self._normalize_prefixed_value()
+
         text = self.value
         cursor = self.cursor_position
-        
-        # Update mode based on first character
-        self.current_mode = self._get_mode_from_text(text)
-        
+
+        if self.current_mode == InputMode.PROMPT and not text:
+            self._set_mode(InputMode.PROMPT)
+
         # Check if we're typing a command
         if self.current_mode == InputMode.COMMAND:
             # Find the command part (before space)
@@ -159,16 +210,13 @@ class UserInput(Input):
         else:
             # Not a command - hide completer
             self.post_message(self.CompletionCancel())
-        
-        # Update visual style
-        self._update_mode_style()
     
-    def on_key(self, event):
+    def on_key(self, event: Key):
         """Handle key events for completion navigation and mode reset"""
         key = event.key
+        character = event.character or ""
         command_name_in_progress = (
             self.current_mode == InputMode.COMMAND
-            and self.value.startswith("/")
             and " " not in self.value[:self.cursor_position]
         )
         
@@ -178,6 +226,23 @@ class UserInput(Input):
             self.current_mode = InputMode.PROMPT
             self.post_message(self.CompletionCancel())
             return False  # Don't prevent default, let parent handle too
+
+        # Switch compact prompt prefixes without inserting the mode character into input text.
+        if not self.value and character in {"/", "!"}:
+            self._set_mode(InputMode.COMMAND if character == "/" else InputMode.SHELL)
+            if character == "/":
+                self.post_message(self.CompletionRequested("", 0))
+            else:
+                self.post_message(self.CompletionCancel())
+            event.prevent_default()
+            return True
+
+        # Backspace on an empty non-prompt mode returns to normal prompt mode.
+        if key == "backspace" and not self.value and self.current_mode != InputMode.PROMPT:
+            self.current_mode = InputMode.PROMPT
+            self.post_message(self.CompletionCancel())
+            event.prevent_default()
+            return True
         
         # Navigation keys when completer might be active
         if key == "up" and command_name_in_progress:
@@ -198,7 +263,7 @@ class UserInput(Input):
     
     def apply_completion(self, command_name: str):
         """Apply selected completion"""
-        self.value = f"/{command_name} "
+        self.value = f"{command_name} "
         self.cursor_position = len(self.value)
 
 
@@ -316,34 +381,51 @@ class InputContainer(Vertical):
     InputContainer {
         dock: bottom;
         height: auto;
-        margin: 1 1 1 1;
+        margin: 0 1 0 1;
         padding: 0;
         background: transparent;
         border: none;
     }
 
     InputContainer .input-prefix {
-        width: 7;
-        min-width: 7;
-        color: #dce6f5;
-        background: #182233;
+        width: 3;
+        min-width: 3;
+        height: 1;
+        min-height: 1;
+        color: #8fa8c7;
+        background: transparent;
         content-align: center middle;
         text-style: bold;
-        border: round #2a3a52;
-        margin-right: 1;
+        margin-right: 0;
+    }
+
+    InputContainer .input-prefix.command-mode {
+        color: #79c7ff;
+    }
+
+    InputContainer .input-prefix.shell-mode {
+        color: #f3c37a;
+    }
+
+    InputContainer .input-prefix.prompt-mode {
+        color: #8fa8c7;
     }
 
     InputContainer .input-row {
-        height: auto;
+        height: 3;
+        min-height: 3;
         background: #101826;
         border: round #263244;
-        padding: 1;
+        padding: 0 1;
     }
 
     InputContainer UserInput {
         width: 1fr;
+        height: 1;
+        min-height: 1;
         background: transparent;
         border: none;
+        padding: 0;
     }
 
     InputContainer Footer {
@@ -352,6 +434,7 @@ class InputContainer(Vertical):
         height: 1;
         margin: 0;
         padding: 0 1;
+        color: #627086;
         display: block;
     }
     
@@ -381,11 +464,18 @@ class InputContainer(Vertical):
     def _refresh_prefix(self):
         if self._prefix_widget and self._input_widget:
             self._prefix_widget.update(self._input_widget.get_prefix())
+            self._prefix_widget.remove_class("prompt-mode")
+            self._prefix_widget.remove_class("command-mode")
+            self._prefix_widget.remove_class("shell-mode")
+            self._prefix_widget.add_class(f"{self._input_widget.current_mode.value}-mode")
 
     def on_input_changed(self, event: Input.Changed):
         self._refresh_prefix()
 
     def on_input_submitted(self, event: Input.Submitted):
+        self._refresh_prefix()
+
+    def on_user_input_mode_changed(self, event: UserInput.ModeChanged):
         self._refresh_prefix()
     
     def get_status_bar(self) -> StatusBarWidget:

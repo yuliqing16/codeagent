@@ -87,7 +87,7 @@ def test_command_completer_visible(snap_compare, mock_settings):
         """Show command completer before taking snapshot"""
         input_widget = pilot.app.query_one(UserInput)
         input_widget.post_message(
-            input_widget.CompletionRequested("/he", 3)
+            input_widget.CompletionRequested("he", 2)
         )
         await pilot.pause(delay=0.2)
     
@@ -148,8 +148,8 @@ def test_input_modes(snap_compare, mock_settings):
     async def set_shell_mode(pilot):
         """Set input to shell mode"""
         input_widget = pilot.app.query_one(UserInput)
-        input_widget.value = "!echo hello"
         input_widget.current_mode = InputMode.SHELL
+        input_widget.value = "echo hello"
         await pilot.pause()
     
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):

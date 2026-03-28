@@ -574,6 +574,8 @@ class CodeFlowApp(App):
         """Handle slash command submission"""
         chat = self.query_one("#chat-panel", ChatWidget)
         command_text = event.text.strip()
+        if command_text and not command_text.startswith("/"):
+            command_text = f"/{command_text}"
         
         # Parse command
         name, args = self.command_registry.parse(command_text)
@@ -652,14 +654,11 @@ class CodeFlowApp(App):
     def on_user_input_completion_requested(self, event: UserInput.CompletionRequested):
         """Handle completion request"""
         completer = self.query_one("#command-completer", CommandCompleter)
-        # Extract command prefix (text after /, before space)
         text = event.text
-        if text.startswith("/"):
-            prefix = text[1:]  # Remove leading /
-            if " " not in prefix:
-                completer.show(prefix)
-            else:
-                completer.hide()
+        prefix = text[1:] if text.startswith("/") else text
+
+        if " " not in prefix:
+            completer.show(prefix)
         else:
             completer.hide()
     

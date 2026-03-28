@@ -174,9 +174,8 @@ class TestInputModes:
                 # Need to wait for input change events to process
                 await pilot.pause(delay=0.1)
                 
-                # Mode should change based on input content
-                # The mode is reactive, so we need to check the value
-                assert input_widget.value == "/"
+                assert input_widget.current_mode == InputMode.COMMAND
+                assert input_widget.value == ""
     
     @pytest.mark.asyncio
     async def test_exclamation_switches_to_shell_mode(self, mock_settings):
@@ -190,7 +189,8 @@ class TestInputModes:
                 await pilot.press("!")
                 await pilot.pause(delay=0.1)
                 
-                assert input_widget.value == "!"
+                assert input_widget.current_mode == InputMode.SHELL
+                assert input_widget.value == ""
     
     @pytest.mark.asyncio
     async def test_escape_clears_input(self, mock_settings):
@@ -264,10 +264,8 @@ class TestCommandHandling:
                 chat = app.query_one("#chat-panel", ChatWidget)
                 input_widget = app.query_one(UserInput)
                 
-                # Directly set value and trigger submission
-                input_widget.value = "/help"
+                input_widget.value = "help"
                 input_widget.current_mode = InputMode.COMMAND
-                # Simulate submission by posting the message
                 input_widget.post_message(input_widget.CommandSubmitted("/help"))
                 await pilot.pause(delay=0.2)
                 
@@ -322,7 +320,7 @@ class TestCommandHandling:
                 # Request completion by posting message
                 input_widget = app.query_one(UserInput)
                 input_widget.post_message(
-                    input_widget.CompletionRequested("/hel", 4)
+                    input_widget.CompletionRequested("hel", 3)
                 )
                 await pilot.pause(delay=0.1)
                 
@@ -340,7 +338,7 @@ class TestCommandHandling:
                 
                 # Show completer
                 input_widget.post_message(
-                    input_widget.CompletionRequested("/", 1)
+                    input_widget.CompletionRequested("", 0)
                 )
                 await pilot.pause(delay=0.1)
                 
@@ -368,7 +366,7 @@ class TestCommandHandling:
                 
                 # Show completer
                 input_widget.post_message(
-                    input_widget.CompletionRequested("/", 1)
+                    input_widget.CompletionRequested("", 0)
                 )
                 await pilot.pause(delay=0.1)
                 
@@ -379,8 +377,8 @@ class TestCommandHandling:
                         input_widget.apply_completion(selected)
                         await pilot.pause(delay=0.1)
                         
-                        # Input should have command
-                        assert input_widget.value.startswith("/")
+                        assert not input_widget.value.startswith("/")
+                        assert input_widget.value.endswith(" ")
 
 
 class TestShellCommand:
@@ -1035,7 +1033,7 @@ class TestVisualAppearance:
     
     @pytest.mark.asyncio
     async def test_input_has_prefix_indicator(self, mock_settings):
-        """Prompt mode should use the tray label instead of a raw terminal chevron"""
+        """Prompt mode should use a terminal-style chevron prefix"""
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
             async with app.run_test() as pilot:
@@ -1046,7 +1044,7 @@ class TestVisualAppearance:
                 
                 # Render and check content
                 render = prefix.render()
-                assert "Ask" in str(render)
+                assert ">" in str(render)
 
     @pytest.mark.asyncio
     async def test_input_prefix_changes_for_command_mode(self, mock_settings):
@@ -1062,7 +1060,8 @@ class TestVisualAppearance:
                 await pilot.press("/")
                 await pilot.pause(delay=0.1)
 
-                assert "Cmd" in str(prefix.render())
+                assert "/" in str(prefix.render())
+                assert input_widget.value == ""
     
     @pytest.mark.asyncio
     async def test_status_bar_shows_context(self, mock_settings):
@@ -1100,6 +1099,12 @@ class TestVisualAppearance:
                 footer = app.query_one("Footer")
                 assert footer is not None
                 assert footer.styles.display == "block"
+
+    def test_input_tray_css_is_compact(self, mock_settings):
+        """Input tray CSS should use a compact row and an unboxed prefix"""
+        assert "InputContainer .input-row {\n        height: 3;\n        min-height: 3;\n        background: #101826;\n        border: round #263244;\n        padding: 0 1;" in InputContainer.DEFAULT_CSS
+        assert "InputContainer .input-prefix" in InputContainer.DEFAULT_CSS
+        assert "border: round #2a3a52;" not in InputContainer.DEFAULT_CSS
 
 
 class TestExtendedPilotScenarios:
