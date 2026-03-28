@@ -65,13 +65,19 @@ class SessionManager:
         """Get the current session"""
         return self._current_session
     
-    def save_session(self, session: Session = None):
+    def save_session(self, session: Session = None, title: Optional[str] = None):
         """Save session to disk"""
+        if isinstance(session, str) and title is None:
+            title = session
+            session = None
+
         session = session or self._current_session
         if not session:
             return
         
         session.updated_at = datetime.now().isoformat()
+        if title:
+            session.title = title
         
         # Auto-generate title from first user message
         if not session.title and session.messages:
@@ -90,20 +96,25 @@ class SessionManager:
         if not filepath.exists():
             return None
         
-        with open(filepath) as f:
-            data = json.load(f)
-        
-        session = Session(
-            id=data["id"],
-            created_at=data["created_at"],
-            updated_at=data["updated_at"],
-            messages=[SessionMessage(**m) for m in data.get("messages", [])],
-            files=[SessionFile(**f) for f in data.get("files", [])],
-            model=data.get("model", ""),
-            title=data.get("title", ""),
-        )
-        self._current_session = session
-        return session
+        try:
+            with open(filepath) as f:
+                data = json.load(f)
+            
+            session = Session(
+                id=data.get("id", session_id),
+                created_at=data.get("created_at", ""),
+                updated_at=data.get("updated_at", ""),
+                messages=[SessionMessage(**m) for m in data.get("messages", [])],
+                files=[SessionFile(**f) for f in data.get("files", [])],
+                model=data.get("model", ""),
+                title=data.get("title", ""),
+            )
+            self._current_session = session
+            return session
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as e:
+            from codeflow import debug
+            debug.log_error(e, f"Failed to load session {session_id}")
+            return None
     
     def list_sessions(self) -> list[dict]:
         """List all saved sessions (metadata only)"""

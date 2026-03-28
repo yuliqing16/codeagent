@@ -207,6 +207,7 @@ class SubAgent:
         """Execute a tool call"""
         import json
         import time
+        from codeflow import debug
         
         name = tool_call.get("name")
         args_str = tool_call.get("arguments", "{}")
@@ -214,7 +215,8 @@ class SubAgent:
         
         try:
             args = json.loads(args_str) if args_str else {}
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as e:
+            debug.log_error(e, f"Failed to parse tool arguments for {name}")
             return f"Error: Invalid JSON arguments"
         
         tool = self.tool_registry.get(name)
@@ -223,17 +225,28 @@ class SubAgent:
         
         # Call on_tool_start callback
         if self.on_tool_start:
-            self.on_tool_start(name, args, call_id)
+            try:
+                self.on_tool_start(name, args, call_id)
+            except Exception as e:
+                debug.log_error(e, f"Error in on_tool_start callback for {name}")
         
         # Measure execution time
         start_time = time.perf_counter()
-        result = await tool.execute(**args)
+        try:
+            result = await tool.execute(**args)
+            if result is None:
+                result = ""
+        except Exception as e:
+            debug.log_error(e, f"Error executing tool {name}")
+            result = f"Error: {type(e).__name__}: {str(e)}"
         elapsed_ms = (time.perf_counter() - start_time) * 1000
         
         # Call on_tool_end callback
         if self.on_tool_end:
-            is_error = result.startswith("Error:")
-            self.on_tool_end(name, result, elapsed_ms, call_id)
+            try:
+                self.on_tool_end(name, result, elapsed_ms, call_id)
+            except Exception as e:
+                debug.log_error(e, f"Error in on_tool_end callback for {name}")
         
         return result
 

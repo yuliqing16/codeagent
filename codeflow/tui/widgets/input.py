@@ -44,17 +44,12 @@ class UserInput(Input):
     }
     """
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.add_class("prompt-mode")
-        # 禁用聚焦时隐藏 footer 的行为
-        self.show_footer = True
-    
     current_mode: InputMode = reactive(InputMode.PROMPT)
     
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.add_class("prompt-mode")
+        self.show_footer = True
     
     class MessageSubmitted(Message):
         """Posted when user submits a regular message"""
@@ -168,6 +163,11 @@ class UserInput(Input):
     def on_key(self, event):
         """Handle key events for completion navigation and mode reset"""
         key = event.key
+        command_name_in_progress = (
+            self.current_mode == InputMode.COMMAND
+            and self.value.startswith("/")
+            and " " not in self.value[:self.cursor_position]
+        )
         
         # ESC: clear input and reset to prompt mode
         if key == "escape":
@@ -177,15 +177,15 @@ class UserInput(Input):
             return False  # Don't prevent default, let parent handle too
         
         # Navigation keys when completer might be active
-        if key == "up":
+        if key == "up" and command_name_in_progress:
             self.post_message(self.CompletionNavigate("up"))
             event.prevent_default()
             return True
-        elif key == "down":
+        elif key == "down" and command_name_in_progress:
             self.post_message(self.CompletionNavigate("down"))
             event.prevent_default()
             return True
-        elif key == "tab":
+        elif key == "tab" and command_name_in_progress:
             # Tab to complete
             self.post_message(self.CompletionSelect())
             event.prevent_default()
@@ -352,15 +352,29 @@ class InputContainer(Vertical):
     def __init__(self, command_registry, **kwargs):
         super().__init__(**kwargs)
         self.command_registry = command_registry
+        self._prefix_widget: Static | None = None
+        self._input_widget: UserInput | None = None
 
     def compose(self):
         from textual.widgets import Footer
         yield StatusBarWidget(id="status-bar")
         yield CommandCompleter(self.command_registry, id="command-completer")
         with Horizontal(classes="input-row"):
-            yield Static("> ", classes="input-prefix")
-            yield UserInput(placeholder="")
+            self._prefix_widget = Static("> ", classes="input-prefix")
+            yield self._prefix_widget
+            self._input_widget = UserInput(placeholder="")
+            yield self._input_widget
         yield Footer()
+
+    def _refresh_prefix(self):
+        if self._prefix_widget and self._input_widget:
+            self._prefix_widget.update(self._input_widget.get_prefix())
+
+    def on_input_changed(self, event: Input.Changed):
+        self._refresh_prefix()
+
+    def on_input_submitted(self, event: Input.Submitted):
+        self._refresh_prefix()
     
     def get_status_bar(self) -> StatusBarWidget:
         """Get status bar widget"""

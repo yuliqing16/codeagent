@@ -1,6 +1,7 @@
 """Main TUI application"""
 
 import asyncio
+from pathlib import Path
 from textual.app import App
 from textual.widgets import Header, Footer, Static
 from textual.containers import Container
@@ -10,7 +11,7 @@ from codeflow.config import load_settings
 from codeflow.config.settings import save_settings
 from codeflow.model.client import OpenAIClient
 from codeflow.agent.core import Agent
-from codeflow.agent.context import ContextManager
+from codeflow.agent.context import ContextManager, Message
 from codeflow.agent.history import SessionManager
 from codeflow.tools.registry import ToolRegistry
 from codeflow.tools.file_ops import ReadTool, WriteTool, LSTool
@@ -160,6 +161,7 @@ class CodeFlowApp(App):
         self._init_commands()
         self._stream_buffer = ""
         self._thinking_buffer = ""
+        self._full_response = ""
         self._thinking_started = False
         self._streaming_started = False
     
@@ -201,6 +203,7 @@ class CodeFlowApp(App):
         """Initialize agent"""
         self.agent = Agent(
             model_client=self.model_client,
+            context=ContextManager(max_tokens=self.settings.get_max_context_tokens()),
             tools=self.tools,
             skills=SkillLoader(),
             on_stream=self._on_stream,
@@ -208,6 +211,74 @@ class CodeFlowApp(App):
             on_tool_end=self._on_tool_end,
             on_subagent=self._on_subagent,
         )
+
+    def set_current_model(self, model_id: str):
+        """Synchronize selected model across settings, client, and context budget."""
+        self.model_client.current_model = model_id
+        self.settings.model.current_model = model_id
+        self.agent.context.max_tokens = self.settings.get_max_context_tokens()
+
+        session = self.session_manager.get_current_session()
+        if session is not None:
+            session.model = model_id
+
+        if self.is_running:
+            input_container = self.query_one("#input-container", InputContainer)
+            status_bar = input_container.get_status_bar()
+            status_bar.update_context(
+                self.agent.context.count_rendered_tokens(),
+                self.settings.get_max_context_tokens(),
+            )
+
+    def resume_session(self, session_id: str) -> bool:
+        """Restore a saved session into both UI and agent context."""
+        session = self.session_manager.load_session(session_id)
+        if session is None:
+            return False
+
+        chat = self.query_one("#chat-panel", ChatWidget)
+        chat.clear()
+        self.agent.context.clear()
+        self.session_manager.restore_to_context(self.agent.context)
+
+        for message in session.messages:
+            chat.add_message(message.role, message.content)
+
+        if session.model:
+            self.set_current_model(session.model)
+
+        input_container = self.query_one("#input-container", InputContainer)
+        status_bar = input_container.get_status_bar()
+        status_bar.update_context(
+            self.agent.context.count_rendered_tokens(),
+            self.settings.get_max_context_tokens(),
+        )
+        return True
+
+    def _sync_file_context_from_tool(self, name: str, args: dict, is_error: bool):
+        if is_error:
+            return
+
+        file_path = args.get("file_path")
+        if not file_path:
+            return
+
+        path = Path(file_path)
+        if name == "Read":
+            if not path.exists():
+                return
+            content = path.read_text()
+        elif name == "Write":
+            content = args.get("content", "")
+        else:
+            return
+
+        last_modified = path.stat().st_mtime if path.exists() else 0.0
+        self.agent.context.add_file(str(path), content, last_modified)
+        if not self.session_manager.get_current_session():
+            self.session_manager.create_session(model=self.model_client.current_model)
+        self.session_manager.add_file(str(path), content, last_modified)
+        self.show_file_preview(str(path), content)
     
     def _init_commands(self):
         """Initialize command registry"""
@@ -245,7 +316,7 @@ class CodeFlowApp(App):
         # Initialize status bar context display
         input_container = self.query_one("#input-container", InputContainer)
         status_bar = input_container.get_status_bar()
-        current_tokens = self.agent.context.count_tokens()
+        current_tokens = self.agent.context.count_rendered_tokens()
         status_bar.update_context(current_tokens, self.settings.get_max_context_tokens())
     
     def on_resize(self):
@@ -308,10 +379,12 @@ class CodeFlowApp(App):
     def _on_tool_end(self, name: str, result: str, elapsed_ms: float, call_id: str):
         """Handle tool call end"""
         is_error = result.startswith("Error:")
+        args: dict = {}
 
         # Update ToolCallWidget
         if call_id in self._tool_call_widgets:
             widget = self._tool_call_widgets[call_id]
+            args = widget.args
             widget.set_result(result, elapsed_ms, is_error=is_error)
             del self._tool_call_widgets[call_id]
 
@@ -319,10 +392,17 @@ class CodeFlowApp(App):
         progress = self.query_one("#progress-panel", ProgressPanel)
         progress.mark_done(call_id, result, elapsed_ms, is_error=is_error)
 
+        self._sync_file_context_from_tool(name, args, is_error)
+
         # Update context token count
         input_container = self.query_one("#input-container", InputContainer)
         status_bar = input_container.get_status_bar()
-        status_bar.update_context(self.agent.context.count_tokens(), self.settings.get_max_context_tokens())
+        status_bar.update_context(
+            self.agent.context.count_rendered_tokens(
+                pending_messages=[Message(role="tool", content=result, tool_call_id=call_id)]
+            ),
+            self.settings.get_max_context_tokens(),
+        )
 
         # Record tool call stats
         stats = get_stats()
@@ -330,7 +410,7 @@ class CodeFlowApp(App):
     
     def action_select_model(self):
         """Open model selection dialog"""
-        self.push_screen(ModelSelectScreen(self.model_client))
+        self.push_screen(ModelSelectScreen(self.model_client, on_selected=self.set_current_model))
     
     def action_manage_skills(self):
         """Show available skills"""
@@ -350,7 +430,10 @@ class CodeFlowApp(App):
         # Update context usage to 0 in status bar
         input_container = self.query_one("#input-container", InputContainer)
         status_bar = input_container.get_status_bar()
-        status_bar.update_context(0, self.settings.get_max_context_tokens())
+        status_bar.update_context(
+            self.agent.context.count_rendered_tokens(),
+            self.settings.get_max_context_tokens(),
+        )
         
         # Save current session and start new one
         if self.session_manager.get_current_session():
@@ -401,7 +484,9 @@ class CodeFlowApp(App):
         # Start API call timing
         stats = get_stats()
         stats.start_api_call()
-        input_tokens = self.agent.context.count_tokens()
+        input_tokens = self.agent.context.count_rendered_tokens(
+            pending_messages=[Message(role="user", content=user_text)]
+        )
         
         # Update context usage to reflect what is being sent
         status_bar.update_context(input_tokens, self.settings.get_max_context_tokens())
@@ -437,7 +522,7 @@ class CodeFlowApp(App):
             status_bar.stop()
 
             # Update context usage
-            current_tokens = self.agent.context.count_tokens()
+            current_tokens = self.agent.context.count_rendered_tokens()
             max_tokens = self.settings.get_max_context_tokens()
             status_bar.update_context(current_tokens, max_tokens)
 
@@ -455,6 +540,8 @@ class CodeFlowApp(App):
                 self.session_manager.save_session()
 
         except Exception as e:
+            from codeflow import debug
+            debug.log_error(e, "Error in user input message processing")
             status_bar.stop()
             chat.finish_streaming()
             # Still record the API call even if it failed
@@ -516,6 +603,8 @@ class CodeFlowApp(App):
                 save_settings(self.settings)
             
         except Exception as e:
+            from codeflow import debug
+            debug.log_error(e, f"Error executing command: {command_text}")
             chat.add_message("system", f"Command error: {str(e)}")
     
     async def on_user_input_shell_submitted(self, event: UserInput.ShellSubmitted):
@@ -538,6 +627,8 @@ class CodeFlowApp(App):
             else:
                 chat.add_message("system", "Error: Shell tool not available")
         except Exception as e:
+            from codeflow import debug
+            debug.log_error(e, f"Error executing shell command: {command}")
             chat.add_message("system", f"Error executing command: {str(e)}")
     
     def on_user_input_completion_requested(self, event: UserInput.CompletionRequested):

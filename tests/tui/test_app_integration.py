@@ -5,6 +5,7 @@ using Textual's run_test() and Pilot for simulating user interactions.
 """
 
 import pytest
+import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from textual.widgets import Static
@@ -75,6 +76,15 @@ class TestAppStartup:
                 completer = app.query_one("#command-completer", CommandCompleter)
                 assert completer is not None
                 assert not completer.is_visible()
+
+    def test_app_uses_model_specific_context_limit(self, mock_settings):
+        """Agent context budget should be initialized from selected model limit"""
+        mock_settings.model.current_model = "gpt-4"
+
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+
+        assert app.agent.context.max_tokens == 8192
 
 
 class TestKeyBindings:
@@ -392,6 +402,28 @@ class TestShellCommand:
                 
                 # Command should appear in chat
                 assert len(chat._messages) > 0
+
+    @pytest.mark.asyncio
+    async def test_read_tool_updates_context_and_session_files(self, mock_settings):
+        """Successful file reads should populate project context and session history"""
+        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".py") as tmp:
+            tmp.write("print('hello')\n")
+            tmp.flush()
+
+            with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+                app = CodeFlowApp()
+                async with app.run_test() as pilot:
+                    app.session_manager.create_session(model=app.model_client.current_model)
+
+                    app._on_tool_start("Read", {"file_path": tmp.name}, "call-1")
+                    app._on_tool_end("Read", "     1\tprint('hello')", 1.0, "call-1")
+                    await pilot.pause()
+
+                    assert tmp.name in app.agent.context.files
+                    assert app.agent.context.files[tmp.name].content == "print('hello')\n"
+                    session = app.session_manager.get_current_session()
+                    assert session is not None
+                    assert session.files[0].path == tmp.name
 
 
 class TestWidgetInteraction:
@@ -786,8 +818,8 @@ class TestStatusBarWidget:
                 await pilot.press("c")
                 await pilot.pause()
                 
-                # Context should be 0 after clear
-                assert status_bar._context_display._current_tokens == 0
+                # Context display should match the actual rendered payload after clear
+                assert status_bar._context_display._current_tokens == app.agent.context.count_rendered_tokens()
 
 
 class TestResponsiveLayout:
@@ -995,6 +1027,22 @@ class TestVisualAppearance:
                 # Render and check content
                 render = prefix.render()
                 assert ">" in str(render)
+
+    @pytest.mark.asyncio
+    async def test_input_prefix_changes_for_command_mode(self, mock_settings):
+        """Typing a command should switch the visible prefix indicator"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                input_container = app.query_one("#input-container", InputContainer)
+                prefix = input_container.query_one(".input-prefix", Static)
+
+                await pilot.click(UserInput)
+                await pilot.press("/")
+                await pilot.pause(delay=0.1)
+
+                assert "/" in str(prefix.render())
     
     @pytest.mark.asyncio
     async def test_status_bar_shows_context(self, mock_settings):

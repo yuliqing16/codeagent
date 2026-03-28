@@ -27,3 +27,8 @@ codeflow = "codeflow.__main__:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+markers = [
+    "snapshot: visual snapshot tests for the Textual UI",
+]

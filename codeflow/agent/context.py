@@ -173,25 +173,54 @@ class ConversationLayer(ContextLayer):
                     total += len(self._encoder.encode(tc.arguments))
         return total
 
-    def render(self, budget: Optional[int] = None) -> List[Dict]:
+    def _group_messages(self, messages: List[Message]) -> List[List[Message]]:
+        """Group assistant tool calls with their subsequent tool results."""
+        groups: List[List[Message]] = []
+        index = 0
+
+        while index < len(messages):
+            message = messages[index]
+            if message.role == "assistant" and message.tool_calls:
+                group = [message]
+                index += 1
+                while index < len(messages) and messages[index].role == "tool":
+                    group.append(messages[index])
+                    index += 1
+                groups.append(group)
+                continue
+
+            groups.append([message])
+            index += 1
+
+        return groups
+
+    def render(
+        self,
+        budget: Optional[int] = None,
+        messages: Optional[List[Message]] = None,
+    ) -> List[Dict]:
         result = []
         if self.summary:
             result.append({"role": "system", "content": f"Previous conversation summary: {self.summary}"})
         
-        rendered_msgs = []
+        rendered_msgs: List[Dict] = []
         current_tokens = 0
         if self.summary:
             current_tokens += len(self._encoder.encode(result[0]["content"]))
             
-        # Iterate backwards
-        for msg in reversed(self.messages):
-            msg_dict = self._msg_to_dict(msg)
-            msg_tokens = len(self._encoder.encode(str(msg_dict))) 
+        source_messages = self.messages if messages is None else messages
+
+        for group in reversed(self._group_messages(source_messages)):
+            msg_dicts = [self._msg_to_dict(msg) for msg in group]
+            msg_tokens = sum(
+                len(self._encoder.encode(str(msg_dict)))
+                for msg_dict in msg_dicts
+            )
             
             if budget is not None and current_tokens + msg_tokens > budget:
                 break
-                
-            rendered_msgs.insert(0, msg_dict)
+
+            rendered_msgs = msg_dicts + rendered_msgs
             current_tokens += msg_tokens
             
         return result + rendered_msgs
@@ -470,7 +499,7 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
                 self.project_layer.count_tokens() + 
                 self.conversation_layer.count_tokens())
     
-    def build_messages(self) -> list[dict]:
+    def build_messages(self, pending_messages: Optional[List[Message]] = None) -> list[dict]:
         """Build messages list for API call"""
         # 1. Update System Vars
         self.system_layer.update_vars({
@@ -497,9 +526,25 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         messages = []
         messages.extend(self.system_layer.render())
         messages.extend(self.project_layer.render(budget=project_budget))
-        messages.extend(self.conversation_layer.render(budget=conversation_budget))
+        source_messages = self.conversation_layer.messages
+        if pending_messages:
+            source_messages = [*source_messages, *pending_messages]
+        messages.extend(
+            self.conversation_layer.render(
+                budget=conversation_budget,
+                messages=source_messages,
+            )
+        )
         
         return messages
+
+    def count_rendered_tokens(self, pending_messages: Optional[List[Message]] = None) -> int:
+        """Count tokens for the exact payload that would be sent to the model."""
+        messages = self.build_messages(pending_messages=pending_messages)
+        return sum(
+            len(self.system_layer._encoder.encode(str(message)))
+            for message in messages
+        )
     
     def should_compress(self) -> bool:
         """Check if context should be compressed"""
