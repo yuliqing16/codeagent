@@ -7,6 +7,13 @@ from textual.widgets import Header, Footer, Static
 from textual.containers import Container
 from textual.binding import Binding
 
+from codeflow.collaboration import (
+    CollaborationMode,
+    get_mode_system_prompts,
+    get_plan_mode_decision_fallback,
+    is_structured_plan_response,
+    todo_result_to_plan_markdown,
+)
 from codeflow.config import load_settings
 from codeflow.config.settings import save_settings
 from codeflow.model.client import OpenAIClient
@@ -19,7 +26,7 @@ from codeflow.tools.shell import BashTool
 from codeflow.tools.search import GlobTool, GrepTool
 from codeflow.tools.web import WebFetchTool, WebSearchTool
 from codeflow.tools.todo import TodoWriteTool
-from codeflow.tui.widgets.chat import ChatWidget
+from codeflow.tui.widgets.chat import ChatWidget, DecisionSelectorWidget
 from codeflow.tui.widgets.input import UserInput, CommandCompleter, InputContainer, InputMode
 from codeflow.tui.widgets.preview import PreviewWidget
 from codeflow.tui.widgets.progress import ProgressPanel
@@ -163,6 +170,8 @@ class CodeFlowApp(App):
         Binding("s", "manage_skills", "Skills"),
         Binding("c", "clear_context", "Clear"),
         Binding("q", "quit", "Quit"),
+        Binding("shift+tab", "cycle_collaboration_mode", show=False, priority=True),
+        Binding("backtab", "cycle_collaboration_mode", show=False, priority=True),
     ]
     
     NARROW_SCREEN_THRESHOLD = 80
@@ -171,6 +180,7 @@ class CodeFlowApp(App):
         super().__init__()
         self._debug_mode = debug
         self._narrow_mode = False
+        self.collaboration_mode = CollaborationMode.BUILD
         self.settings = load_settings()
         self.session_manager = SessionManager()
         self._tool_call_widgets: dict[str, ToolCallWidget] = {}
@@ -181,6 +191,7 @@ class CodeFlowApp(App):
         self._stream_buffer = ""
         self._thinking_buffer = ""
         self._full_response = ""
+        self._current_request_todo_result: str | None = None
         self._thinking_started = False
         self._streaming_started = False
     
@@ -334,6 +345,7 @@ class CodeFlowApp(App):
         
         # Initialize status bar context display
         input_container = self.query_one("#input-container", InputContainer)
+        input_container.set_collaboration_mode(self.collaboration_mode)
         status_bar = input_container.get_status_bar()
         current_tokens = self.agent.context.count_rendered_tokens()
         status_bar.update_context(current_tokens, self.settings.get_max_context_tokens())
@@ -411,6 +423,8 @@ class CodeFlowApp(App):
         progress.mark_done(call_id, result, elapsed_ms, is_error=is_error)
 
         self._sync_file_context_from_tool(name, args, is_error)
+        if name == "TodoWrite" and not is_error:
+            self._current_request_todo_result = result
 
         # Update context token count
         input_container = self.query_one("#input-container", InputContainer)
@@ -438,6 +452,12 @@ class CodeFlowApp(App):
             self.notify(f"Available skills:\n{skill_list}")
         else:
             self.notify("No skills loaded")
+
+    def action_cycle_collaboration_mode(self):
+        """Cycle between build and plan collaboration modes."""
+        self.collaboration_mode = self.collaboration_mode.next_mode()
+        input_container = self.query_one("#input-container", InputContainer)
+        input_container.set_collaboration_mode(self.collaboration_mode)
     
     def action_clear_context(self):
         """Clear conversation context and start new session"""
@@ -465,12 +485,12 @@ class CodeFlowApp(App):
         preview = self.query_one("#preview-panel", PreviewWidget)
         preview.show_file(path, content)
     
-    async def on_user_input_message_submitted(self, event: UserInput.MessageSubmitted):
-        """Handle user input submission with status bar"""
+    async def _submit_prompt_message(self, user_text: str):
+        """Handle a prompt-style message submission."""
         chat = self.query_one("#chat-panel", ChatWidget)
         input_container = self.query_one("#input-container", InputContainer)
         status_bar = input_container.get_status_bar()
-        user_text = event.text.strip()
+        user_text = user_text.strip()
         
         if not user_text:
             return
@@ -498,12 +518,16 @@ class CodeFlowApp(App):
         self._stream_buffer = ""
         self._thinking_buffer = ""
         self._full_response = ""
+        self._current_request_todo_result = None
+        response_content_buffer = ""
 
         # Start API call timing
         stats = get_stats()
         stats.start_api_call()
+        extra_system_prompts = get_mode_system_prompts(self.collaboration_mode)
         input_tokens = self.agent.context.count_rendered_tokens(
-            pending_messages=[Message(role="user", content=user_text)]
+            pending_messages=[Message(role="user", content=user_text)],
+            extra_system_prompts=extra_system_prompts,
         )
         
         # Update context usage to reflect what is being sent
@@ -513,30 +537,40 @@ class CodeFlowApp(App):
             # Start thinking state
             status_bar.start("thinking", "思考中...")
 
-            async for chunk in self.agent.process(user_text):
+            async for chunk in self.agent.process(
+                user_text,
+                collaboration_mode=self.collaboration_mode,
+            ):
                 # Handle reasoning/thinking content
                 if chunk.reasoning_content:
                     if not self._thinking_started:
                         self._thinking_started = True
                     self._thinking_buffer += chunk.reasoning_content
-                    streaming = chat.ensure_streaming()
-                    streaming.append_thinking(chunk.reasoning_content)  # 追加而非全量更新
-                    chat.scroll_end(animate=False)
+                    if self.collaboration_mode is not CollaborationMode.PLAN:
+                        streaming = chat.ensure_streaming()
+                        streaming.append_thinking(chunk.reasoning_content)
+                        chat.scroll_end(animate=False)
                 
                 # Handle main content
                 if chunk.content:
+                    response_content_buffer += chunk.content
                     if not self._streaming_started:
                         self._streaming_started = True
                         status_bar.update_status("streaming")
                         status_bar.update_operation("回复中...")
-                    
-                    # 追加内容而非全量更新，提升性能
-                    streaming = chat.ensure_streaming()
-                    streaming.append_content(chunk.content)  # 追加而非全量更新
-                    chat.scroll_end(animate=False)
+                    if self.collaboration_mode is not CollaborationMode.PLAN:
+                        streaming = chat.ensure_streaming()
+                        streaming.append_content(chunk.content)
+                        chat.scroll_end(animate=False)
             
             # Finalize
-            chat.finish_streaming()
+            if self.collaboration_mode is not CollaborationMode.PLAN:
+                chat.finish_streaming()
+            else:
+                self._full_response = self._normalize_plan_mode_response(response_content_buffer)
+                self._replace_last_assistant_context_message(self._full_response)
+                if self._full_response:
+                    chat.add_message("assistant", self._full_response)
             status_bar.stop()
 
             # Update context usage
@@ -569,6 +603,28 @@ class CodeFlowApp(App):
                 output_tokens=0
             )
             chat.add_message("system", f"Error: {str(e)}")
+
+    async def on_user_input_message_submitted(self, event: UserInput.MessageSubmitted):
+        """Handle user input submission with status bar."""
+        await self._submit_prompt_message(event.text)
+
+    def _replace_last_assistant_context_message(self, content: str):
+        """Keep conversation context aligned with sanitized plan-mode output."""
+        for message in reversed(self.agent.context.messages):
+            if message.role == "assistant":
+                message.content = content
+                break
+
+    def _normalize_plan_mode_response(self, content: str) -> str:
+        """Prevent plan mode from rendering raw implementations in chat."""
+        if self.collaboration_mode is not CollaborationMode.PLAN:
+            return content
+        if is_structured_plan_response(content):
+            return content
+        if self._current_request_todo_result:
+            plan_markdown = todo_result_to_plan_markdown(self._current_request_todo_result)
+            return f"```plan\n{plan_markdown}\n```"
+        return get_plan_mode_decision_fallback()
     
     async def on_user_input_command_submitted(self, event: UserInput.CommandSubmitted):
         """Handle slash command submission"""
@@ -686,6 +742,12 @@ class CodeFlowApp(App):
         """Handle completion cancel"""
         completer = self.query_one("#command-completer", CommandCompleter)
         completer.hide()
+
+    async def on_decision_selector_widget_submitted(self, event: DecisionSelectorWidget.Submitted):
+        """Handle a plan-mode decision chosen from the selector widget."""
+        chat = self.query_one("#chat-panel", ChatWidget)
+        chat.dismiss_decision_prompt()
+        await self._submit_prompt_message(event.answer)
 
     def exit(self, result=None):
         """Exit the application with summary report"""

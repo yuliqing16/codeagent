@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 from codeflow.agent.core import Agent
 from codeflow.agent.context import ContextManager
 from codeflow.tools.registry import ToolRegistry
+from codeflow.tools.base import BaseTool
 
 
 @pytest.mark.asyncio
@@ -171,3 +172,127 @@ def test_agent_skill_tool_registration():
     assert "Skill" in agent.tools.list_names()
     assert agent.tools.get("activate_skill").agent == agent
     assert agent.tools.get("Skill").agent == agent
+
+
+@pytest.mark.asyncio
+async def test_agent_process_includes_extra_system_prompts():
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    captured_messages = []
+
+    async def mock_stream(messages, tools=None, model=None):
+        from codeflow.model.client import StreamChunk
+
+        captured_messages.append(messages)
+        yield StreamChunk(content="Planned", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+
+    agent = Agent(model_client=mock_client)
+
+    async for _ in agent.process("Plan this", system_prompts=["PLAN MODE RULES"]):
+        pass
+
+    assert captured_messages
+    system_contents = [
+        message["content"]
+        for message in captured_messages[0]
+        if message["role"] == "system"
+    ]
+    assert any("PLAN MODE RULES" in content for content in system_contents)
+
+
+@pytest.mark.asyncio
+async def test_agent_process_filters_tools_per_request():
+    class MockReadTool(BaseTool):
+        name = "Read"
+        description = "Read file"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs):
+            return "read"
+
+    class MockWriteTool(BaseTool):
+        name = "Write"
+        description = "Write file"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs):
+            return "write"
+
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    captured_tool_names = []
+
+    async def mock_stream(messages, tools=None, model=None):
+        from codeflow.model.client import StreamChunk
+
+        captured_tool_names.append(
+            [tool["function"]["name"] for tool in tools or []]
+        )
+        yield StreamChunk(content="Done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+
+    agent = Agent(model_client=mock_client)
+    agent.tools.register(MockReadTool())
+    agent.tools.register(MockWriteTool())
+
+    async for _ in agent.process("Plan this", allowed_tools={"Read"}):
+        pass
+
+    assert captured_tool_names == [["Read"]]
+
+
+@pytest.mark.asyncio
+async def test_agent_rejects_tool_call_blocked_by_request_filter():
+    class MockReadTool(BaseTool):
+        name = "Read"
+        description = "Read file"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs):
+            return "read"
+
+    class MockWriteTool(BaseTool):
+        name = "Write"
+        description = "Write file"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs):
+            raise AssertionError("filtered-out tool should not execute")
+
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+
+    call_count = 0
+
+    async def mock_stream(*args, **kwargs):
+        from codeflow.model.client import StreamChunk
+
+        nonlocal call_count
+        if call_count == 0:
+            call_count += 1
+            yield StreamChunk(
+                tool_call={
+                    "id": "call-1",
+                    "name": "Write",
+                    "arguments": "{}",
+                },
+                finish_reason="tool_calls",
+            )
+        else:
+            yield StreamChunk(content="Done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+
+    agent = Agent(model_client=mock_client)
+    agent.tools.register(MockReadTool())
+    agent.tools.register(MockWriteTool())
+
+    async for _ in agent.process("Plan this", allowed_tools={"Read"}):
+        pass
+
+    tool_messages = [message for message in agent.context.messages if message.role == "tool"]
+    assert len(tool_messages) == 1
+    assert "not allowed" in (tool_messages[0].content or "").lower()

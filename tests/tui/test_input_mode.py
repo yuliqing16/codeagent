@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 from textual.app import App
 from textual.widgets import Input, Static
 
+from codeflow.collaboration import CollaborationMode
 from codeflow.tui.widgets.input import UserInput, InputMode
 
 
@@ -262,6 +263,32 @@ async def test_input_container_get_status_bar():
         container = pilot.app.query_one(InputContainer)
         status_bar = container.get_status_bar()
         assert isinstance(status_bar, StatusBarWidget)
+
+
+@pytest.mark.asyncio
+async def test_input_container_mode_hint_tracks_collaboration_and_input_modes():
+    from codeflow.commands.registry import CommandRegistry
+    from codeflow.tui.widgets.input import InputContainer
+
+    registry = CommandRegistry()
+
+    class TestApp(App):
+        def compose(self):
+            yield InputContainer(registry)
+
+    async with TestApp().run_test() as pilot:
+        container = pilot.app.query_one(InputContainer)
+        input_widget = container.query_one(UserInput)
+
+        container.set_collaboration_mode(CollaborationMode.PLAN)
+        input_widget.current_mode = InputMode.SHELL
+        await pilot.pause(delay=0.1)
+
+        hint_text = container.get_mode_hint_text()
+
+        assert "Plan" in hint_text
+        assert "Shell" in hint_text
+        assert "Shift+Tab" in hint_text
 
 
 @pytest.mark.asyncio

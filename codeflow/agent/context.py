@@ -499,7 +499,11 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
                 self.project_layer.count_tokens() + 
                 self.conversation_layer.count_tokens())
     
-    def build_messages(self, pending_messages: Optional[List[Message]] = None) -> list[dict]:
+    def build_messages(
+        self,
+        pending_messages: Optional[List[Message]] = None,
+        extra_system_prompts: Optional[List[str]] = None,
+    ) -> list[dict]:
         """Build messages list for API call"""
         # 1. Update System Vars
         self.system_layer.update_vars({
@@ -513,18 +517,27 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         available_input = self.max_tokens - OUTPUT_RESERVE
         
         # System gets priority
-        system_tokens = self.system_layer.count_tokens()
-        
+        extra_system_prompts = [prompt for prompt in (extra_system_prompts or []) if prompt]
+        extra_system_tokens = sum(
+            len(self.system_layer._encoder.encode(prompt))
+            for prompt in extra_system_prompts
+        )
+        system_tokens = self.system_layer.count_tokens() + extra_system_tokens
+
         # Project gets up to 30% of remaining
-        remaining_after_system = available_input - system_tokens
+        remaining_after_system = max(0, available_input - system_tokens)
         project_budget = int(remaining_after_system * 0.3)
-        
+
         # Conversation gets the rest
         conversation_budget = remaining_after_system - project_budget
-        
+
         # 3. Render Layers
         messages = []
         messages.extend(self.system_layer.render())
+        messages.extend(
+            {"role": "system", "content": prompt}
+            for prompt in extra_system_prompts
+        )
         messages.extend(self.project_layer.render(budget=project_budget))
         source_messages = self.conversation_layer.messages
         if pending_messages:
@@ -538,9 +551,16 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         
         return messages
 
-    def count_rendered_tokens(self, pending_messages: Optional[List[Message]] = None) -> int:
+    def count_rendered_tokens(
+        self,
+        pending_messages: Optional[List[Message]] = None,
+        extra_system_prompts: Optional[List[str]] = None,
+    ) -> int:
         """Count tokens for the exact payload that would be sent to the model."""
-        messages = self.build_messages(pending_messages=pending_messages)
+        messages = self.build_messages(
+            pending_messages=pending_messages,
+            extra_system_prompts=extra_system_prompts,
+        )
         return sum(
             len(self.system_layer._encoder.encode(str(message)))
             for message in messages

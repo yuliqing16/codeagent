@@ -1,6 +1,15 @@
 import pytest
 from unittest.mock import MagicMock, patch
-from codeflow.tui.widgets.chat import ChatWidget, MessageWidget, StreamingMessageWidget
+from codeflow.tui.widgets.chat import (
+    ChatWidget,
+    DecisionPrompt,
+    DecisionSelectorWidget,
+    MessageWidget,
+    PlanCardWidget,
+    StreamingMessageWidget,
+    extract_decision_prompt,
+    extract_plan_block,
+)
 
 
 def test_chat_widget_initial_state():
@@ -209,6 +218,84 @@ def test_streaming_message_widget_append_content():
     
     widget.append_content("**world**!")
     assert widget._content == "Hello **world**!"
+
+
+def test_extract_plan_block_returns_prose_and_plan_markdown():
+    content = """先确认方案。
+
+```plan
+# Execution Plan
+1. Add mode state
+2. Add widgets
+```
+"""
+
+    prose, plan = extract_plan_block(content)
+
+    assert prose == "先确认方案。"
+    assert plan == "# Execution Plan\n1. Add mode state\n2. Add widgets"
+
+
+def test_extract_decision_prompt_parses_options_and_custom_entry():
+    content = """需要你选一个方向。
+
+```decision
+title: 选择实现范围
+option: 只做模式切换
+option: 模式切换 + 计划卡片
+option_input: 其他...
+```
+"""
+
+    prose, prompt = extract_decision_prompt(content)
+
+    assert prose == "需要你选一个方向。"
+    assert prompt.title == "选择实现范围"
+    assert prompt.options == ["只做模式切换", "模式切换 + 计划卡片"]
+    assert prompt.custom_option_label == "其他..."
+
+
+def test_decision_selector_widget_navigation_reaches_custom_option():
+    prompt = DecisionPrompt(
+        title="选择实现范围",
+        options=["A", "B"],
+        custom_option_label="其他...",
+    )
+    widget = DecisionSelectorWidget(prompt)
+
+    assert widget.selected_index == 0
+    assert widget.get_selected_option() == "A"
+
+    widget.select_next()
+    assert widget.get_selected_option() == "B"
+
+    widget.select_next()
+    assert widget.get_selected_option() == "其他..."
+    assert widget.is_custom_option_selected() is True
+
+
+def test_plan_card_widget_stores_plan_markdown():
+    widget = PlanCardWidget("# Title\n1. Step")
+
+    assert widget.plan_markdown == "# Title\n1. Step"
+
+
+def test_chat_widget_tracks_latest_plan_markdown():
+    widget = ChatWidget()
+    widget.scroll_end = MagicMock()
+    widget.mount = MagicMock()
+
+    widget.add_message(
+        "assistant",
+        "```plan\n# First Plan\n1. One\n```",
+    )
+    assert widget.get_latest_plan_markdown() == "# First Plan\n1. One"
+
+    widget.add_message(
+        "assistant",
+        "```plan\n# Second Plan\n1. Two\n```",
+    )
+    assert widget.get_latest_plan_markdown() == "# Second Plan\n1. Two"
 
 
 def test_streaming_message_widget_finalize():
