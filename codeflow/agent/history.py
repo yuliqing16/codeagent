@@ -65,13 +65,19 @@ class SessionManager:
         """Get the current session"""
         return self._current_session
     
-    def save_session(self, session: Session = None):
+    def save_session(self, session: Session = None, title: Optional[str] = None):
         """Save session to disk"""
+        if isinstance(session, str) and title is None:
+            title = session
+            session = None
+
         session = session or self._current_session
         if not session:
             return
         
         session.updated_at = datetime.now().isoformat()
+        if title:
+            session.title = title
         
         # Auto-generate title from first user message
         if not session.title and session.messages:

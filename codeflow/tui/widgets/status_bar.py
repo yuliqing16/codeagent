@@ -3,6 +3,7 @@
 import time
 from textual.widgets import Static
 from textual.containers import Horizontal
+from textual._context import NoActiveAppError
 from rich.text import Text
 from rich.style import Style
 
@@ -23,13 +24,19 @@ class ContextUsageDisplay(Static):
         super().__init__(**kwargs)
         self._current_tokens = 0
         self._max_tokens = 100000
-        self.update(self._format_display())
+        self._refresh_display()
     
     def set_context(self, current_tokens: int, max_tokens: int):
         """Update context usage display"""
         self._current_tokens = current_tokens
         self._max_tokens = max_tokens
-        self.update(self._format_display())
+        self._refresh_display()
+
+    def _refresh_display(self):
+        try:
+            self.update(self._format_display())
+        except NoActiveAppError:
+            pass
     
     def _get_color(self) -> str:
         """Get color based on usage percentage"""
@@ -42,9 +49,10 @@ class ContextUsageDisplay(Static):
         else:
             return "green"
     
-    def _format_display(self) -> str:
+    def _format_display(self) -> Text:
         """Build context usage display string"""
         percentage = self._current_tokens / self._max_tokens * 100 if self._max_tokens > 0 else 0
+        color = self._get_color()
         
         # Build progress bar
         bar_width = 10
@@ -55,8 +63,15 @@ class ContextUsageDisplay(Static):
         current_k = self._current_tokens / 1000
         max_k = self._max_tokens / 1000
         
-        # Build display string: Context: 45% [████░░░░░░] [45k/100k]
-        return f"Context: {percentage:.0f}% [{'█' * filled}{'░' * empty}] [{current_k:.0f}k/{max_k:.0f}k]"
+        text = Text()
+        text.append("Context: ", style="dim")
+        text.append(f"{percentage:.0f}%", style=f"bold {color}")
+        text.append(" [", style="dim")
+        text.append("█" * filled, style=color)
+        text.append("░" * empty, style="dim")
+        text.append("] ", style="dim")
+        text.append(f"[{current_k:.0f}k/{max_k:.0f}k]", style=color)
+        return text
 
 
 class ProgressDisplay(Static):

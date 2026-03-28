@@ -1,5 +1,5 @@
 import pytest
-from codeflow.agent.context import ContextManager, Message, ToolCall
+from codeflow.agent.context import ContextManager, ConversationLayer, Message, ToolCall
 
 def test_add_message():
     ctx = ContextManager()
@@ -138,3 +138,45 @@ def test_compress_summarization():
     msgs = ctx.build_messages()
     assert "Previous conversation summary: Summary of the past" in msgs[-1]["content"] or \
            any("Previous conversation summary" in m.get("content", "") for m in msgs)
+
+
+def test_conversation_layer_keeps_tool_call_pairs_atomic_under_budget():
+    layer = ConversationLayer()
+    layer.add_message(Message(role="user", content="hello"))
+    layer.add_message(
+        Message(
+            role="assistant",
+            content="Calling tool",
+            tool_calls=[ToolCall(id="call-1", name="Read", arguments='{"file_path":"/tmp/a.py"}')],
+        )
+    )
+    layer.add_message(
+        Message(
+            role="tool",
+            tool_call_id="call-1",
+            content="tool result " * 20,
+        )
+    )
+    layer.add_message(Message(role="assistant", content="final answer"))
+
+    rendered = layer.render(budget=100)
+
+    for index, message in enumerate(rendered):
+        if message["role"] != "tool":
+            continue
+        assert any(
+            earlier["role"] == "assistant"
+            and any(tc["id"] == message["tool_call_id"] for tc in earlier.get("tool_calls", []))
+            for earlier in rendered[:index]
+        )
+
+
+def test_count_rendered_tokens_includes_pending_user_message():
+    ctx = ContextManager(max_tokens=8000)
+
+    baseline = ctx.count_rendered_tokens()
+    projected = ctx.count_rendered_tokens(
+        pending_messages=[Message(role="user", content="new question")]
+    )
+
+    assert projected > baseline

@@ -8,8 +8,8 @@ def test_progress_panel_add_running():
     panel = ProgressPanel()
     panel.add_running("call-1", "read_file")
     
-    assert "call-1" in panel._running
-    assert panel._running["call-1"][0] == "read_file"
+    assert "call-1" in panel._running_tools
+    assert panel._running_tools["call-1"][0] == "read_file"
 
 
 def test_progress_panel_mark_done():
@@ -18,7 +18,7 @@ def test_progress_panel_mark_done():
     panel.add_running("call-1", "read_file")
     panel.mark_done("call-1", "file contents", 150.0)
     
-    assert "call-1" not in panel._running
+    assert "call-1" not in panel._running_tools
     assert len(panel._recent) == 1
     assert panel._recent[0]["name"] == "read_file"
     assert panel._recent[0]["status"] == "success"
@@ -54,5 +54,5 @@ def test_progress_panel_clear():
     
     panel.clear()
     
-    assert len(panel._running) == 0
+    assert len(panel._running_tools) == 0
     assert len(panel._recent) == 0

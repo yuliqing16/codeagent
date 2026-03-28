@@ -11,14 +11,14 @@ async def test_file_read():
         f.flush()
         
         tool = FileReadTool()
-        result = await tool.execute(absolute_path=f.name)
-        assert result == "hello world"
+        result = await tool.execute(file_path=f.name)
+        assert "hello world" in result
 
 
 @pytest.mark.asyncio
 async def test_file_read_not_found():
     tool = FileReadTool()
-    result = await tool.execute(absolute_path="/nonexistent/path.txt")
+    result = await tool.execute(file_path="/nonexistent/path.txt")
     assert "Error" in result
 
 

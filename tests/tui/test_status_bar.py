@@ -3,6 +3,7 @@
 import pytest
 from textual.app import App
 from textual.widgets import Static
+from rich.text import Text
 from codeflow.tui.widgets.status_bar import StatusBarWidget, ContextUsageDisplay
 
 
@@ -121,3 +122,14 @@ async def test_progress_update_operation():
         assert status_bar._progress_display._status == "thinking"
         
         status_bar.stop()
+
+
+def test_context_usage_display_returns_styled_text():
+    """Context display should use Rich Text so warning colors are actually rendered"""
+    display = ContextUsageDisplay()
+    display.set_context(95, 100)
+
+    content = display._format_display()
+
+    assert isinstance(content, Text)
+    assert any("red" in str(span.style) for span in content.spans)

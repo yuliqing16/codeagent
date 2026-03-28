@@ -32,9 +32,10 @@ class ModelSelectScreen(Screen):
     }
     """
     
-    def __init__(self, model_client, **kwargs):
+    def __init__(self, model_client, on_selected=None, **kwargs):
         super().__init__(**kwargs)
         self.model_client = model_client
+        self.on_selected = on_selected
         self._models = []
     
     def compose(self):
@@ -67,7 +68,10 @@ class ModelSelectScreen(Screen):
         idx = event.list_view.index
         if idx is not None and idx < len(self._models):
             selected = self._models[idx]
-            self.model_client.current_model = selected.id
+            if self.on_selected is not None:
+                self.on_selected(selected.id)
+            else:
+                self.model_client.current_model = selected.id
             self.notify(f"Selected: {selected.id}")
             self.dismiss(True)
     

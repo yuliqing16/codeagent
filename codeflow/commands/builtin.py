@@ -148,7 +148,10 @@ class ModelCommand(BaseCommand):
         # If model ID provided as argument, use it directly
         if ctx.args:
             model_id = ctx.args[0]
-            ctx.app.model_client.current_model = model_id
+            if hasattr(ctx.app, "set_current_model"):
+                ctx.app.set_current_model(model_id)
+            else:
+                ctx.app.model_client.current_model = model_id
             return CommandResult(success=True, message=f"Model set to: {model_id}")
         
         # Otherwise, fetch models from API
@@ -273,27 +276,33 @@ class ChatCommand(BaseCommand):
             
             lines = ["Saved sessions:"]
             for s in sessions:
-                lines.append(f"  - {s.session_id} ({s.model})")
+                session_id = s["id"] if isinstance(s, dict) else s.id
+                model = s.get("model", "") if isinstance(s, dict) else s.model
+                title = s.get("title", "") if isinstance(s, dict) else getattr(s, "title", "")
+                suffix = f" - {title}" if title else ""
+                lines.append(f"  - {session_id} ({model}){suffix}")
             return CommandResult(success=True, message="\n".join(lines))
         
         elif subcommand == "save":
             name = ctx.args[1] if len(ctx.args) > 1 else None
-            ctx.app.session_manager.save_session(name)
+            ctx.app.session_manager.save_session(title=name)
             return CommandResult(success=True, message=f"Session saved" + (f" as {name}" if name else ""))
         
         elif subcommand == "resume":
             if len(ctx.args) < 2:
                 return CommandResult(success=True, message="Usage: /chat resume <name>")
             name = ctx.args[1]
-            # TODO: Implement session resume
-            return CommandResult(success=True, message=f"Session resume not yet implemented")
+            if ctx.app.resume_session(name):
+                return CommandResult(success=True, message=f"Session resumed: {name}")
+            return CommandResult(success=True, message=f"Session not found: {name}")
         
         elif subcommand == "delete":
             if len(ctx.args) < 2:
                 return CommandResult(success=True, message="Usage: /chat delete <name>")
             name = ctx.args[1]
-            # TODO: Implement session delete
-            return CommandResult(success=True, message=f"Session delete not yet implemented")
+            if ctx.app.session_manager.delete_session(name):
+                return CommandResult(success=True, message=f"Session deleted: {name}")
+            return CommandResult(success=True, message=f"Session not found: {name}")
         
         else:
             return CommandResult(

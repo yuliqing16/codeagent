@@ -1,8 +1,9 @@
 """Tests for input mode functionality"""
 
 import pytest
+from unittest.mock import MagicMock
 from textual.app import App
-from textual.widgets import Input
+from textual.widgets import Input, Static
 
 from codeflow.tui.widgets.input import UserInput, InputMode
 
@@ -68,6 +69,19 @@ class TestInputMode:
         widget = UserInput()
         mode = widget._get_mode_from_text("!!history")
         assert mode == InputMode.SHELL
+
+    def test_arrow_keys_not_intercepted_in_prompt_mode(self):
+        """Arrow keys should keep native input behavior outside command completion"""
+        widget = UserInput()
+        widget.current_mode = InputMode.PROMPT
+
+        event = MagicMock()
+        event.key = "up"
+
+        handled = widget.on_key(event)
+
+        assert handled is False
+        event.prevent_default.assert_not_called()
 
 
 class InputTestApp(App):
@@ -141,3 +155,27 @@ async def test_input_container_get_status_bar():
         container = pilot.app.query_one(InputContainer)
         status_bar = container.get_status_bar()
         assert isinstance(status_bar, StatusBarWidget)
+
+
+@pytest.mark.asyncio
+async def test_input_container_prefix_updates_with_mode():
+    """Prefix indicator should reflect current input mode"""
+    from codeflow.commands.registry import CommandRegistry
+    from codeflow.tui.widgets.input import InputContainer
+
+    registry = CommandRegistry()
+
+    class TestApp(App):
+        def compose(self):
+            yield InputContainer(registry)
+
+    async with TestApp().run_test() as pilot:
+        container = pilot.app.query_one(InputContainer)
+        input_widget = container.query_one(UserInput)
+        prefix = container.query_one(".input-prefix", Static)
+
+        input_widget.value = "/help"
+        input_widget.current_mode = InputMode.COMMAND
+        await pilot.pause()
+
+        assert "/" in str(prefix.render())

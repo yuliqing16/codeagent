@@ -23,6 +23,10 @@ def mock_app():
     app.tools.list_names = MagicMock(return_value=["read_file", "write_file"])
     app.exit = MagicMock()
     app.action_clear_context = MagicMock()
+    app.set_current_model = MagicMock()
+    app.resume_session = MagicMock(return_value=True)
+    app.settings = MagicMock()
+    app.settings.model.current_model = "gpt-4"
     return app
 
 
@@ -140,6 +144,7 @@ async def test_model_command_with_args(mock_app):
     
     assert result.success is True
     assert "gpt-4o" in result.message
+    mock_app.set_current_model.assert_called_once_with("gpt-4o")
 
 
 @pytest.mark.asyncio
@@ -211,12 +216,14 @@ async def test_chat_list_command(mock_app):
     
     mock_app.session_manager = MagicMock()
     mock_app.session_manager.list_sessions = MagicMock(return_value=[
-        MagicMock(session_id="s1", model="gpt-4")
+        {"id": "s1", "model": "gpt-4", "title": "First chat"}
     ])
     
     result = await cmd.execute(ctx)
     
     assert result.success is True
+    assert "s1" in result.message
+    assert "First chat" in result.message
 
 
 @pytest.mark.asyncio
@@ -231,6 +238,7 @@ async def test_chat_save_command(mock_app):
     result = await cmd.execute(ctx)
     
     assert result.success is True
+    mock_app.session_manager.save_session.assert_called_once_with(title="test-session")
 
 
 @pytest.mark.asyncio
@@ -274,3 +282,30 @@ async def test_chat_unknown_subcommand(mock_app):
     
     assert result.success is True
     assert "Unknown subcommand" in result.message
+
+
+@pytest.mark.asyncio
+async def test_chat_resume_command(mock_app):
+    """Test chat resume subcommand"""
+    cmd = ChatCommand()
+    ctx = CommandContext(app=mock_app, args=["resume", "session-1"], raw_input="/chat resume session-1")
+
+    result = await cmd.execute(ctx)
+
+    assert result.success is True
+    mock_app.resume_session.assert_called_once_with("session-1")
+
+
+@pytest.mark.asyncio
+async def test_chat_delete_command(mock_app):
+    """Test chat delete subcommand"""
+    cmd = ChatCommand()
+    ctx = CommandContext(app=mock_app, args=["delete", "session-1"], raw_input="/chat delete session-1")
+
+    mock_app.session_manager = MagicMock()
+    mock_app.session_manager.delete_session = MagicMock(return_value=True)
+
+    result = await cmd.execute(ctx)
+
+    assert result.success is True
+    mock_app.session_manager.delete_session.assert_called_once_with("session-1")
