@@ -81,9 +81,9 @@ class ProgressDisplay(Static):
     ProgressDisplay {
         width: auto;
         content-align: right middle;
-        padding: 0 1;
-        background: #0f1723;
-        border: round #263244;
+        padding: 0;
+        background: transparent;
+        border: none;
     }
     
     ProgressDisplay.hidden {
@@ -196,7 +196,7 @@ class StatusBarWidget(Horizontal):
         width: 100%;
         background: transparent;
         border: none;
-        padding: 0 0 1 0;
+        padding: 0;
     }
     
     .spacer {

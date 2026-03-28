@@ -41,22 +41,22 @@ class TestInputMode:
         assert mode == InputMode.PROMPT
     
     def test_get_prefix_for_prompt(self):
-        """Prompt mode prefix should use tray label"""
+        """Prompt mode prefix should use terminal-style chevron"""
         widget = UserInput()
         widget.current_mode = InputMode.PROMPT
-        assert widget.get_prefix() == "Ask"
+        assert widget.get_prefix() == ">"
     
     def test_get_prefix_for_command(self):
-        """Command mode prefix should use tray label"""
+        """Command mode prefix should use slash"""
         widget = UserInput()
         widget.current_mode = InputMode.COMMAND
-        assert widget.get_prefix() == "Cmd"
+        assert widget.get_prefix() == "/"
     
     def test_get_prefix_for_shell(self):
-        """Shell mode prefix should use tray label"""
+        """Shell mode prefix should use bang"""
         widget = UserInput()
         widget.current_mode = InputMode.SHELL
-        assert widget.get_prefix() == "Sh"
+        assert widget.get_prefix() == "!"
     
     def test_double_slash_is_command_mode(self):
         """Double slash should still be COMMAND mode"""
@@ -116,6 +116,32 @@ class TestInputModeAsync:
             await pilot.press("escape")
             assert input_widget.value == ""
 
+    @pytest.mark.asyncio
+    async def test_slash_mode_keeps_prefix_out_of_visible_input(self):
+        """Typing a slash command should not leave a duplicated slash in the input value"""
+        async with InputTestApp().run_test() as pilot:
+            input_widget = pilot.app.query_one(UserInput)
+
+            await pilot.click(UserInput)
+            await pilot.press("/", "h", "e", "l", "p")
+            await pilot.pause(delay=0.1)
+
+            assert input_widget.current_mode == InputMode.COMMAND
+            assert input_widget.value == "help"
+
+    @pytest.mark.asyncio
+    async def test_shell_mode_keeps_prefix_out_of_visible_input(self):
+        """Typing a shell command should not leave a duplicated bang in the input value"""
+        async with InputTestApp().run_test() as pilot:
+            input_widget = pilot.app.query_one(UserInput)
+
+            await pilot.click(UserInput)
+            await pilot.press("!", "l", "s")
+            await pilot.pause(delay=0.1)
+
+            assert input_widget.current_mode == InputMode.SHELL
+            assert input_widget.value == "ls"
+
 
 @pytest.mark.asyncio
 async def test_input_container_has_status_bar():
@@ -174,11 +200,24 @@ async def test_input_container_prefix_updates_with_mode():
         input_widget = container.query_one(UserInput)
         prefix = container.query_one(".input-prefix", Static)
 
-        input_widget.value = "/help"
-        input_widget.current_mode = InputMode.COMMAND
+        await pilot.click(UserInput)
+        await pilot.press("/")
+        await pilot.pause(delay=0.1)
+
+        assert "/" in str(prefix.render())
+
+
+@pytest.mark.asyncio
+async def test_apply_completion_uses_compact_command_text():
+    """Command completion should fill the command text without an extra slash"""
+    async with InputTestApp().run_test() as pilot:
+        widget = pilot.app.query_one(UserInput)
+        widget.current_mode = InputMode.COMMAND
+
+        widget.apply_completion("help")
         await pilot.pause()
 
-        assert "Cmd" in str(prefix.render())
+        assert widget.value == "help "
 
 
 @pytest.mark.asyncio

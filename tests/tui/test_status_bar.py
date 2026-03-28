@@ -4,7 +4,11 @@ import pytest
 from textual.app import App
 from textual.widgets import Static
 from rich.text import Text
-from codeflow.tui.widgets.status_bar import StatusBarWidget, ContextUsageDisplay
+from codeflow.tui.widgets.status_bar import (
+    StatusBarWidget,
+    ContextUsageDisplay,
+    ProgressDisplay,
+)
 
 
 class StatusBarTestApp(App):
@@ -133,3 +137,9 @@ def test_context_usage_display_returns_styled_text():
 
     assert isinstance(content, Text)
     assert any("red" in str(span.style) for span in content.spans)
+
+
+def test_progress_display_uses_inline_unboxed_style():
+    """Activity indicator should not use its old bordered pill styling"""
+    assert "border: round" not in ProgressDisplay.DEFAULT_CSS
+    assert "background: #0f1723" not in ProgressDisplay.DEFAULT_CSS
