@@ -1,5 +1,6 @@
 import pytest
 from codeflow.tui.widgets.preview import PreviewWidget
+from textual.app import App
 
 
 def test_preview_detect_language():
@@ -51,3 +52,19 @@ def test_preview_detect_language_case_insensitive():
     assert widget._detect_language("test.PY") == "python"
     assert widget._detect_language("app.JS") == "javascript"
     assert widget._detect_language("config.YAML") == "yaml"
+
+
+@pytest.mark.asyncio
+async def test_preview_shows_empty_state_by_default():
+    """Preview sidebar should render an explicit empty state before a file is selected"""
+
+    class TestApp(App):
+        def compose(self):
+            yield PreviewWidget()
+
+    async with TestApp().run_test() as pilot:
+        preview = pilot.app.query_one(PreviewWidget)
+        await pilot.pause()
+
+        rendered_children = [str(child.render()) for child in preview.children]
+        assert any("暂无预览" in child for child in rendered_children)

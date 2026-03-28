@@ -24,11 +24,14 @@ class UserInput(Input):
     UserInput {
         margin: 0;
         border: none;
-        background: $surface;
+        background: transparent;
+        color: #e6edf7;
+        padding: 0 1;
     }
 
     UserInput:focus {
         border: none;
+        background: transparent;
     }
 
     UserInput.prompt-mode {
@@ -102,11 +105,11 @@ class UserInput(Input):
     def get_prefix(self) -> str:
         """Get the prefix to display based on current mode"""
         if self.current_mode == InputMode.COMMAND:
-            return "/ "
+            return "Cmd"
         elif self.current_mode == InputMode.SHELL:
-            return "! "
+            return "Sh"
         else:
-            return "> "
+            return "Ask"
     
     def _update_mode_style(self):
         """Update CSS class based on current mode"""
@@ -207,9 +210,10 @@ class CommandCompleter(Static):
         display: none;
         height: auto;
         max-height: 15;
-        background: $surface;
-        border: solid $accent;
-        padding: 0 1;
+        background: #111827;
+        border: round #263244;
+        padding: 1;
+        margin-bottom: 1;
         overflow-y: auto;
     }
     
@@ -312,35 +316,42 @@ class InputContainer(Vertical):
     InputContainer {
         dock: bottom;
         height: auto;
-        margin: 0;
-        background: $surface;
-        border-top: solid $primary;
+        margin: 1 1 1 1;
+        padding: 0;
+        background: transparent;
+        border: none;
     }
 
     InputContainer .input-prefix {
-        width: 2;
-        color: $primary;
-        background: $surface;
+        width: 7;
+        min-width: 7;
+        color: #dce6f5;
+        background: #182233;
+        content-align: center middle;
+        text-style: bold;
+        border: round #2a3a52;
+        margin-right: 1;
     }
 
     InputContainer .input-row {
         height: auto;
-        background: $surface;
-        border-bottom: solid $primary;
+        background: #101826;
+        border: round #263244;
+        padding: 1;
     }
 
     InputContainer UserInput {
         width: 1fr;
-        background: $surface;
+        background: transparent;
         border: none;
     }
 
     InputContainer Footer {
-        background: $surface;
+        background: transparent;
         border: none;
         height: 1;
         margin: 0;
-        padding: 0;
+        padding: 0 1;
         display: block;
     }
     
@@ -354,15 +365,16 @@ class InputContainer(Vertical):
         self.command_registry = command_registry
         self._prefix_widget: Static | None = None
         self._input_widget: UserInput | None = None
+        self.add_class("input-tray")
 
     def compose(self):
         from textual.widgets import Footer
         yield StatusBarWidget(id="status-bar")
         yield CommandCompleter(self.command_registry, id="command-completer")
         with Horizontal(classes="input-row"):
-            self._prefix_widget = Static("> ", classes="input-prefix")
-            yield self._prefix_widget
             self._input_widget = UserInput(placeholder="")
+            self._prefix_widget = Static(self._input_widget.get_prefix(), classes="input-prefix")
+            yield self._prefix_widget
             yield self._input_widget
         yield Footer()
 

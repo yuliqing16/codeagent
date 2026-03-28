@@ -13,11 +13,30 @@ class MessageWidget(Static):
     DEFAULT_CSS = """
     MessageWidget {
         height: auto;
-        margin: 1 0;
+        margin: 0 0 1 0;
+        padding: 0 1 1 1;
+        background: transparent;
+        border: none;
+    }
+
+    MessageWidget.assistant-message {
+        background: #0d1117;
+        border-left: thick #2f3f56;
+    }
+
+    MessageWidget.user-message {
+        background: #111827;
+        border-left: thick #34537a;
+    }
+
+    MessageWidget.system-message,
+    MessageWidget.tool-message {
+        background: #101722;
+        border-left: thick #3d4b61;
     }
     
     MessageWidget .message-header {
-        color: $primary;
+        color: #90a0b7;
         text-style: bold;
         margin-bottom: 1;
     }
@@ -32,12 +51,19 @@ class MessageWidget(Static):
         super().__init__(**kwargs)
         self.role = role
         self.content = content
+        self.add_class("message")
+        self.add_class(f"{role}-message")
     
     def compose(self):
-        role_icons = {"user": "👤", "assistant": "🤖", "system": "⚙️", "tool": "🔧"}
-        icon = role_icons.get(self.role, "•")
-        
-        header = Text(f"{icon} {self.role.capitalize()}", style="bold")
+        role_labels = {
+            "user": "You",
+            "assistant": "Assistant",
+            "system": "System",
+            "tool": "Tool",
+        }
+        label = role_labels.get(self.role, self.role.capitalize())
+
+        header = Text(label, style="bold")
         yield Static(header, classes="message-header")
         yield Markdown(self.content or "")
 
@@ -52,18 +78,21 @@ class StreamingMessageWidget(Static):
     DEFAULT_CSS = """
     StreamingMessageWidget {
         height: auto;
-        margin: 1 0;
+        margin: 0 0 1 0;
+        padding: 0 1 1 1;
+        background: #0d1117;
+        border-left: thick #34537a;
     }
     
     StreamingMessageWidget .message-header {
-        color: $success;
+        color: #dce6f5;
         text-style: bold;
         margin-bottom: 1;
     }
     
     StreamingMessageWidget .thinking {
-        color: $text-muted;
-        background: $surface;
+        color: #95a2b5;
+        background: #0f1723;
         text-style: italic;
         padding: 1;
         margin-top: 1;
@@ -89,10 +118,13 @@ class StreamingMessageWidget(Static):
         self._content_widget: Static | None = None  # Plain text during streaming
         self._header_widget: Static | None = None
         self._finalized = False
+        self.add_class("message")
+        self.add_class("assistant-message")
+        self.add_class("streaming-message")
     
     def compose(self):
         # Header with icon
-        header = Text("🤖 Assistant", style="bold green")
+        header = Text("Assistant", style="bold")
         self._header_widget = Static(header, classes="message-header")
         yield self._header_widget
         
@@ -152,7 +184,7 @@ class StreamingMessageWidget(Static):
         if self._thinking_content:
             # Add a separator between thinking and content
             final_thinking = Text()
-            final_thinking.append("💭 思考过程\n", style="bold dim")
+            final_thinking.append("思考过程\n", style="bold dim")
             final_thinking.append("─" * 40 + "\n", style="dim")
             final_thinking.append(self._thinking_content, style="dim italic")
             final_thinking.append("\n" + "─" * 40, style="dim")
@@ -162,9 +194,9 @@ class StreamingMessageWidget(Static):
             self._thinking_widget.display = False
         
         # Update header to show completion
-        header = Text("🤖 Assistant", style="bold green")
+        header = Text("Assistant", style="bold")
         if self._thinking_content:
-            header.append(" ✓", style="green")
+            header.append(" done", style="green")
         self._header_widget.update(header)
     
     def get_thinking(self) -> str:
