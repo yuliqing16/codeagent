@@ -14,20 +14,34 @@ class PreviewWidget(VerticalScroll):
     PreviewWidget {
         height: 100%;
         overflow-y: auto;
+        padding: 1;
+        background: #111827;
     }
     
     .preview-header {
         text-style: bold;
-        color: green;
+        color: #e6edf7;
+        margin-bottom: 1;
+    }
+
+    .preview-meta {
+        color: #8b9bb0;
         margin-bottom: 1;
     }
     
     .preview-content {
-        margin: 1;
+        margin: 0;
     }
     
     .preview-error {
-        color: red;
+        color: #f87171;
+    }
+
+    .preview-empty {
+        color: #8b9bb0;
+        background: #0f1723;
+        border: round #263244;
+        padding: 1;
     }
     """
     
@@ -39,13 +53,38 @@ class PreviewWidget(VerticalScroll):
     @property
     def current_file(self) -> str:
         return self._current_file
+
+    def compose(self):
+        """Render the default empty state."""
+        yield Static(Text("Preview", style="bold"), classes="preview-header")
+        yield Static(
+            Text("暂无预览\n读取文件或写入文件后会显示在这里。", style="#8b9bb0"),
+            classes="preview-empty",
+        )
+
+    def _clear_children(self):
+        for child in list(self.children):
+            child.remove()
+
+    def _show_empty_state(self):
+        if not self.is_mounted:
+            return
+
+        self._clear_children()
+        self.mount(Static(Text("Preview", style="bold"), classes="preview-header"))
+        self.mount(
+            Static(
+                Text("暂无预览\n读取文件或写入文件后会显示在这里。", style="#8b9bb0"),
+                classes="preview-empty",
+            )
+        )
     
     def clear(self):
         """Clear the preview"""
         self._current_file = ""
         self._current_content = ""
-        for child in list(self.children):
-            child.remove()
+        if self.is_mounted:
+            self._show_empty_state()
     
     def show_file(self, path: str, content: str, language: str = None):
         """Display file content with syntax highlighting"""
@@ -53,12 +92,20 @@ class PreviewWidget(VerticalScroll):
         self._current_content = content
         
         # Clear existing content
-        for child in list(self.children):
-            child.remove()
+        if not self.is_mounted:
+            return
+
+        self._clear_children()
         
         # Header
-        header = Text(f"📄 {path}", style="bold green")
+        header = Text(path, style="bold")
         self.mount(Static(header, classes="preview-header"))
+        self.mount(
+            Static(
+                Text(f"{len(content.splitlines())} lines", style="#8b9bb0"),
+                classes="preview-meta",
+            )
+        )
         
         # Detect language from file extension if not provided
         if not language:
@@ -82,10 +129,12 @@ class PreviewWidget(VerticalScroll):
         """Display a diff view"""
         self._current_file = filename
         
-        for child in list(self.children):
-            child.remove()
+        if not self.is_mounted:
+            return
+
+        self._clear_children()
         
-        header = Text(f"📝 Diff: {filename}", style="bold yellow")
+        header = Text(f"Diff: {filename}", style="bold yellow")
         self.mount(Static(header, classes="preview-header"))
         
         # Simple diff view
@@ -112,18 +161,22 @@ class PreviewWidget(VerticalScroll):
     
     def show_error(self, message: str):
         """Display an error message"""
-        for child in list(self.children):
-            child.remove()
+        if not self.is_mounted:
+            return
+
+        self._clear_children()
         
-        error_text = Text(f"❌ {message}", style="red")
+        error_text = Text(f"Error: {message}", style="red")
         self.mount(Static(error_text, classes="preview-error"))
     
     def show_loading(self, path: str):
         """Show loading indicator"""
-        for child in list(self.children):
-            child.remove()
+        if not self.is_mounted:
+            return
+
+        self._clear_children()
         
-        loading_text = Text(f"⏳ Loading {path}...", style="yellow")
+        loading_text = Text(f"Loading {path}...", style="yellow")
         self.mount(Static(loading_text))
     
     def _detect_language(self, path: str) -> str:

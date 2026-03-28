@@ -121,25 +121,22 @@ def test_status_bar_with_context(snap_compare, mock_settings):
             run_before=set_context
         )
 @pytest.mark.snapshot
-
-def test_progress_panel_with_tools(snap_compare, mock_settings):
-    """Snapshot test: Progress panel showing running tools"""
+def test_preview_sidebar_with_file(snap_compare, mock_settings):
+    """Snapshot test: Preview sidebar showing an opened file"""
     from codeflow.tui.app import CodeFlowApp
-    from codeflow.tui.widgets.progress import ProgressPanel
-    
-    async def add_tools(pilot):
-        """Add running tools before taking snapshot"""
-        progress = pilot.app.query_one("#progress-panel", ProgressPanel)
-        progress.add_running("call-1", "read_file")
-        progress.add_running("call-2", "shell")
-        progress.mark_done("call-3", "result data", 150.0)
+    from codeflow.tui.widgets.preview import PreviewWidget
+
+    async def show_preview(pilot):
+        """Populate preview sidebar before taking snapshot"""
+        preview = pilot.app.query_one("#preview-panel", PreviewWidget)
+        preview.show_file("codeflow/tui/app.py", "def main():\n    return 'ok'\n")
         await pilot.pause()
-    
+
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
             "../../codeflow/__main__.py",
             terminal_size=(100, 30),
-            run_before=add_tools
+            run_before=show_preview
         )
 @pytest.mark.snapshot
 

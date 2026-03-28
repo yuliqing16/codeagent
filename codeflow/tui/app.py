@@ -44,65 +44,84 @@ class CodeFlowApp(App):
     CSS = """
     Screen {
         layout: vertical;
+        background: #0b0f14;
     }
-    
+
+    Header {
+        background: #0b0f14;
+        color: #7b8798;
+        border: none;
+        height: 1;
+    }
+
+    Footer {
+        background: #0b0f14;
+        color: #738195;
+        border: none;
+    }
+
     #main-container {
-        layout: grid;
-        grid-size: 2 2;
-        grid-columns: 2fr 1fr;
-        grid-rows: 1fr 1fr;
+        layout: horizontal;
+        height: 1fr;
+        padding: 1 2 0 2;
+        background: #0b0f14;
     }
-    
+
     #main-container.narrow-mode {
-        grid-size: 1 1;
-        grid-columns: 1fr;
-        grid-rows: 1fr;
+        padding: 1 1 0 1;
     }
-    
-    .panel {
-        border: solid green;
-        padding: 1;
-    }
-    
+
     #chat-panel {
-        column-span: 1;
-        row-span: 2;
+        width: 3fr;
+        min-width: 0;
+        padding: 0 2 0 0;
+        background: transparent;
+        border: none;
         overflow-y: auto;
     }
-    
+
     #main-container.narrow-mode #chat-panel {
-        column-span: 1;
-        row-span: 1;
+        width: 1fr;
+        padding-right: 0;
     }
-    
-    #progress-panel, #preview-panel {
-        column-span: 1;
-        row-span: 1;
-    }
-    
+
     #preview-panel {
-        row-span: 2;
+        width: 36;
+        min-width: 28;
+        max-width: 42;
+        background: #111827;
+        border: round #1f2937;
+        padding: 0;
     }
-    
+
+    #progress-panel {
+        display: none;
+    }
+
     .side-panel-hidden {
+        display: none;
+    }
+
+    .activity-panel-hidden {
         display: none;
     }
     
     /* Markdown widget styling */
     Markdown {
         background: transparent;
+        color: #d6deeb;
     }
     
     MarkdownH1 {
         text-style: bold;
-        color: $primary;
+        color: #f2f5f9;
         margin-top: 1;
         margin-bottom: 1;
     }
     
     MarkdownH2 {
         text-style: bold;
-        color: $primary;
+        color: #f2f5f9;
         margin-top: 1;
         margin-bottom: 1;
     }
@@ -118,15 +137,15 @@ class CodeFlowApp(App):
     }
     
     MarkdownFence {
-        background: $surface;
-        margin: 1;
+        background: #0f1723;
+        margin: 1 0;
         padding: 1;
     }
     
     MarkdownBlockQuote {
-        background: $surface;
-        border-left: thick $primary;
-        margin: 1;
+        background: #0f1723;
+        border-left: thick #375a7f;
+        margin: 1 0;
         padding: 1;
     }
     
@@ -304,9 +323,9 @@ class CodeFlowApp(App):
     def compose(self):
         yield Header()
         with Container(id="main-container"):
-            yield ChatWidget(id="chat-panel", classes="panel")
-            yield ProgressPanel(id="progress-panel", classes="panel side-panel")
-            yield PreviewWidget(id="preview-panel", classes="panel side-panel")
+            yield ChatWidget(id="chat-panel", classes="main-stage")
+            yield ProgressPanel(id="progress-panel", classes="activity-panel-hidden")
+            yield PreviewWidget(id="preview-panel", classes="side-panel preview-sidebar")
         yield InputContainer(self.command_registry, id="input-container")
     
     def on_mount(self):
@@ -333,15 +352,14 @@ class CodeFlowApp(App):
         
         self._narrow_mode = narrow_mode
         main_container = self.query_one("#main-container")
+        preview_panel = self.query_one("#preview-panel", PreviewWidget)
         
         if narrow_mode:
             main_container.add_class("narrow-mode")
-            for panel in self.query(".side-panel"):
-                panel.add_class("side-panel-hidden")
+            preview_panel.add_class("side-panel-hidden")
         else:
             main_container.remove_class("narrow-mode")
-            for panel in self.query(".side-panel"):
-                panel.remove_class("side-panel-hidden")
+            preview_panel.remove_class("side-panel-hidden")
     
     def _on_stream(self, content: str):
         """Handle streaming content from agent"""

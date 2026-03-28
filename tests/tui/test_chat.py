@@ -162,6 +162,23 @@ def test_message_widget_role_icons():
         assert widget.role == role
 
 
+def test_message_widget_uses_role_specific_classes():
+    """Message widgets should expose semantic role classes for styling"""
+    widget = MessageWidget("assistant", "test")
+
+    assert widget.has_class("message")
+    assert widget.has_class("assistant-message")
+
+
+def test_streaming_message_widget_uses_assistant_streaming_classes():
+    """Streaming widget should carry assistant styling hooks"""
+    widget = StreamingMessageWidget()
+
+    assert widget.has_class("message")
+    assert widget.has_class("assistant-message")
+    assert widget.has_class("streaming-message")
+
+
 def test_streaming_message_widget_markdown_initialization():
     """Test StreamingMessageWidget initializes correctly for streaming"""
     widget = StreamingMessageWidget()

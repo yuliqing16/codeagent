@@ -16,7 +16,7 @@ class ContextUsageDisplay(Static):
         width: auto;
         min-width: 25;
         content-align: left middle;
-        padding: 0 1;
+        padding: 0;
     }
     """
     
@@ -75,12 +75,15 @@ class ContextUsageDisplay(Static):
 
 
 class ProgressDisplay(Static):
-    """Progress bar with animation"""
+    """Lightweight activity indicator"""
     
     DEFAULT_CSS = """
     ProgressDisplay {
         width: auto;
         content-align: right middle;
+        padding: 0 1;
+        background: #0f1723;
+        border: round #263244;
     }
     
     ProgressDisplay.hidden {
@@ -99,8 +102,7 @@ class ProgressDisplay(Static):
         self._status = "idle"
         self._current_operation = ""
         self._start_time = 0
-        self._pos = 0
-        self._direction = 1
+        self._frame_index = 0
         self._animation_handle = None
         self._content_widget = None
     
@@ -109,25 +111,22 @@ class ProgressDisplay(Static):
         yield self._content_widget
     
     def _build_display(self) -> Text:
-        """Build progress bar display"""
+        """Build activity display"""
         if self._status == "idle":
             return Text("")
         
         elapsed = time.time() - self._start_time
-        
-        bar_width = 8
-        filled = int(self._pos * bar_width / 100)
-        empty = bar_width - filled
-        
         color = self.STATUS_COLORS.get(self._status, "#888888")
+        frames = ["●", "◐", "◓", "◑", "◒"]
+        marker = frames[self._frame_index % len(frames)]
         
         text = Text()
-        text.append("[", style="dim")
-        text.append("█" * filled, style=Style(color=color))
-        text.append("░" * empty, style="dim")
-        text.append("] ", style="dim")
-        text.append(self._current_operation, style="bold")
-        text.append(f" ({elapsed:.1f}s)", style="dim")
+        text.append(marker, style=Style(color=color, bold=True))
+        if self._current_operation:
+            text.append(f" {self._current_operation}", style="bold #dce6f5")
+        else:
+            text.append(f" {self._status}", style="bold #dce6f5")
+        text.append(f"  {elapsed:.1f}s", style="dim")
         
         return text
     
@@ -136,11 +135,7 @@ class ProgressDisplay(Static):
         if self._status == "idle":
             return
         
-        self._pos += 5 * self._direction
-        if self._pos >= 100:
-            self._direction = -1
-        elif self._pos <= 0:
-            self._direction = 1
+        self._frame_index += 1
         
         if self._content_widget:
             self._content_widget.update(self._build_display())
@@ -153,8 +148,7 @@ class ProgressDisplay(Static):
         self._status = status
         self._current_operation = operation
         self._start_time = time.time()
-        self._pos = 0
-        self._direction = 1
+        self._frame_index = 0
         
         self.remove_class("hidden")
         
@@ -200,9 +194,9 @@ class StatusBarWidget(Horizontal):
     StatusBarWidget {
         height: auto;
         width: 100%;
-        background: $surface;
-        border-bottom: solid $border;
-        padding: 0 1;
+        background: transparent;
+        border: none;
+        padding: 0 0 1 0;
     }
     
     .spacer {

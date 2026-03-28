@@ -1,9 +1,7 @@
 """Tool call display widget"""
 
 from textual.widgets import Static
-from textual.containers import Vertical
 from rich.text import Text
-from rich.panel import Panel
 from rich.style import Style
 
 
@@ -13,41 +11,42 @@ class ToolCallWidget(Static):
     DEFAULT_CSS = """
     ToolCallWidget {
         height: auto;
-        margin: 0 1;
-        padding: 0;
+        margin: 0 0 1 0;
+        padding: 1;
+        background: #0f1723;
+        border: round #263244;
     }
     
     ToolCallWidget.running {
-        border-left: heavy #f0ad4e;
+        border-left: thick #f0ad4e;
     }
     
     ToolCallWidget.success {
-        border-left: heavy #5cb85c;
+        border-left: thick #5cb85c;
     }
     
     ToolCallWidget.error {
-        border-left: heavy #d9534f;
+        border-left: thick #d9534f;
     }
     
     ToolCallWidget .header {
-        padding: 0 1;
         text-style: bold;
+        color: #dce6f5;
     }
     
     ToolCallWidget .params {
-        padding: 0 1;
-        color: #888888;
+        color: #8b9bb0;
     }
     
     ToolCallWidget .result {
-        padding: 0 1;
-        color: #cccccc;
+        color: #cbd5e1;
+        margin-top: 1;
     }
     
     ToolCallWidget .expand-hint {
-        padding: 0 1;
-        color: #666666;
+        color: #7c8aa0;
         text-style: italic;
+        margin-top: 1;
     }
     
     ToolCallWidget.collapsed .result {
@@ -80,6 +79,7 @@ class ToolCallWidget(Static):
         self._expanded = False
         # 读取类工具默认折叠
         self._collapsed_by_default = tool_name in self.READ_TOOLS
+        self.add_class("tool-event")
         
         # Widget references
         self._header_widget: Static | None = None
@@ -133,7 +133,7 @@ class ToolCallWidget(Static):
         
         # Expand hint (hidden initially)
         self._expand_hint_widget = Static(
-            "[Press E to expand]", 
+            "Press e to expand",
             classes="expand-hint"
         )
         self._expand_hint_widget.display = False
@@ -145,9 +145,9 @@ class ToolCallWidget(Static):
     def _build_header(self) -> Text:
         """Build header text with icon and status"""
         status_icons = {
-            "running": "⏳",
-            "success": "✓",
-            "error": "✗"
+            "running": "●",
+            "success": "●",
+            "error": "●"
         }
         status_colors = {
             "running": "#f0ad4e",
@@ -160,12 +160,13 @@ class ToolCallWidget(Static):
         
         header = Text()
         header.append(f"{icon} ", style=Style(color=color))
-        header.append(self._tool_name, style="bold")
+        header.append("Tool ", style=Style(color="#8b9bb0"))
+        header.append(self._tool_name, style="bold #dce6f5")
         
         if self._status == "running":
-            header.append(" (running...)", style="dim")
+            header.append(" running", style="dim")
         elif self._elapsed_ms > 0:
-            header.append(f" ({self._elapsed_ms:.1f}ms)", style="dim")
+            header.append(f" {self._elapsed_ms:.1f}ms", style="dim")
         
         return header
     
@@ -180,7 +181,7 @@ class ToolCallWidget(Static):
                 value = value[:47] + "..."
             parts.append(f"{key}={repr(value)}")
         
-        return "Args: " + ", ".join(parts)
+        return "args  " + ", ".join(parts)
     
     def _truncate_result(self, result: str) -> tuple[str, bool]:
         """Truncate result for display. Returns (truncated_result, was_truncated)"""
@@ -228,7 +229,7 @@ class ToolCallWidget(Static):
                 lines = result.split("\n")
                 line_count = len(lines)
                 char_count = len(result)
-                brief = f"[{line_count} lines, {char_count} chars - press E to expand]"
+                brief = f"{line_count} lines, {char_count} chars, press e to expand"
                 self._result_widget.update(Text(brief, style=Style(color="#666666", italic=True)))
                 self._result_widget.display = True
                 self._truncated = True

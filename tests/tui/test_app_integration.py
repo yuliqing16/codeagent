@@ -9,6 +9,7 @@ import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from textual.widgets import Static
+from textual.geometry import Size
 from codeflow.tui.app import CodeFlowApp
 from codeflow.tui.widgets.chat import ChatWidget, StreamingMessageWidget
 from codeflow.tui.widgets.input import UserInput, InputMode, CommandCompleter, InputContainer
@@ -826,32 +827,51 @@ class TestResponsiveLayout:
     """Test responsive layout for narrow/wide screens"""
     
     @pytest.mark.asyncio
-    async def test_wide_screen_shows_side_panels(self, mock_settings):
-        """Test that side panels are visible on wide screens"""
+    async def test_wide_screen_prioritizes_preview_sidebar(self, mock_settings):
+        """Wide layout should keep preview visible while auxiliary activity stays hidden"""
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
             async with app.run_test(size=(100, 30)) as pilot:
-                # Side panels should be visible
                 progress = app.query_one("#progress-panel", ProgressPanel)
                 preview = app.query_one("#preview-panel", PreviewWidget)
                 
-                assert not progress.has_class("side-panel-hidden")
                 assert not preview.has_class("side-panel-hidden")
+                assert progress.has_class("activity-panel-hidden")
                 assert not app._narrow_mode
     
     @pytest.mark.asyncio
-    async def test_narrow_screen_hides_side_panels(self, mock_settings):
-        """Test that side panels are hidden on narrow screens"""
+    async def test_narrow_screen_hides_preview_sidebar(self, mock_settings):
+        """Narrow layout should collapse to chat-first single column"""
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
             async with app.run_test(size=(60, 30)) as pilot:
-                # Side panels should be hidden
                 progress = app.query_one("#progress-panel", ProgressPanel)
                 preview = app.query_one("#preview-panel", PreviewWidget)
                 
-                assert progress.has_class("side-panel-hidden")
                 assert preview.has_class("side-panel-hidden")
+                assert progress.has_class("activity-panel-hidden")
                 assert app._narrow_mode
+
+    @pytest.mark.asyncio
+    async def test_preview_state_survives_layout_toggle(self, mock_settings):
+        """Preview content should remain available after switching between wide and narrow layouts"""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test(size=(100, 30)) as pilot:
+                app.show_file_preview("demo.py", "print('x')\n")
+                await pilot.pause()
+
+                app._size = Size(60, 30)
+                app._update_layout_for_screen_size()
+                await pilot.pause()
+
+                app._size = Size(100, 30)
+                app._update_layout_for_screen_size()
+                await pilot.pause()
+
+                preview = app.query_one("#preview-panel", PreviewWidget)
+                assert preview.current_file == "demo.py"
+                assert preview._current_content == "print('x')\n"
     
     @pytest.mark.asyncio
     async def test_narrow_mode_threshold(self, mock_settings):
@@ -1015,7 +1035,7 @@ class TestVisualAppearance:
     
     @pytest.mark.asyncio
     async def test_input_has_prefix_indicator(self, mock_settings):
-        """Test that input has > prefix indicator"""
+        """Prompt mode should use the tray label instead of a raw terminal chevron"""
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
             async with app.run_test() as pilot:
@@ -1026,7 +1046,7 @@ class TestVisualAppearance:
                 
                 # Render and check content
                 render = prefix.render()
-                assert ">" in str(render)
+                assert "Ask" in str(render)
 
     @pytest.mark.asyncio
     async def test_input_prefix_changes_for_command_mode(self, mock_settings):
@@ -1042,7 +1062,7 @@ class TestVisualAppearance:
                 await pilot.press("/")
                 await pilot.pause(delay=0.1)
 
-                assert "/" in str(prefix.render())
+                assert "Cmd" in str(prefix.render())
     
     @pytest.mark.asyncio
     async def test_status_bar_shows_context(self, mock_settings):

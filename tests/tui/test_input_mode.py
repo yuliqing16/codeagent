@@ -41,22 +41,22 @@ class TestInputMode:
         assert mode == InputMode.PROMPT
     
     def test_get_prefix_for_prompt(self):
-        """Prompt mode prefix should be '> '"""
+        """Prompt mode prefix should use tray label"""
         widget = UserInput()
         widget.current_mode = InputMode.PROMPT
-        assert widget.get_prefix() == "> "
+        assert widget.get_prefix() == "Ask"
     
     def test_get_prefix_for_command(self):
-        """Command mode prefix should be '/ '"""
+        """Command mode prefix should use tray label"""
         widget = UserInput()
         widget.current_mode = InputMode.COMMAND
-        assert widget.get_prefix() == "/ "
+        assert widget.get_prefix() == "Cmd"
     
     def test_get_prefix_for_shell(self):
-        """Shell mode prefix should be '! '"""
+        """Shell mode prefix should use tray label"""
         widget = UserInput()
         widget.current_mode = InputMode.SHELL
-        assert widget.get_prefix() == "! "
+        assert widget.get_prefix() == "Sh"
     
     def test_double_slash_is_command_mode(self):
         """Double slash should still be COMMAND mode"""
@@ -178,4 +178,21 @@ async def test_input_container_prefix_updates_with_mode():
         input_widget.current_mode = InputMode.COMMAND
         await pilot.pause()
 
-        assert "/" in str(prefix.render())
+        assert "Cmd" in str(prefix.render())
+
+
+@pytest.mark.asyncio
+async def test_input_container_has_tray_class():
+    """Input container should expose tray styling class"""
+    from codeflow.commands.registry import CommandRegistry
+    from codeflow.tui.widgets.input import InputContainer
+
+    registry = CommandRegistry()
+
+    class TestApp(App):
+        def compose(self):
+            yield InputContainer(registry)
+
+    async with TestApp().run_test() as pilot:
+        container = pilot.app.query_one(InputContainer)
+        assert container.has_class("input-tray")
