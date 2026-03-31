@@ -1,0 +1,248 @@
+"""Tests for REPL mode"""
+
+import pytest
+from unittest.mock import AsyncMock, MagicMock, patch
+from codeflow.repl import ReplRunner, C
+
+
+@pytest.fixture
+def mock_settings():
+    """Create mock settings."""
+    settings = MagicMock()
+    settings.model.base_url = "http://localhost:8000"
+    settings.model.api_key = "test-key"
+    settings.model.current_model = "test-model"
+    settings.tools.shell.timeout = 30
+    settings.tools.shell.blocked_commands = []
+    settings.get_max_context_tokens.return_value = 8000
+    return settings
+
+
+@pytest.fixture
+def repl_runner(mock_settings):
+    """Create a ReplRunner with mocked dependencies."""
+    with patch("codeflow.repl.load_settings", return_value=mock_settings), \
+         patch("codeflow.repl.readline") as mock_readline:
+        runner = ReplRunner()
+        yield runner
+
+
+class TestReplRunner:
+    """Test ReplRunner functionality."""
+
+    def test_init(self, repl_runner):
+        """Test ReplRunner initialization."""
+        assert repl_runner.running is False
+        assert repl_runner.debug is False
+        assert repl_runner.model_client is not None
+        assert repl_runner.tools is not None
+        assert repl_runner.agent is not None
+
+    def test_is_command(self, repl_runner):
+        """Test command detection."""
+        assert repl_runner._is_command("/help") is True
+        assert repl_runner._is_command("/quit") is True
+        assert repl_runner._is_command("hello") is False
+        assert repl_runner._is_command("") is False
+
+    def test_format_args(self, repl_runner):
+        """Test argument formatting."""
+        # Short args
+        result = repl_runner._format_args({"key": "value"})
+        assert '"key"' in result
+        assert '"value"' in result
+
+        # Long args get truncated
+        long_args = {"file": "a" * 200}
+        result = repl_runner._format_args(long_args)
+        assert len(result) <= 125  # 120 + "..."
+        assert result.endswith("...")
+
+    @pytest.mark.asyncio
+    async def test_handle_help_command(self, repl_runner):
+        """Test /help command."""
+        result = await repl_runner._handle_command("/help")
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_handle_quit_command(self, repl_runner):
+        """Test /quit command."""
+        result = await repl_runner._handle_command("/quit")
+        assert result is False
+
+    @pytest.mark.asyncio
+    async def test_handle_exit_command(self, repl_runner):
+        """Test /exit command."""
+        result = await repl_runner._handle_command("/exit")
+        assert result is False
+
+    @pytest.mark.asyncio
+    async def test_handle_q_command(self, repl_runner):
+        """Test /q command."""
+        result = await repl_runner._handle_command("/q")
+        assert result is False
+
+    @pytest.mark.asyncio
+    async def test_handle_clear_command(self, repl_runner):
+        """Test /clear command."""
+        # Add a message to context
+        repl_runner.agent.context.add_message("user", "test")
+        assert len(repl_runner.agent.context.messages) > 0
+
+        result = await repl_runner._handle_command("/clear")
+        assert result is True
+        assert len(repl_runner.agent.context.messages) == 0
+
+    @pytest.mark.asyncio
+    async def test_handle_tools_command(self, repl_runner):
+        """Test /tools command."""
+        result = await repl_runner._handle_command("/tools")
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_handle_skills_command(self, repl_runner):
+        """Test /skills command."""
+        result = await repl_runner._handle_command("/skills")
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_handle_model_command_no_args(self, repl_runner):
+        """Test /model command without arguments."""
+        result = await repl_runner._handle_command("/model")
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_handle_model_command_with_args(self, repl_runner):
+        """Test /model command with model ID."""
+        result = await repl_runner._handle_command("/model new-model")
+        assert result is True
+        assert repl_runner.model_client.current_model == "new-model"
+
+    @pytest.mark.asyncio
+    async def test_handle_unknown_command(self, repl_runner):
+        """Test unknown command handling."""
+        result = await repl_runner._handle_command("/unknown")
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_handle_fuzzy_match(self, repl_runner):
+        """Test fuzzy command matching."""
+        # "hel" should match "help"
+        result = await repl_runner._handle_command("/hel")
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_handle_empty_command(self, repl_runner):
+        """Test empty command input."""
+        result = await repl_runner._handle_command("/")
+        assert result is True
+
+
+class TestReplRunnerCallbacks:
+    """Test REPL runner callback methods."""
+
+    def test_on_stream(self, repl_runner, capsys):
+        """Test stream callback."""
+        repl_runner._thinking_started = True
+        repl_runner._on_stream("Hello")
+        captured = capsys.readouterr()
+        assert "Hello" in captured.out
+
+    def test_on_tool_start(self, repl_runner, capsys):
+        """Test tool start callback."""
+        repl_runner._on_tool_start("Read", {"file_path": "test.py"}, "call-1")
+        captured = capsys.readouterr()
+        assert "Tool Call" in captured.out
+        assert "Read" in captured.out
+
+    def test_on_tool_end_success(self, repl_runner, capsys):
+        """Test tool end callback for success."""
+        repl_runner._on_tool_end("Read", "file content", 150.0, "call-1")
+        captured = capsys.readouterr()
+        assert "Done" in captured.out
+        assert "file content" in captured.out
+
+    def test_on_tool_end_error(self, repl_runner, capsys):
+        """Test tool end callback for error."""
+        repl_runner._on_tool_end("Read", "Error: File not found", 50.0, "call-1")
+        captured = capsys.readouterr()
+        assert "Error" in captured.out
+        assert "File not found" in captured.out
+
+    def test_on_tool_end_long_result(self, repl_runner, capsys):
+        """Test tool end callback with long result."""
+        long_result = "x" * 1000
+        repl_runner._on_tool_end("Read", long_result, 50.0, "call-1")
+        captured = capsys.readouterr()
+        assert "chars total" in captured.out
+
+
+class TestReplRunnerProcessMessage:
+    """Test message processing."""
+
+    @pytest.mark.asyncio
+    async def test_process_message_no_api_key(self, repl_runner, capsys):
+        """Test processing without API key."""
+        repl_runner.model_client.api_key = None
+        await repl_runner._process_message("test")
+        captured = capsys.readouterr()
+        assert "No API key" in captured.out
+
+    @pytest.mark.asyncio
+    async def test_process_message_no_model(self, repl_runner, capsys):
+        """Test processing without model."""
+        repl_runner.model_client.current_model = None
+        await repl_runner._process_message("test")
+        captured = capsys.readouterr()
+        assert "No model" in captured.out
+
+    @pytest.mark.asyncio
+    async def test_process_message_success(self, repl_runner):
+        """Test successful message processing."""
+        from codeflow.model.client import StreamChunk
+
+        async def mock_stream(*args, **kwargs):
+            yield StreamChunk(content="Hello!", finish_reason="stop")
+
+        repl_runner.model_client.stream = mock_stream
+        repl_runner.agent.model_client.stream = mock_stream
+
+        # Should not raise
+        await repl_runner._process_message("test")
+
+    @pytest.mark.asyncio
+    async def test_process_message_with_thinking(self, repl_runner, capsys):
+        """Test message processing with reasoning/thinking content."""
+        from codeflow.model.client import StreamChunk
+
+        async def mock_stream(*args, **kwargs):
+            yield StreamChunk(reasoning_content="Let me think about this...")
+            yield StreamChunk(content="Here is the answer.", finish_reason="stop")
+
+        repl_runner.model_client.stream = mock_stream
+        repl_runner.agent.model_client.stream = mock_stream
+
+        await repl_runner._process_message("test")
+        captured = capsys.readouterr()
+        assert "Thinking" in captured.out
+        assert "Let me think about this..." in captured.out
+        assert "Here is the answer." in captured.out
+
+    @pytest.mark.asyncio
+    async def test_process_message_thinking_no_content(self, repl_runner, capsys):
+        """Test thinking content streams immediately without waiting for content."""
+        from codeflow.model.client import StreamChunk
+
+        async def mock_stream(*args, **kwargs):
+            yield StreamChunk(reasoning_content="step 1")
+            yield StreamChunk(reasoning_content="step 2")
+            yield StreamChunk(content="result", finish_reason="stop")
+
+        repl_runner.model_client.stream = mock_stream
+        repl_runner.agent.model_client.stream = mock_stream
+
+        await repl_runner._process_message("test")
+        captured = capsys.readouterr()
+        assert "step 1" in captured.out
+        assert "step 2" in captured.out
+        assert "result" in captured.out

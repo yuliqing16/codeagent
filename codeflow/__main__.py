@@ -40,6 +40,11 @@ def parse_args():
         default=None,
         help="Run in headless mode with the given message (non-interactive)"
     )
+    parser.add_argument(
+        "-t", "--tty",
+        action="store_true",
+        help="Run in interactive headless REPL mode (no TUI)"
+    )
     return parser.parse_args()
 
 
@@ -59,6 +64,12 @@ def main():
         work_dir = os.getcwd()
         enable_debug(work_dir)
         print(f"Debug logging enabled: {os.path.join(work_dir, 'debug.txt')}")
+
+    # Headless REPL mode: interactive terminal without TUI
+    if args.tty:
+        from codeflow.repl import run_repl
+        asyncio.run(run_repl(debug=debug_enabled))
+        sys.exit(0)
 
     # Headless mode: run non-interactively
     if args.message is not None:
