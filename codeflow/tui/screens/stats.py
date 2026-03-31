@@ -1,9 +1,10 @@
 """Context statistics screen"""
 
+from typing import Callable, Optional
+
 from textual.screen import Screen
 from textual.widgets import Static, DataTable, Button, ProgressBar
 from textual.containers import Container, Vertical, Horizontal
-from textual.reactive import reactive
 
 
 class StatsScreen(Screen):
@@ -86,9 +87,10 @@ class StatsScreen(Screen):
     }
     """
     
-    def __init__(self, stats_data: dict, **kwargs):
+    def __init__(self, stats_data: dict, on_refresh: Optional[Callable] = None, **kwargs):
         super().__init__(**kwargs)
         self.stats_data = stats_data
+        self._on_refresh = on_refresh
     
     def compose(self):
         with Container(id="stats-container"):
@@ -271,7 +273,28 @@ class StatsScreen(Screen):
     
     def action_refresh(self):
         """Refresh statistics data"""
-        # This will be called from the command with updated data
-        self.notify("Refreshing...", timeout=1)
-        # The actual refresh happens when the screen is dismissed and reopened
-        # or we could implement a callback to update data
+        if self._on_refresh is not None:
+            self.notify("Refreshing...", timeout=1)
+            new_data = self._on_refresh()
+            if new_data:
+                self.stats_data = new_data
+                self._clear_tables()
+                self._update_all_data()
+                self.notify("Refreshed", timeout=1)
+        else:
+            self.notify("Refresh not available", timeout=1)
+    
+    def _clear_tables(self):
+        """Clear all DataTable widgets before repopulating"""
+        for table_id in ("layer-table", "file-table", "message-table"):
+            table = self.query_one(f"#{table_id}", DataTable)
+            table.clear()
+    
+    def update_stats(self, stats_data: dict):
+        """Update stats data and refresh display"""
+        self.stats_data = stats_data
+        self._clear_tables()
+        # Update basic stats text
+        basic_static = self.query_one("#basic-stats", Static)
+        basic_static.update(self._format_basic_stats())
+        self._update_all_data()

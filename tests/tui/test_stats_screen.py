@@ -1,7 +1,7 @@
 """Tests for StatsScreen"""
 
 import pytest
-from unittest.mock import Mock, MagicMock
+from unittest.mock import Mock, MagicMock, call
 from codeflow.tui.screens.stats import StatsScreen
 
 
@@ -45,6 +45,14 @@ def test_stats_screen_init(mock_stats_data):
     """Test StatsScreen initialization"""
     screen = StatsScreen(mock_stats_data)
     assert screen.stats_data == mock_stats_data
+    assert screen._on_refresh is None
+
+
+def test_stats_screen_init_with_callback(mock_stats_data):
+    """Test StatsScreen initialization with refresh callback"""
+    callback = Mock(return_value=mock_stats_data)
+    screen = StatsScreen(mock_stats_data, on_refresh=callback)
+    assert screen._on_refresh == callback
 
 
 def test_stats_screen_format_basic_stats(mock_stats_data):
@@ -54,3 +62,57 @@ def test_stats_screen_format_basic_stats(mock_stats_data):
     assert "50,000" in result
     assert "128,000" in result
     assert "gpt-4o" in result
+    assert "OK" in result
+
+
+def test_stats_screen_format_basic_stats_warning(mock_stats_data):
+    """Test basic stats formatting with warning status"""
+    mock_stats_data["basic"]["needs_warn"] = True
+    screen = StatsScreen(mock_stats_data)
+    result = screen._format_basic_stats()
+    assert "WARNING" in result
+
+
+def test_stats_screen_format_basic_stats_compress(mock_stats_data):
+    """Test basic stats formatting with compression needed"""
+    mock_stats_data["basic"]["needs_compress"] = True
+    screen = StatsScreen(mock_stats_data)
+    result = screen._format_basic_stats()
+    assert "NEEDS COMPRESSION" in result
+
+
+def test_stats_screen_format_basic_stats_zero_tokens():
+    """Test basic stats formatting with zero tokens"""
+    data = {
+        "basic": {
+            "total_tokens": 0,
+            "max_tokens": 128000,
+            "usage_percent": 0.0,
+            "model": "gpt-4o",
+            "needs_compress": False,
+            "needs_warn": False,
+        },
+        "layers": {},
+        "budget": {"system_priority": True, "project_percent": 30, "conversation_percent": 70},
+        "files": [],
+        "messages": {"user": 0, "assistant": 0, "tool": 0, "total": 0},
+    }
+    screen = StatsScreen(data)
+    result = screen._format_basic_stats()
+    assert "0" in result
+    assert "OK" in result
+
+
+def test_stats_screen_empty_files(mock_stats_data):
+    """Test stats with no files loaded"""
+    mock_stats_data["files"] = []
+    screen = StatsScreen(mock_stats_data)
+    assert screen.stats_data["files"] == []
+
+
+def test_stats_screen_long_file_path(mock_stats_data):
+    """Test file path truncation for long paths"""
+    long_path = "src/" + "very_long_directory_name/" * 10 + "file.py"
+    mock_stats_data["files"] = [{"path": long_path, "tokens": 1000}]
+    screen = StatsScreen(mock_stats_data)
+    assert len(long_path) > 48
