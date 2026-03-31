@@ -73,13 +73,16 @@ class DebugLogger:
         cls._write(f"Messages ({len(messages)}):\n")
         for i, msg in enumerate(messages):
             role = msg.get("role", "unknown")
-            content = msg.get("content", "")
+            content = msg.get("content") or ""
             if role == "system":
                 cls._write(f"  [{i}] SYSTEM: {content[:200]}{'...' if len(content) > 200 else ''}\n")
             elif role == "user":
                 cls._write(f"  [{i}] USER: {content[:500]}{'...' if len(content) > 500 else ''}\n")
             elif role == "assistant":
-                cls._write(f"  [{i}] ASSISTANT: {content[:500]}{'...' if len(content) > 500 else ''}\n")
+                if content:
+                    cls._write(f"  [{i}] ASSISTANT: {content[:500]}{'...' if len(content) > 500 else ''}\n")
+                else:
+                    cls._write(f"  [{i}] ASSISTANT: (tool calls only)\n")
             elif role == "tool":
                 cls._write(f"  [{i}] TOOL ({msg.get('tool_call_id', '')}): {content[:200]}{'...' if len(content) > 200 else ''}\n")
             else:

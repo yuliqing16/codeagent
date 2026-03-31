@@ -151,6 +151,40 @@ class ProjectLayer(ContextLayer):
         self.files.clear()
 
 
+class ProjectDocsLayer(ContextLayer):
+    """Manages permanent project documentation (e.g., AGENTS.md) that survives context clear"""
+    
+    def __init__(self):
+        super().__init__()
+        self.docs: Dict[str, str] = {}
+    
+    def add_doc(self, name: str, content: str):
+        self.docs[name] = content
+    
+    def get_doc(self, name: str) -> Optional[str]:
+        return self.docs.get(name)
+    
+    def count_tokens(self) -> int:
+        total = 0
+        for content in self.docs.values():
+            total += len(self._encoder.encode(content))
+        return total
+    
+    def render(self, budget: Optional[int] = None) -> List[Dict]:
+        if not self.docs:
+            return []
+        
+        content_parts = []
+        for name, content in self.docs.items():
+            content_parts.append(f"### {name}\n{content}")
+        
+        content = "## Project Documentation\n\n" + "\n\n".join(content_parts)
+        return [{"role": "system", "content": content}]
+    
+    def clear(self):
+        pass
+
+
 class ConversationLayer(ContextLayer):
     """Manages conversation history with summarization"""
     
@@ -559,6 +593,7 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         # Initialize layers
         self.system_layer = SystemLayer()
         self.project_layer = ProjectLayer()
+        self.project_docs_layer = ProjectDocsLayer()
         self.conversation_layer = ConversationLayer()
         
         # Load default system prompt
@@ -602,19 +637,24 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         """Add a file to the context"""
         self.project_layer.add_file(path, content)
     
+    def add_project_doc(self, name: str, content: str):
+        """Add a permanent project document (e.g., AGENTS.md)"""
+        self.project_docs_layer.add_doc(name, content)
+    
     def remove_file(self, path: str):
         """Remove a file from context"""
         self.project_layer.remove_file(path)
     
     def clear(self):
-        """Clear all messages and files"""
+        """Clear all messages and files (except project docs)"""
         self.conversation_layer.clear()
         self.project_layer.clear()
     
     def count_tokens(self) -> int:
         """Count total tokens in context"""
         return (self.system_layer.count_tokens() + 
-                self.project_layer.count_tokens() + 
+                self.project_layer.count_tokens() +
+                self.project_docs_layer.count_tokens() +
                 self.conversation_layer.count_tokens())
     
     def build_messages(
@@ -655,6 +695,7 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
             {"role": "system", "content": prompt}
             for prompt in extra_system_prompts
         )
+        messages.extend(self.project_docs_layer.render())
         messages.extend(self.project_layer.render(budget=project_budget))
         source_messages = self.conversation_layer.messages
         if pending_messages:

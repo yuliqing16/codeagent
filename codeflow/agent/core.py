@@ -43,6 +43,7 @@ class Agent:
         self.skills.load_all()
         self.on_subagent = on_subagent
         self._auto_compress = True
+        self._cancelled = False
         
         # Update available skills in context
         skill_list = []
@@ -58,6 +59,14 @@ class Agent:
         self.tools.register(ActivateSkillTool(self))
         self.tools.register(SkillTool(self))
     
+    def cancel(self):
+        """Cancel the current operation"""
+        self._cancelled = True
+    
+    def reset_cancel(self):
+        """Reset cancellation state for new request"""
+        self._cancelled = False
+    
     async def process(
         self,
         user_input: str,
@@ -66,6 +75,8 @@ class Agent:
         allowed_tools: Optional[set[str]] = None,
     ) -> AsyncIterator[StreamChunk]:
         """Process a user message with optional per-request overlays."""
+        self._cancelled = False
+        
         # Log user input
         debug.log_user_input(user_input)
         
@@ -106,6 +117,12 @@ class Agent:
             # Warn if approaching compression threshold
             elif self.context.should_warn_compression() and self.on_stream:
                 self.on_stream("\n⚠️ [Context filling up, consider /compact]\n")
+            
+            if self._cancelled:
+                yield StreamChunk(content="\n[已中断当前操作]", finish_reason="cancelled")
+                self._cancelled = False
+                return
+            
             messages = self.context.build_messages(extra_system_prompts=extra_system_prompts)
             tool_specs = self.tools.to_openai_tools(allowed_names=allowed_tool_names)
             if not tool_specs:
@@ -203,6 +220,11 @@ class Agent:
                 # Auto-prune after tool execution if context is getting full
                 if self._auto_compress and self.context.should_warn_compression():
                     self.context.prune_tool_outputs()
+                
+                if self._cancelled:
+                    yield StreamChunk(content="\n[已中断当前操作]", finish_reason="cancelled")
+                    self._cancelled = False
+                    return
                 
                 # 3. Continue to let the model see the results
                 continue

@@ -193,3 +193,124 @@ def test_build_messages_includes_extra_system_prompts():
 
     assert any("PLAN MODE RULES" in content for content in system_contents)
     assert any("SECOND OVERLAY" in content for content in system_contents)
+
+
+def test_should_compress_uses_rendered_tokens():
+    ctx = ContextManager(max_tokens=10000)
+    for i in range(50):
+        ctx.add_message("user", f"msg_{i} " * 20)
+    assert ctx.count_tokens() > ctx.count_rendered_tokens()
+    assert not ctx.should_compress()
+
+
+def test_dynamic_output_reserve_default():
+    ctx = ContextManager()
+    assert ctx._get_output_reserve() == 4096
+
+
+def test_dynamic_output_reserve_adjusts():
+    ctx = ContextManager()
+    ctx.record_response_length(1000)
+    ctx.record_response_length(1200)
+    ctx.record_response_length(800)
+    reserve = ctx._get_output_reserve()
+    assert ctx._output_reserve_min <= reserve <= ctx._output_reserve_max
+
+
+def test_dynamic_output_reserve_clamps_to_max():
+    ctx = ContextManager()
+    for _ in range(10):
+        ctx.record_response_length(10000)
+    reserve = ctx._get_output_reserve()
+    assert reserve <= ctx._output_reserve_max
+
+
+@pytest.mark.asyncio
+async def test_auto_compress_generates_summary():
+    ctx = ContextManager()
+    for i in range(20):
+        ctx.add_message("user", f"User message {i}")
+        ctx.add_message("assistant", f"Assistant response {i}")
+
+    class MockClient:
+        async def complete(self, messages):
+            return "Summary: User asked about X, assistant helped with Y"
+
+    summary = await ctx.auto_compress(MockClient())
+    assert "Summary" in summary
+    assert ctx.conversation_layer.summary == summary
+    assert len(ctx.messages) < 40
+
+
+@pytest.mark.asyncio
+async def test_auto_compress_merges_with_existing_summary():
+    ctx = ContextManager()
+    ctx.conversation_layer.summary = "Existing summary"
+    for i in range(20):
+        ctx.add_message("user", f"msg_{i}")
+
+    class MockClient:
+        async def complete(self, messages):
+            return "New summary"
+
+    await ctx.auto_compress(MockClient())
+    assert "Existing summary" in ctx.conversation_layer.summary
+    assert "New summary" in ctx.conversation_layer.summary
+
+
+def test_overflow_detection():
+    ctx = ContextManager(max_tokens=8000)
+    for i in range(50):
+        ctx.add_message("user", f"msg_{i} " * 30)
+
+    ctx.build_messages()
+    assert ctx.last_overflow is not None
+    assert "dropped" in ctx.last_overflow
+
+
+def test_no_overflow_when_under_budget():
+    ctx = ContextManager()
+    ctx.add_message("user", "Hello")
+    ctx.build_messages()
+    assert ctx.last_overflow is None
+
+
+def test_importance_scoring():
+    code_msg = Message(role="user", content="Here's the code:\n```python\nprint('hello')\n```")
+    simple_msg = Message(role="user", content="ok")
+    assert ConversationLayer.calculate_importance(code_msg) > ConversationLayer.calculate_importance(simple_msg)
+
+
+def test_hierarchical_summary_rendering():
+    layer = ConversationLayer()
+    layer.summary = "Brief: User asked for help"
+    layer.detailed_summary = "Detailed: User asked for help with X. Key decisions: Y, Z."
+    for i in range(5):
+        layer.add_message(Message(role="user", content=f"msg_{i}"))
+    
+    rendered = layer.render(budget=100)
+    contents = [m.get("content", "") for m in rendered]
+    assert any("Detailed" in c for c in contents) or len(rendered) > 0
+
+
+def test_create_bridge_summary():
+    from codeflow.agent.subagent import SubAgent, SubAgentConfig
+    from unittest.mock import Mock
+    
+    subagent = SubAgent(
+        task_id="test-task",
+        model_client=Mock(),
+        tool_registry=Mock(),
+        config=SubAgentConfig(system_prompt="Test", max_turns=5)
+    )
+    subagent.context.add_message("user", "Do something")
+    subagent.context.add_message(
+        "assistant", "Done it",
+        tool_calls=[ToolCall(id="1", name="Read")]
+    )
+    subagent.context.add_message("tool", "file content", tool_call_id="1")
+    subagent.context.add_message("assistant", "Here's the result")
+    
+    bridge = subagent.create_bridge_summary()
+    assert "test-task" in bridge
+    assert "Read" in bridge

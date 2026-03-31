@@ -134,8 +134,38 @@ class CompressCommand(BaseCommand):
     description = "Compress conversation context"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
-        # TODO: Implement compression
-        return CommandResult(success=True, message="Compress not yet implemented")
+        context = ctx.app.agent.context
+        client = ctx.app.agent.model_client
+        
+        current_tokens = context.count_rendered_tokens()
+        max_tokens = ctx.app.settings.get_max_context_tokens()
+        
+        if current_tokens < max_tokens * 0.5:
+            return CommandResult(
+                success=True,
+                message=f"Context usage is low ({current_tokens}/{max_tokens} tokens). Compression not needed."
+            )
+        
+        try:
+            summary = await context.auto_compress(client)
+            if not summary:
+                return CommandResult(
+                    success=True,
+                    message="Nothing to compress (too few messages)."
+                )
+            
+            new_tokens = context.count_rendered_tokens()
+            saved = current_tokens - new_tokens
+            
+            return CommandResult(
+                success=True,
+                message=f"Context compressed. Saved ~{saved} tokens.\n\nSummary:\n{summary[:500]}{'...' if len(summary) > 500 else ''}"
+            )
+        except Exception as e:
+            return CommandResult(
+                success=False,
+                message=f"Compression failed: {e}"
+            )
 
 
 class ModelCommand(BaseCommand):

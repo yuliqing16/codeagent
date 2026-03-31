@@ -64,6 +64,30 @@ class SubAgent:
     def status(self) -> str:
         return self._status
     
+    def create_bridge_summary(self) -> str:
+        """Create a summary of subagent work for parent context."""
+        messages = self.context.conversation_layer.messages
+        if not messages:
+            return ""
+        
+        parts = [f"SubAgent [{self.task_id}] completed:"]
+        
+        tool_calls = []
+        for msg in messages:
+            if msg.role == "assistant" and msg.tool_calls:
+                for tc in msg.tool_calls:
+                    tool_calls.append(tc.name)
+        
+        if tool_calls:
+            parts.append(f"Tools used: {', '.join(set(tool_calls))}")
+        
+        for msg in reversed(messages):
+            if msg.role == "assistant" and not msg.tool_calls and msg.content:
+                parts.append(f"Result: {msg.content[:200]}")
+                break
+        
+        return "\n".join(parts)
+    
     def _get_tools(self) -> Optional[list[dict]]:
         """Get tools for this subagent"""
         if self.config.tools is None:

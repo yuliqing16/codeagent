@@ -170,6 +170,8 @@ class CodeFlowApp(App):
         Binding("s", "manage_skills", "Skills"),
         Binding("c", "clear_context", "Clear"),
         Binding("q", "quit", "Quit"),
+        Binding("escape", "cancel_operation", "Cancel"),
+        Binding("ctrl+c", "cancel_operation", show=False, priority=True),
         Binding("shift+tab", "cycle_collaboration_mode", show=False, priority=True),
         Binding("backtab", "cycle_collaboration_mode", show=False, priority=True),
     ]
@@ -194,6 +196,7 @@ class CodeFlowApp(App):
         self._current_request_todo_result: str | None = None
         self._thinking_started = False
         self._streaming_started = False
+        self._is_running = False
     
     def _init_model_client(self):
         """Initialize model client"""
@@ -241,6 +244,20 @@ class CodeFlowApp(App):
             on_tool_end=self._on_tool_end,
             on_subagent=self._on_subagent,
         )
+        self._load_project_context()
+    
+    def _load_project_context(self):
+        """Load project-level context files like AGENTS.md (permanent, survives clear)"""
+        import os
+        cwd = os.getcwd()
+        
+        agents_path = os.path.join(cwd, "AGENTS.md")
+        if os.path.exists(agents_path):
+            try:
+                content = open(agents_path).read()
+                self.agent.context.add_project_doc("AGENTS.md", content)
+            except Exception:
+                pass
 
     def set_current_model(self, model_id: str):
         """Synchronize selected model across settings, client, and context budget."""
@@ -459,6 +476,27 @@ class CodeFlowApp(App):
         input_container = self.query_one("#input-container", InputContainer)
         input_container.set_collaboration_mode(self.collaboration_mode)
     
+    def action_cancel_operation(self):
+        """Cancel the currently running operation"""
+        if not self._is_running:
+            return
+        
+        self.agent.cancel()
+        
+        # Update status bar
+        try:
+            input_container = self.query_one("#input-container", InputContainer)
+            status_bar = input_container.get_status_bar()
+            status_bar.update_status("cancelled")
+            status_bar.update_operation("已中断")
+            status_bar.stop()
+        except Exception:
+            pass
+        
+        # Show cancellation message in chat
+        chat = self.query_one("#chat-panel", ChatWidget)
+        chat.add_message("system", "\n⚠️ 操作已中断")
+    
     def action_clear_context(self):
         """Clear conversation context and start new session"""
         chat = self.query_one("#chat-panel", ChatWidget)
@@ -534,6 +572,9 @@ class CodeFlowApp(App):
         status_bar.update_context(input_tokens, self.settings.get_max_context_tokens())
 
         try:
+            # Mark as running
+            self._is_running = True
+            
             # Start thinking state
             status_bar.start("thinking", "思考中...")
 
@@ -603,6 +644,8 @@ class CodeFlowApp(App):
                 output_tokens=0
             )
             chat.add_message("system", f"Error: {str(e)}")
+        finally:
+            self._is_running = False
 
     async def on_user_input_message_submitted(self, event: UserInput.MessageSubmitted):
         """Handle user input submission with status bar."""
