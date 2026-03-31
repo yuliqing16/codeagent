@@ -42,6 +42,7 @@ class Agent:
         self.skills = skills or SkillLoader()
         self.skills.load_all()
         self.on_subagent = on_subagent
+        self._auto_compress = True
         
         # Update available skills in context
         skill_list = []
@@ -90,6 +91,21 @@ class Agent:
                 allowed_tool_names &= set(mode_allowed_tools)
         
         while True:
+            # Auto-prune old tool outputs (OpenCode-style)
+            # Check before compression to free space first
+            if self._auto_compress:
+                pruned = self.context.prune_tool_outputs()
+                if pruned > 0 and self.on_stream:
+                    self.on_stream(f"\n[Pruned {pruned} tokens of old tool outputs]\n")
+            
+            # Auto-compress if needed
+            if self.context.should_compress() and self._auto_compress:
+                summary = await self.context.auto_compress(self.model_client)
+                if summary and self.on_stream:
+                    self.on_stream(f"\n[Context compressed: {len(summary)} chars summarized]\n")
+            # Warn if approaching compression threshold
+            elif self.context.should_warn_compression() and self.on_stream:
+                self.on_stream("\n⚠️ [Context filling up, consider /compact]\n")
             messages = self.context.build_messages(extra_system_prompts=extra_system_prompts)
             tool_specs = self.tools.to_openai_tools(allowed_names=allowed_tool_names)
             if not tool_specs:
@@ -184,6 +200,10 @@ class Agent:
                         tool_call_id=tc["id"]
                     )
                 
+                # Auto-prune after tool execution if context is getting full
+                if self._auto_compress and self.context.should_warn_compression():
+                    self.context.prune_tool_outputs()
+                
                 # 3. Continue to let the model see the results
                 continue
             else:
@@ -191,6 +211,9 @@ class Agent:
                 if full_content:
                     debug.log_model_response(full_content, full_reasoning)
                     self.context.add_message("assistant", full_content)
+                    self.context.record_response_length(
+                        len(self.context.system_layer._encoder.encode(full_content))
+                    )
                 break
     
     async def _execute_tool(

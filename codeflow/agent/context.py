@@ -8,6 +8,18 @@ import os
 from datetime import datetime
 import tiktoken
 
+COMPRESSION_PROMPT = """Create a detailed summary for continuing this coding session.
+
+Include:
+1. **Completed work**: What tasks were finished
+2. **Current state**: Files modified, their current status  
+3. **In progress**: What is being worked on now
+4. **Next steps**: Clear actions to take
+5. **Constraints**: User preferences, project requirements
+6. **Critical context**: File paths, error messages, architecture decisions
+
+Be concise but preserve enough detail that work can continue seamlessly."""
+
 
 @dataclass
 class ToolCall:
@@ -146,6 +158,7 @@ class ConversationLayer(ContextLayer):
         super().__init__()
         self.messages: List[Message] = []
         self.summary: Optional[str] = None
+        self.detailed_summary: Optional[str] = None
 
     def add_message(self, message: Message):
         self.messages.append(message)
@@ -157,6 +170,49 @@ class ConversationLayer(ContextLayer):
         """Remove the first `count` messages"""
         if count > 0:
             self.messages = self.messages[count:]
+
+    def prune_to_token_budget(self, max_tokens: int) -> int:
+        """Prune messages to fit within token budget, keeping newest messages.
+        
+        Args:
+            max_tokens: Maximum tokens to keep
+            
+        Returns:
+            Number of messages pruned
+        """
+        if not self.messages:
+            return 0
+        
+        # Calculate tokens from newest to oldest
+        total_tokens = 0
+        keep_from_index = len(self.messages)
+        
+        for i in range(len(self.messages) - 1, -1, -1):
+            msg = self.messages[i]
+            msg_tokens = self._count_message_tokens(msg)
+            
+            if total_tokens + msg_tokens > max_tokens:
+                break
+            
+            total_tokens += msg_tokens
+            keep_from_index = i
+        
+        pruned_count = keep_from_index
+        if pruned_count > 0:
+            self.messages = self.messages[keep_from_index:]
+        
+        return pruned_count
+
+    def _count_message_tokens(self, msg: Message) -> int:
+        """Count tokens in a single message"""
+        total = len(self._encoder.encode(msg.role))
+        if msg.content:
+            total += len(self._encoder.encode(msg.content))
+        if msg.tool_calls:
+            for tc in msg.tool_calls:
+                total += len(self._encoder.encode(tc.name or ""))
+                total += len(self._encoder.encode(tc.arguments or ""))
+        return total
 
     def count_tokens(self) -> int:
         total = 0
@@ -194,19 +250,42 @@ class ConversationLayer(ContextLayer):
 
         return groups
 
+    @staticmethod
+    def calculate_importance(message: 'Message') -> float:
+        """Calculate importance score for a message. Higher = more important to keep."""
+        score = 0.0
+        if message.role == "user":
+            score += 2.0
+        if message.content:
+            if "```" in message.content:
+                score += 3.0
+            if message.content.startswith("/") or message.content.startswith("!"):
+                score += 1.0
+        if message.role == "tool":
+            score += 1.0
+            if message.content and len(message.content) > 100:
+                score += 1.0
+        if message.tool_calls:
+            score += 1.5
+        return score
+
     def render(
         self,
         budget: Optional[int] = None,
         messages: Optional[List[Message]] = None,
     ) -> List[Dict]:
         result = []
-        if self.summary:
+        if self.detailed_summary and budget and budget < self._count_detailed_summary_budget():
+            result.append({"role": "system", "content": f"Detailed conversation summary:\n{self.detailed_summary}"})
+        elif self.summary:
             result.append({"role": "system", "content": f"Previous conversation summary: {self.summary}"})
         
         rendered_msgs: List[Dict] = []
         current_tokens = 0
-        if self.summary:
-            current_tokens += len(self._encoder.encode(result[0]["content"]))
+        if result:
+            current_tokens += sum(
+                len(self._encoder.encode(m["content"])) for m in result
+            )
             
         source_messages = self.messages if messages is None else messages
 
@@ -224,6 +303,12 @@ class ConversationLayer(ContextLayer):
             current_tokens += msg_tokens
             
         return result + rendered_msgs
+
+    def _count_detailed_summary_budget(self) -> int:
+        """Estimate tokens needed for detailed summary rendering."""
+        if not self.detailed_summary:
+            return 0
+        return len(self._encoder.encode(f"Detailed conversation summary:\n{self.detailed_summary}")) + 100
 
     def _msg_to_dict(self, msg: Message) -> Dict:
         if msg.role == "assistant" and msg.tool_calls:
@@ -253,7 +338,10 @@ class ConversationLayer(ContextLayer):
     def clear(self):
         self.messages.clear()
         self.summary = None
+        self.detailed_summary = None
 
+
+CONTINUE_PROMPT = "Continue if you have next steps."
 
 class ContextManager:
     """Orchestrates System, Project, and Conversation layers"""
@@ -269,7 +357,7 @@ If the user asks for help or wants to give feedback inform them of the following
 
 # Tone and style
 You should be concise, direct, and to the point.
-You MUST answer concisely with fewer than 4 lines (not including tool use or code generation), unless user asks for detail.
+MUST answer concisely with fewer than 4 lines (not including tool use or code generation), unless user asks for detail.
 IMPORTANT: You should minimize output tokens as much as possible while maintaining helpfulness, quality, and accuracy. Only address the specific query or task at hand, avoiding tangential information unless absolutely critical for completing the request. If you can answer in 1-3 sentences or a short paragraph, please do.
 IMPORTANT: You should NOT answer with unnecessary preamble or postamble (such as explaining your code or summarizing your action), unless the user asks you to.
 Do not add additional code explanation summary unless requested by the user. After working on a file, just stop, rather than providing an explanation of what you did.
@@ -454,8 +542,19 @@ user: Where are errors from the client handled?
 assistant: Clients are marked as failed in the `connectToServer` function in src/services/process.py:712.
 </example>"""
     
-    def __init__(self, max_tokens: int = 100000):
+    def __init__(
+        self,
+        max_tokens: int = 100000,
+        compress_threshold: float = 0.85,
+        warn_threshold: float = 0.80,
+        prune_protect_tokens: int = 40000,
+        prune_minimum_tokens: int = 20000,
+    ):
         self.max_tokens = max_tokens
+        self.compress_threshold = compress_threshold
+        self.warn_threshold = warn_threshold
+        self.prune_protect_tokens = prune_protect_tokens
+        self.prune_minimum_tokens = prune_minimum_tokens
         
         # Initialize layers
         self.system_layer = SystemLayer()
@@ -464,6 +563,11 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         
         # Load default system prompt
         self.system_layer.set_prompt(self.SYSTEM_PROMPT)
+
+        self._recent_response_lengths: list[int] = []
+        self._output_reserve_min = 2048
+        self._output_reserve_max = 8192
+        self.last_overflow: Optional[str] = None
     
     def add_message(
         self,
@@ -479,6 +583,20 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
             tool_calls=tool_calls,
             tool_call_id=tool_call_id
         ))
+
+    def record_response_length(self, token_count: int):
+        self._recent_response_lengths.append(token_count)
+        if len(self._recent_response_lengths) > 10:
+            self._recent_response_lengths = self._recent_response_lengths[-10:]
+
+    def _get_output_reserve(self) -> int:
+        if not self._recent_response_lengths:
+            return 4096
+        sorted_lengths = sorted(self._recent_response_lengths)
+        p95_index = max(0, int(len(sorted_lengths) * 0.95) - 1)
+        p95 = sorted_lengths[p95_index]
+        reserve = int(p95 * 1.2)
+        return max(self._output_reserve_min, min(self._output_reserve_max, reserve))
     
     def add_file(self, path: str, content: str, last_modified: float = 0.0):
         """Add a file to the context"""
@@ -512,8 +630,7 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         })
         
         # 2. Allocate Budget
-        # Reserve output tokens (approx 4k)
-        OUTPUT_RESERVE = 4096
+        OUTPUT_RESERVE = self._get_output_reserve()
         available_input = self.max_tokens - OUTPUT_RESERVE
         
         # System gets priority
@@ -549,7 +666,36 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
             )
         )
         
+        total_tokens = self.count_tokens()
+        rendered_tokens = sum(
+            len(self.system_layer._encoder.encode(str(m)))
+            for m in messages
+        )
+        if total_tokens > rendered_tokens:
+            dropped = total_tokens - rendered_tokens
+            self.last_overflow = f"Context overflow: dropped ~{dropped} tokens from older messages"
+        else:
+            self.last_overflow = None
         return messages
+
+    def get_context_status(self) -> Dict[str, Any]:
+        """Get current context status for UI display.
+        
+        Returns:
+            Dict with context usage information
+        """
+        total_tokens = self.count_tokens()
+        usage_percent = (total_tokens / self.max_tokens) * 100 if self.max_tokens > 0 else 0
+        
+        return {
+            "total_tokens": total_tokens,
+            "max_tokens": self.max_tokens,
+            "usage_percent": usage_percent,
+            "is_warning": self.should_warn_compression(),
+            "should_compress": self.should_compress(),
+            "message_count": len(self.conversation_layer.messages),
+            "has_summary": self.conversation_layer.summary is not None,
+        }
 
     def count_rendered_tokens(
         self,
@@ -566,18 +712,241 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
             for message in messages
         )
     
+    def prune_tool_outputs(
+        self,
+        protect_tokens: Optional[int] = None,
+        min_prune_tokens: Optional[int] = None,
+    ) -> int:
+        """Prune old tool outputs from conversation (OpenCode-style PRUNE mechanism).
+        
+        Scans backward through tool calls and prunes outputs beyond the protection
+        threshold if enough tokens can be freed.
+        
+        Args:
+            protect_tokens: Tokens to protect at end of conversation (default: 40000)
+            min_prune_tokens: Minimum tokens to prune before action (default: 20000)
+            
+        Returns:
+            Number of tokens pruned
+        """
+        protect_tokens = protect_tokens or self.prune_protect_tokens
+        min_prune_tokens = min_prune_tokens or self.prune_minimum_tokens
+        
+        messages = self.conversation_layer.messages
+        if not messages:
+            return 0
+        
+        # Calculate total tokens from end
+        total_tokens = 0
+        protected_boundary = len(messages)
+        
+        for i in range(len(messages) - 1, -1, -1):
+            msg = messages[i]
+            msg_tokens = self.conversation_layer._count_message_tokens(msg)
+            
+            if total_tokens + msg_tokens > protect_tokens:
+                protected_boundary = i
+                break
+            
+            total_tokens += msg_tokens
+        
+        # Find tool output messages to prune (before protected boundary)
+        prunable_tokens = 0
+        prune_indices = []
+        
+        for i in range(protected_boundary):
+            msg = messages[i]
+            if msg.role == "tool" and msg.content and msg.content != "[Tool output pruned to save context]":
+                msg_tokens = self.conversation_layer._count_message_tokens(msg)
+                prunable_tokens += msg_tokens
+                prune_indices.append(i)
+        
+        # Only prune if we meet minimum threshold
+        if prunable_tokens < min_prune_tokens:
+            return 0
+        
+        # Replace tool result content with placeholder to save tokens
+        for idx in prune_indices:
+            msg = messages[idx]
+            if msg.content:
+                msg.content = "[Tool output pruned to save context]"
+        
+        return prunable_tokens
+
     def should_compress(self) -> bool:
         """Check if context should be compressed"""
-        return self.count_tokens() > self.max_tokens * 0.9
+        return self.count_rendered_tokens() > self.max_tokens * self.compress_threshold
     
+    def should_warn_compression(self) -> bool:
+        """Check if we should warn user about approaching compression"""
+        return self.count_rendered_tokens() > self.max_tokens * self.warn_threshold
+    
+    def _build_compression_messages(
+        self,
+        messages: List[Message],
+        custom_instructions: Optional[str] = None,
+    ) -> List[Dict]:
+        """Build messages for compression API call.
+        
+        Args:
+            messages: Messages to compress
+            custom_instructions: Optional custom compression instructions
+            
+        Returns:
+            List of message dicts for API call
+        """
+        prompt = COMPRESSION_PROMPT
+        if custom_instructions:
+            prompt = f"{prompt}\n\nAdditional instructions:\n{custom_instructions}"
+        
+        summary_messages = [{"role": "system", "content": prompt}]
+        
+        for msg in messages:
+            if msg.role == "assistant" and msg.tool_calls:
+                tool_names = [tc.name for tc in msg.tool_calls]
+                summary_messages.append({
+                    "role": "assistant",
+                    "content": f"[Used tools: {', '.join(tool_names)}]"
+                })
+            elif msg.role == "tool":
+                content = msg.content or ""
+                if len(content) > 500:
+                    content = content[:500] + "...[truncated]"
+                summary_messages.append({
+                    "role": "tool",
+                    "content": content
+                })
+            else:
+                summary_messages.append({
+                    "role": msg.role,
+                    "content": msg.content or ""
+                })
+        
+        return summary_messages
+
+    def _get_messages_within_budget(self, max_tokens: int) -> List[Message]:
+        """Get messages that fit within token budget, prioritizing newest.
+        
+        Args:
+            max_tokens: Maximum tokens for messages
+            
+        Returns:
+            List of messages that fit within budget
+        """
+        messages = self.conversation_layer.messages
+        if not messages:
+            return []
+        
+        result = []
+        total_tokens = 0
+        
+        # Iterate from newest to oldest
+        for msg in reversed(messages):
+            msg_tokens = self.conversation_layer._count_message_tokens(msg)
+            
+            # Always include at least one message if budget is reasonable
+            if total_tokens + msg_tokens > max_tokens and result:
+                break
+            
+            result.insert(0, msg)
+            total_tokens += msg_tokens
+        
+        return result
+
+    async def auto_compress(
+        self,
+        model_client,
+        custom_instructions: Optional[str] = None,
+        max_retries: int = 3,
+        add_continue_prompt: bool = True,
+    ) -> str:
+        """Automatically compress context using LLM summarization.
+        
+        Implements OpenCode/Claude Code style compression with:
+        - Retry logic with exponential backoff
+        - Custom compression instructions
+        - Continue prompt after compression
+        - Token-based message retention
+        
+        Args:
+            model_client: LLM client for generating summary
+            custom_instructions: Optional custom compression instructions
+            max_retries: Maximum retry attempts (default: 3)
+            add_continue_prompt: Add "continue" prompt after compression (default: True)
+            
+        Returns:
+            The generated summary string
+        """
+        import asyncio
+        
+        messages = self.conversation_layer.messages
+        if len(messages) <= 2:
+            return ""
+        
+        # Determine how many messages to keep
+        # Keep at most 50% of messages, but at least 2
+        keep_count = max(2, len(messages) // 2)
+        
+        if keep_count >= len(messages):
+            return ""
+        
+        to_summarize = messages[:-keep_count]
+        
+        # Build compression messages
+        summary_messages = self._build_compression_messages(
+            to_summarize,
+            custom_instructions=custom_instructions,
+        )
+        
+        # Retry logic with exponential backoff (like Codex)
+        summary = ""
+        last_error = None
+        
+        for attempt in range(max_retries):
+            try:
+                summary = await model_client.complete(summary_messages)
+                if summary:
+                    break
+            except Exception as e:
+                last_error = e
+                if attempt < max_retries - 1:
+                    # Exponential backoff: 1s, 2s, 4s, ...
+                    wait_time = 2 ** attempt
+                    await asyncio.sleep(wait_time)
+        
+        if not summary:
+            if last_error:
+                from codeflow import debug
+                debug.log_error(last_error, "Compression failed after retries")
+            return ""
+        
+        # Update conversation with summary
+        existing = self.conversation_layer.summary or ""
+        if existing:
+            self.conversation_layer.summary = f"{existing}\n\n{summary}"
+        else:
+            self.conversation_layer.summary = summary
+        
+        # Prune old messages
+        self.conversation_layer.prune_older_messages(len(to_summarize))
+        
+        # Add continue prompt (OpenCode style)
+        if add_continue_prompt:
+            self.add_message("user", CONTINUE_PROMPT)
+        
+        return summary
+
     def compress(self, summary: str):
-        """Compress old messages into a summary"""
+        """Compress old messages into a summary
+        
+        Args:
+            summary: Summary text to use
+        """
         self.conversation_layer.set_summary(summary)
         # Prune old messages
-        # Simple heuristic: clear all but last 10 messages
-        msg_count = len(self.conversation_layer.messages)
-        if msg_count > 10:
-            self.conversation_layer.prune_older_messages(msg_count - 10)
+        # Keep messages within token budget instead of fixed count
+        retain_budget = self.max_tokens // 5  # Keep ~20% of context
+        self.conversation_layer.prune_to_token_budget(retain_budget)
     
     # Delegate messages property for compatibility with tests
     @property
