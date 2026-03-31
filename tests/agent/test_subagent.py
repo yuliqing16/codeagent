@@ -3,7 +3,9 @@ from unittest.mock import MagicMock, AsyncMock
 from codeflow.agent.subagent import (
     SubAgent, SubAgentManager, SubAgentTask, SubAgentConfig, SubAgentResult
 )
+from codeflow.agent.tool_execution import parse_tool_arguments
 from codeflow.tools.registry import ToolRegistry
+from codeflow.tools.base import BaseTool
 
 
 @pytest.mark.asyncio
@@ -189,3 +191,125 @@ async def test_subagent_manager_get_status():
     status = manager.get_status()
     assert "status-test" in status
     assert status["status-test"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_subagent_uses_configured_system_prompt_in_context_messages():
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    captured_messages = []
+
+    async def mock_stream(messages, tools=None, model=None):
+        from codeflow.model.client import StreamChunk
+
+        captured_messages.append(messages)
+        yield StreamChunk(content="Done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+
+    config = SubAgentConfig(system_prompt="Custom helper prompt")
+    subagent = SubAgent(
+        task_id="prompt-test",
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+        config=config,
+    )
+
+    result = await subagent.run("Test")
+
+    assert result.success
+    assert captured_messages
+    system_contents = [message["content"] for message in captured_messages[0] if message["role"] == "system"]
+    assert any("Custom helper prompt" in content for content in system_contents)
+
+
+@pytest.mark.asyncio
+async def test_subagent_rejects_tool_call_not_in_allowed_tools():
+    class AllowedTool(BaseTool):
+        name = "allowed_tool"
+        description = "Allowed tool"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs):
+            return "allowed"
+
+    class BlockedTool(BaseTool):
+        name = "blocked_tool"
+        description = "Blocked tool"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs):
+            raise AssertionError("blocked tool should not execute")
+
+    registry = ToolRegistry()
+    registry.register(AllowedTool())
+    registry.register(BlockedTool())
+
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+
+    call_count = 0
+
+    async def mock_stream(*args, **kwargs):
+        from codeflow.model.client import StreamChunk
+
+        nonlocal call_count
+        if call_count == 0:
+            call_count += 1
+            yield StreamChunk(
+                tool_calls=[{"id": "call-1", "index": 0, "name": "blocked_tool", "arguments": "{}"}],
+                finish_reason="tool_calls",
+            )
+        else:
+            yield StreamChunk(content="Done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+
+    subagent = SubAgent(
+        task_id="tool-filter-test",
+        model_client=mock_client,
+        tool_registry=registry,
+        config=SubAgentConfig(system_prompt="Helper", tools=["allowed_tool"]),
+    )
+
+    result = await subagent.run("Use a tool")
+
+    assert result.success
+    tool_messages = [message for message in subagent.context.conversation_layer.messages if message.role == "tool"]
+    assert len(tool_messages) == 1
+    assert "not allowed" in (tool_messages[0].content or "").lower()
+
+
+@pytest.mark.asyncio
+async def test_subagent_timeout_sets_timeout_status():
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+
+    async def mock_stream(*args, **kwargs):
+        await asyncio.sleep(0.05)
+        if False:
+            yield None
+
+    import asyncio
+
+    mock_client.stream = mock_stream
+
+    subagent = SubAgent(
+        task_id="timeout-test",
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+        config=SubAgentConfig(system_prompt="Helper", timeout=0.01),
+    )
+
+    result = await subagent.run("Wait")
+
+    assert not result.success
+    assert result.error == "Timeout"
+    assert subagent.status == "timeout"
+
+
+def test_subagent_uses_same_tool_argument_error_format_as_agent():
+    args, error = parse_tool_arguments("Read", '{invalid')
+
+    assert args is None
+    assert error == "Error: Invalid JSON arguments: {invalid"

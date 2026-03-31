@@ -85,6 +85,18 @@ class TestAppStartup:
                 assert completer is not None
                 assert not completer.is_visible()
 
+    @pytest.mark.asyncio
+    async def test_app_runtime_uses_shared_read_write_tracker(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                read_tool = app.tools.get("Read")
+                write_tool = app.tools.get("Write")
+
+                assert read_tool is not None
+                assert write_tool is not None
+                assert read_tool.read_tracker is write_tool.read_tracker
+
     def test_app_uses_model_specific_context_limit(self, mock_settings):
         """Agent context budget should be initialized from selected model limit"""
         mock_settings.model.current_model = "gpt-4"
@@ -410,6 +422,27 @@ class TestShellCommand:
                 assert len(chat._messages) > 0
 
     @pytest.mark.asyncio
+    async def test_shell_command_persists_shell_events_without_context_pollution(self, mock_settings):
+        """Shell command should be saved as shell events, not normal agent context messages."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                app.session_manager.create_session(model=app.model_client.current_model)
+                initial_context_count = len(app.agent.context.messages)
+
+                input_widget = app.query_one(UserInput)
+                input_widget.post_message(input_widget.ShellSubmitted("echo hello"))
+                await pilot.pause(delay=0.2)
+
+                session = app.session_manager.get_current_session()
+                assert session is not None
+                shell_messages = [message for message in session.messages if getattr(message, "kind", "chat") == "shell"]
+                assert len(shell_messages) == 2
+                assert shell_messages[0].content == "!echo hello"
+                assert shell_messages[1].content.startswith("$ echo hello")
+                assert len(app.agent.context.messages) == initial_context_count
+
+    @pytest.mark.asyncio
     async def test_read_tool_updates_context_and_session_files(self, mock_settings):
         """Successful file reads should populate project context and session history"""
         with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".py") as tmp:
@@ -665,6 +698,27 @@ class TestSessionManagement:
                 await pilot.pause()
                 
                 # Action should complete without error
+
+    @pytest.mark.asyncio
+    async def test_clear_clears_preview_and_progress(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                preview = app.query_one("#preview-panel", PreviewWidget)
+                progress = app.query_one("#progress-panel", ProgressPanel)
+
+                preview.show_file("demo.py", "print('x')\n")
+                progress.add_running("call-1", "Read")
+                progress.mark_done("call-1", "ok", 10)
+                await pilot.pause()
+
+                await pilot.press("c")
+                await pilot.pause()
+
+                assert preview.current_file == ""
+                assert preview._current_content == ""
+                assert progress._running_tools == {}
+                assert progress._recent == []
 
 
 class TestAsyncOperations:

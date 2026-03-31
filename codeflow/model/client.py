@@ -22,6 +22,7 @@ class StreamChunk:
     content: str = ""
     reasoning_content: str = ""  # For thinking/reasoning content
     tool_call: Optional[dict] = None
+    tool_calls: Optional[list[dict]] = None
     finish_reason: Optional[str] = None
 
 
@@ -132,8 +133,11 @@ class OpenAIClient:
         
         while attempts < self.retry_settings.max_attempts:
             try:
+                buffered_chunks: list[StreamChunk] = []
                 async for chunk in self._stream_internal(messages, tools, model):
-                    yield chunk  # 实时输出，不缓冲
+                    buffered_chunks.append(chunk)
+                for chunk in buffered_chunks:
+                    yield chunk
                 return  # 成功完成
             except Exception as e:
                 if not _should_retry(e, self.retry_settings):
@@ -168,19 +172,24 @@ class OpenAIClient:
             finish_reason = choices[0].get("finish_reason")
             
             tool_call = None
+            parsed_tool_calls = None
             if tool_calls:
-                tc = tool_calls[0]
-                func = tc.get("function") or {}
-                tool_call = {
-                    "id": tc.get("id"),
-                    "name": func.get("name"),
-                    "arguments": func.get("arguments", "")
-                }
+                parsed_tool_calls = []
+                for tc in tool_calls:
+                    func = tc.get("function") or {}
+                    parsed_tool_calls.append({
+                        "id": tc.get("id"),
+                        "index": tc.get("index", 0),
+                        "name": func.get("name"),
+                        "arguments": func.get("arguments", "")
+                    })
+                tool_call = parsed_tool_calls[0]
             
             return StreamChunk(
                 content=content,
                 reasoning_content=reasoning_content,
                 tool_call=tool_call,
+                tool_calls=parsed_tool_calls,
                 finish_reason=finish_reason
             )
         except (json.JSONDecodeError, KeyError, IndexError, TypeError):

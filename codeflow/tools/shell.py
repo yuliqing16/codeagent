@@ -1,41 +1,34 @@
 """Shell command execution tool"""
 
+from __future__ import annotations
+
 import asyncio
+import re
+from pathlib import Path
 from typing import Optional
+
 from codeflow.tools.base import BaseTool
 
 
 class BashTool(BaseTool):
     """Execute bash commands"""
-    
+
     name = "Bash"
-    description = """Executes a given bash command in a persistent shell session with optional timeout, ensuring proper handling and security measures.
+    description = """Executes a given bash command as a single shell invocation with optional timeout and working directory.
 
 Usage notes:
   - The command argument is required.
   - You can specify an optional timeout in milliseconds (up to 600000ms / 10 minutes).
+  - You can specify an optional absolute workdir for the command.
   - It is very helpful if you write a clear, concise description of what this command does in 5-10 words.
-  - When issuing multiple commands, use the ';' or '&&' operator to separate them.
-  - Try to maintain your current working directory throughout the session by using absolute paths.
   - ALWAYS prefer using dedicated tools (Glob, Grep, Read) over bash commands for file operations.
 
-# Running tests
-When running tests, use the project's test command:
-- Python: pytest tests/ -v
-- Python with coverage: pytest tests/ -v --cov
-
-# Committing changes with git
-When creating a git commit:
-1. Run git status and git diff to understand changes
-2. Run git log to see recent commit message style
-3. Draft a concise commit message focusing on the "why"
-4. Add files and commit with HEREDOC format
-
 Important notes:
-- NEVER update the git config
-- DO NOT push to the remote repository unless the user explicitly asks
-- If there are no changes to commit, do not create an empty commit"""
-    
+  - Commands run in a fresh shell invocation, not a persistent shell session.
+  - NEVER update the git config.
+  - DO NOT push to the remote repository unless the user explicitly asks.
+  - If there are no changes to commit, do not create an empty commit."""
+
     parameters = {
         "type": "object",
         "properties": {
@@ -50,66 +43,98 @@ Important notes:
             "description": {
                 "type": "string",
                 "description": "Clear, concise description of what this command does in 5-10 words"
-            }
+            },
+            "workdir": {
+                "type": "string",
+                "description": "Optional absolute working directory for the command"
+            },
         },
         "required": ["command"],
-        "additionalProperties": False
+        "additionalProperties": False,
     }
-    
+
     def __init__(
         self,
-        timeout: int = 30,
-        blocked_commands: Optional[list[str]] = None
+        timeout_ms: int = 30_000,
+        timeout: Optional[int] = None,
+        blocked_commands: Optional[list[str]] = None,
     ):
-        self.timeout = timeout
-        self.blocked_commands = blocked_commands or ["rm -rf /", "mkfs", "dd if=/dev/zero"]
-    
+        if timeout is not None:
+            timeout_ms = timeout * 1000
+        self.timeout_ms = timeout_ms
+        self.blocked_commands = blocked_commands or ["rm -rf /", "rm -rf -- /", "mkfs", "dd if=/dev/zero"]
+
     def _is_blocked(self, command: str) -> bool:
-        for blocked in self.blocked_commands:
-            if blocked in command:
-                return True
-        return False
-    
-    async def execute(self, command: str, timeout: Optional[float] = None, description: Optional[str] = None) -> str:
-        # Check blocked commands
+        normalized = re.sub(r"\s+", " ", command.strip().lower())
+        blocked_patterns = [
+            r"(^| )rm -rf( --)? /( |$)",
+            r"(^| )mkfs(\.| |$)",
+            r"(^| )dd if=/dev/zero( |$)",
+        ]
+        return any(re.search(pattern, normalized) for pattern in blocked_patterns) or any(
+            blocked.lower() in normalized for blocked in self.blocked_commands
+        )
+
+    def _resolve_workdir(self, workdir: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+        if workdir is None:
+            return None, None
+
+        path = Path(workdir)
+        if not path.is_absolute():
+            return None, f"Error: Working directory must be an absolute path: {workdir}"
+        if not path.exists():
+            return None, f"Error: Working directory not found: {workdir}"
+        if not path.is_dir():
+            return None, f"Error: Working directory is not a directory: {workdir}"
+        return str(path), None
+
+    async def execute(
+        self,
+        command: str,
+        timeout: Optional[float] = None,
+        description: Optional[str] = None,
+        workdir: Optional[str] = None,
+    ) -> str:
+        del description
+
         if self._is_blocked(command):
             return f"Error: Command blocked for safety: {command}"
-        
-        # Convert timeout from milliseconds to seconds if provided
-        timeout_seconds = (timeout / 1000) if timeout else self.timeout
-        
+
+        resolved_workdir, workdir_error = self._resolve_workdir(workdir)
+        if workdir_error:
+            return workdir_error
+
+        timeout_ms = self.timeout_ms if timeout is None else int(timeout)
+        timeout_ms = max(1, min(timeout_ms, 600_000))
+        timeout_seconds = timeout_ms / 1000
+
         try:
             proc = await asyncio.create_subprocess_shell(
                 command,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                cwd=resolved_workdir,
             )
-            
+
             try:
-                stdout, stderr = await asyncio.wait_for(
-                    proc.communicate(),
-                    timeout=timeout_seconds
-                )
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
             except asyncio.TimeoutError:
                 proc.kill()
-                await proc.wait()  # Wait for process to fully terminate
+                await proc.wait()
                 return f"Error: Command timed out after {timeout_seconds}s"
-            
+
             output = []
             if stdout:
                 output.append(stdout.decode("utf-8", errors="replace"))
             if stderr:
                 output.append(stderr.decode("utf-8", errors="replace"))
-            
+
             result = "\n".join(output).strip()
             if not result:
                 result = f"(exit code: {proc.returncode})"
-            
             return result
-            
-        except Exception as e:
-            return f"Error executing command: {str(e)}"
+        except Exception as exc:
+            return f"Error executing command: {exc}"
 
 
-# Legacy alias
 ShellExecTool = BashTool

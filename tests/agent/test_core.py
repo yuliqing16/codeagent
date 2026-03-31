@@ -2,6 +2,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock
 from codeflow.agent.core import Agent
 from codeflow.agent.context import ContextManager
+from codeflow.agent.tool_execution import aggregate_tool_call_chunks, parse_tool_arguments
 from codeflow.tools.registry import ToolRegistry
 from codeflow.tools.base import BaseTool
 
@@ -296,3 +297,79 @@ async def test_agent_rejects_tool_call_blocked_by_request_filter():
     tool_messages = [message for message in agent.context.messages if message.role == "tool"]
     assert len(tool_messages) == 1
     assert "not allowed" in (tool_messages[0].content or "").lower()
+
+
+@pytest.mark.asyncio
+async def test_agent_executes_multiple_tool_calls_in_order():
+    execution_order = []
+
+    class ReadTool(BaseTool):
+        name = "Read"
+        description = "Read file"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs):
+            execution_order.append("Read")
+            return "read"
+
+    class WriteTool(BaseTool):
+        name = "Write"
+        description = "Write file"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs):
+            execution_order.append("Write")
+            return "write"
+
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+
+    call_count = 0
+
+    async def mock_stream(*args, **kwargs):
+        from codeflow.model.client import StreamChunk
+
+        nonlocal call_count
+        if call_count == 0:
+            call_count += 1
+            yield StreamChunk(
+                tool_calls=[
+                    {"id": "call-1", "index": 0, "name": "Read", "arguments": "{}"},
+                    {"id": "call-2", "index": 1, "name": "Write", "arguments": "{}"},
+                ],
+                finish_reason="tool_calls",
+            )
+        else:
+            yield StreamChunk(content="Done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+
+    agent = Agent(model_client=mock_client)
+    agent.tools.register(ReadTool())
+    agent.tools.register(WriteTool())
+
+    async for _ in agent.process("Do two things"):
+        pass
+
+    assert execution_order == ["Read", "Write"]
+
+
+def test_aggregate_tool_call_chunks_merges_indexed_fragments_in_order():
+    tool_calls = aggregate_tool_call_chunks([
+        {"index": 1, "id": "call-2", "name": "Write", "arguments": '{"path":'},
+        {"index": 0, "id": "call-1", "name": "Read", "arguments": '{"file_path":'},
+        {"index": 1, "arguments": '"/tmp/b"}'},
+        {"index": 0, "arguments": '"/tmp/a"}'},
+    ])
+
+    assert tool_calls == [
+        {"id": "call-1", "name": "Read", "arguments": '{"file_path":"/tmp/a"}'},
+        {"id": "call-2", "name": "Write", "arguments": '{"path":"/tmp/b"}'},
+    ]
+
+
+def test_parse_tool_arguments_returns_error_for_invalid_json():
+    args, error = parse_tool_arguments("Read", '{invalid')
+
+    assert args is None
+    assert error == "Error: Invalid JSON arguments: {invalid"

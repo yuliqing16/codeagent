@@ -6,6 +6,7 @@ from typing import Optional, Callable, Any
 from codeflow.model.client import OpenAIClient, StreamChunk
 from codeflow.tools.registry import ToolRegistry
 from codeflow.agent.context import ContextManager
+from codeflow.agent.tool_execution import aggregate_tool_call_chunks, parse_tool_arguments
 
 
 @dataclass
@@ -58,6 +59,7 @@ class SubAgent:
         self.on_tool_end = on_tool_end
         self.context = ContextManager()
         self.context.SYSTEM_PROMPT = config.system_prompt
+        self.context.system_layer.set_prompt(config.system_prompt)
         self._status = "pending"
     
     @property
@@ -103,113 +105,12 @@ class SubAgent:
     
     async def run(self, input_text: str) -> SubAgentResult:
         """Execute the subagent task"""
-        import json
-        
         self._status = "running"
         if self.on_progress:
             self.on_progress(self.task_id, "started")
-        
+
         try:
-            self.context.add_message("user", input_text)
-            
-            for turn in range(self.config.max_turns):
-                messages = self.context.build_messages()
-                tools = self._get_tools()
-                
-                tool_calls_collected = []
-                current_tool_id = None
-                current_tool_name = ""
-                current_tool_args = ""
-                
-                full_content = ""
-                is_tool_turn = False
-                
-                async for chunk in self.model_client.stream(messages, tools=tools):
-                    if chunk.content:
-                        full_content += chunk.content
-                        # Stream content to UI in real-time
-                        if self.on_stream:
-                            self.on_stream(chunk.content)
-                    
-                    if chunk.tool_call:
-                        is_tool_turn = True
-                        tc = chunk.tool_call
-                        if tc.get("id"):
-                            if current_tool_id:
-                                tool_calls_collected.append({
-                                    "id": current_tool_id,
-                                    "name": current_tool_name,
-                                    "arguments": current_tool_args
-                                })
-                            current_tool_id = tc.get("id")
-                            current_tool_name = tc.get("name", "")
-                            current_tool_args = tc.get("arguments", "")
-                        else:
-                            current_tool_args += tc.get("arguments", "")
-                    
-                    if chunk.finish_reason == "tool_calls":
-                        is_tool_turn = True
-                
-                if current_tool_id:
-                    tool_calls_collected.append({
-                        "id": current_tool_id,
-                        "name": current_tool_name,
-                        "arguments": current_tool_args
-                    })
-
-                if is_tool_turn and tool_calls_collected:
-                    # 1. Add assistant message with tool_calls
-                    from codeflow.agent.context import ToolCall
-                    tool_call_objs = [
-                        ToolCall(
-                            id=tc["id"],
-                            type="function",
-                            name=tc["name"],
-                            arguments=tc["arguments"]
-                        )
-                        for tc in tool_calls_collected
-                    ]
-                    self.context.add_message(
-                        role="assistant",
-                        content=full_content or None,
-                        tool_calls=tool_call_objs
-                    )
-
-                    # 2. Execute all tool calls
-                    for tc in tool_calls_collected:
-                        if self.on_progress:
-                            self.on_progress(self.task_id, f"tool: {tc['name']}")
-                        
-                        result = await self._execute_tool(tc)
-                        self.context.add_message(
-                            role="tool",
-                            content=result,
-                            tool_call_id=tc["id"]
-                        )
-                    
-                    # 3. Continue to next turn
-                    continue
-                else:
-                    # No tool call, we're done
-                    if full_content:
-                        self.context.add_message("assistant", full_content)
-                    
-                    self._status = "completed"
-                    return SubAgentResult(
-                        task_id=self.task_id,
-                        content=full_content,
-                        success=True
-                    )
-            
-            # Max turns reached
-            self._status = "timeout"
-            return SubAgentResult(
-                task_id=self.task_id,
-                content="",
-                success=False,
-                error="Max turns reached"
-            )
-        
+            return await asyncio.wait_for(self._run_internal(input_text), timeout=self.config.timeout)
         except asyncio.TimeoutError:
             self._status = "timeout"
             return SubAgentResult(
@@ -226,6 +127,64 @@ class SubAgent:
                 success=False,
                 error=str(e)
             )
+
+    async def _run_internal(self, input_text: str) -> SubAgentResult:
+        self.context.add_message("user", input_text)
+
+        for _turn in range(self.config.max_turns):
+            messages = self.context.build_messages()
+            tools = self._get_tools()
+
+            chunk_tool_calls_collected: list[dict] = []
+            full_content = ""
+            is_tool_turn = False
+
+            async for chunk in self.model_client.stream(messages, tools=tools):
+                if chunk.content:
+                    full_content += chunk.content
+                    if self.on_stream:
+                        self.on_stream(chunk.content)
+
+                chunk_tool_calls = chunk.tool_calls or ([chunk.tool_call] if chunk.tool_call else [])
+                if chunk_tool_calls:
+                    is_tool_turn = True
+                    chunk_tool_calls_collected.extend(chunk_tool_calls)
+
+                if chunk.finish_reason == "tool_calls":
+                    is_tool_turn = True
+
+            ordered_tool_calls = aggregate_tool_call_chunks(chunk_tool_calls_collected)
+
+            if is_tool_turn and ordered_tool_calls:
+                from codeflow.agent.context import ToolCall
+
+                tool_call_objs = [
+                    ToolCall(
+                        id=tc["id"],
+                        type="function",
+                        name=tc["name"],
+                        arguments=tc["arguments"],
+                    )
+                    for tc in ordered_tool_calls
+                ]
+                self.context.add_message(role="assistant", content=full_content or None, tool_calls=tool_call_objs)
+
+                for tc in ordered_tool_calls:
+                    if self.on_progress:
+                        self.on_progress(self.task_id, f"tool: {tc['name']}")
+
+                    result = await self._execute_tool(tc)
+                    self.context.add_message(role="tool", content=result, tool_call_id=tc["id"])
+                continue
+
+            if full_content:
+                self.context.add_message("assistant", full_content)
+
+            self._status = "completed"
+            return SubAgentResult(task_id=self.task_id, content=full_content, success=True)
+
+        self._status = "timeout"
+        return SubAgentResult(task_id=self.task_id, content="", success=False, error="Max turns reached")
     
     async def _execute_tool(self, tool_call: dict) -> str:
         """Execute a tool call"""
@@ -236,12 +195,14 @@ class SubAgent:
         name = tool_call.get("name")
         args_str = tool_call.get("arguments", "{}")
         call_id = tool_call.get("id", f"{name}-{time.time()}")
-        
-        try:
-            args = json.loads(args_str) if args_str else {}
-        except json.JSONDecodeError as e:
-            debug.log_error(e, f"Failed to parse tool arguments for {name}")
-            return f"Error: Invalid JSON arguments"
+
+        if self.config.tools is not None and name not in set(self.config.tools):
+            return f"Error: Tool '{name}' is not allowed for this subagent"
+         
+        args, parse_error = parse_tool_arguments(name, args_str)
+        if parse_error:
+            debug.log_error(ValueError(parse_error), f"Failed to parse tool arguments for {name}")
+            return parse_error
         
         tool = self.tool_registry.get(name)
         if not tool:

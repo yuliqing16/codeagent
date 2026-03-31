@@ -75,10 +75,7 @@ def main():
     if args.message is not None:
         from codeflow.headless import run_headless
         result = asyncio.run(run_headless(args.message, debug=debug_enabled))
-        if result:
-            sys.exit(0)
-        else:
-            sys.exit(1)
+        sys.exit(result.exit_code)
 
     # Interactive TUI mode
     # Allow Ctrl+C to send SIGINT signal (Textual disables this by default)

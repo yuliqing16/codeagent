@@ -4,6 +4,7 @@ import pytest
 from unittest.mock import Mock, AsyncMock, MagicMock
 from codeflow.commands.builtin import StatsCommand
 from codeflow.commands.base import CommandContext, CommandResult
+from codeflow.stats_context import collect_stats_data
 
 
 @pytest.fixture
@@ -103,3 +104,11 @@ async def test_stats_command_basic_stats(mock_app):
     assert stats_data["basic"]["total_tokens"] == 50000
     assert stats_data["basic"]["max_tokens"] == 128000
     assert stats_data["basic"]["model"] == "gpt-4o"
+
+
+def test_collect_stats_data_can_be_used_independently(mock_app):
+    stats_data = collect_stats_data(mock_app)
+
+    assert stats_data["basic"]["total_tokens"] == 50000
+    assert stats_data["layers"]["project"]["items"] == 2
+    assert stats_data["messages"]["total"] == 3

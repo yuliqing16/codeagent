@@ -153,6 +153,35 @@ class TestParseChunk:
         assert chunk.tool_call is not None
         assert chunk.tool_call["id"] == "call_123"
         assert chunk.tool_call["name"] == "test_tool"
+        assert chunk.tool_calls is not None
+        assert chunk.tool_calls[0]["index"] == 0
+
+    def test_parse_multiple_tool_calls(self):
+        """Tool call chunks should preserve all tool call fragments."""
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = json.dumps({
+            "choices": [{
+                "delta": {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "call_1",
+                            "function": {"name": "read", "arguments": "{\"path\": \"a\"}"},
+                        },
+                        {
+                            "index": 1,
+                            "id": "call_2",
+                            "function": {"name": "write", "arguments": "{\"path\": \"b\"}"},
+                        },
+                    ]
+                }
+            }]
+        })
+        chunk = client._parse_chunk(data)
+        assert chunk is not None
+        assert chunk.tool_calls is not None
+        assert len(chunk.tool_calls) == 2
+        assert chunk.tool_calls[1]["name"] == "write"
     
     def test_parse_invalid_json(self):
         """Edge case: invalid JSON"""
@@ -388,9 +417,6 @@ class TestRetryMechanism:
     @pytest.mark.asyncio
     async def test_mid_stream_failure_triggers_retry(self):
         """Test that failure during streaming triggers retry from beginning
-        
-        With real-time streaming, partial chunks from failed attempts are yielded
-        before the failure occurs. The UI layer is responsible for handling cleanup.
         """
         client = OpenAIClient("https://api.test.com", "test-key")
         client.retry_settings = RetrySettings(max_attempts=3, initial_wait=0.1, jitter=0)
@@ -415,13 +441,10 @@ class TestRetryMechanism:
         async for chunk in client.stream([]):
             chunks.append(chunk)
         
-        # Should have retried - first attempt yielded 'partial', second yielded 'full'
+        # Should have retried and only emit the successful attempt's chunks
         assert call_count == 2
-        # With real-time streaming, we get chunks from both attempts
-        # (UI layer should handle clearing partial content on retry)
-        assert len(chunks) == 2
-        assert chunks[0].content == 'partial'  # From first (failed) attempt
-        assert chunks[1].content == 'full'     # From second (successful) attempt
+        assert len(chunks) == 1
+        assert chunks[0].content == 'full'
         await client.close()
 
     def test_backoff_calculation(self):

@@ -207,6 +207,31 @@ async def test_auth_command_no_key(mock_app):
     assert "not set" in result.prompt
 
 
+@pytest.mark.asyncio
+async def test_auth_command_completes_three_step_flow(mock_app):
+    cmd = AuthCommand()
+    mock_app.settings.model.api_key = "old-key"
+    mock_app.settings.model.base_url = "https://old.example.com"
+    mock_app.model_client.list_models = AsyncMock(return_value=[MagicMock(id="gpt-4o")])
+
+    start = await cmd.execute(CommandContext(app=mock_app, args=[], raw_input="/auth"))
+    step2 = await cmd.execute(CommandContext(app=mock_app, args=[], raw_input="new-key"))
+    step3 = await cmd.execute(CommandContext(app=mock_app, args=[], raw_input="https://api.example.com/v1"))
+    finish = await cmd.execute(CommandContext(app=mock_app, args=[], raw_input="gpt-4o"))
+
+    assert start.require_input is True
+    assert step2.require_input is True
+    assert "Base URL" in step2.prompt
+    assert step3.require_input is True
+    assert "model" in step3.prompt.lower()
+    assert finish.require_input is False
+    assert finish.success is True
+    assert "configured" in finish.message.lower()
+    assert mock_app.settings.model.api_key == "new-key"
+    assert mock_app.settings.model.base_url == "https://api.example.com/v1"
+    mock_app.set_current_model.assert_called_once_with("gpt-4o")
+
+
 # ChatCommand tests
 @pytest.mark.asyncio
 async def test_chat_list_command(mock_app):

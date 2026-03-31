@@ -1,5 +1,6 @@
 """Context statistics screen"""
 
+import inspect
 from typing import Callable, Optional
 
 from textual.screen import Screen
@@ -165,6 +166,8 @@ class StatsScreen(Screen):
         usage = basic["usage_percent"]
         
         bar = self.query_one("#usage-bar", ProgressBar)
+        bar.remove_class("warning")
+        bar.remove_class("error")
         bar.update(progress=usage)
         
         # Update color based on usage
@@ -271,15 +274,15 @@ class StatsScreen(Screen):
         elif event.button.id == "refresh":
             self.action_refresh()
     
-    def action_refresh(self):
+    async def action_refresh(self):
         """Refresh statistics data"""
         if self._on_refresh is not None:
             self.notify("Refreshing...", timeout=1)
             new_data = self._on_refresh()
+            if inspect.isawaitable(new_data):
+                new_data = await new_data
             if new_data:
-                self.stats_data = new_data
-                self._clear_tables()
-                self._update_all_data()
+                self.update_stats(new_data)
                 self.notify("Refreshed", timeout=1)
         else:
             self.notify("Refresh not available", timeout=1)

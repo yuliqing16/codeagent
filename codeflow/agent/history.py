@@ -14,6 +14,9 @@ class SessionMessage:
     role: str
     content: str
     timestamp: str = ""
+    kind: str = "chat"
+    tool_calls: Optional[list[dict]] = None
+    tool_call_id: Optional[str] = None
 
 
 @dataclass
@@ -34,6 +37,8 @@ class Session:
     files: list[SessionFile]
     model: str
     title: str = ""
+    summary: str = ""
+    detailed_summary: str = ""
 
 
 class SessionManager:
@@ -104,10 +109,22 @@ class SessionManager:
                 id=data.get("id", session_id),
                 created_at=data.get("created_at", ""),
                 updated_at=data.get("updated_at", ""),
-                messages=[SessionMessage(**m) for m in data.get("messages", [])],
+                messages=[
+                    SessionMessage(
+                        role=m.get("role", ""),
+                        content=m.get("content", ""),
+                        timestamp=m.get("timestamp", ""),
+                        kind=m.get("kind", "chat"),
+                        tool_calls=m.get("tool_calls"),
+                        tool_call_id=m.get("tool_call_id"),
+                    )
+                    for m in data.get("messages", [])
+                ],
                 files=[SessionFile(**f) for f in data.get("files", [])],
                 model=data.get("model", ""),
                 title=data.get("title", ""),
+                summary=data.get("summary", ""),
+                detailed_summary=data.get("detailed_summary", ""),
             )
             self._current_session = session
             return session
@@ -153,16 +170,43 @@ class SessionManager:
             for session in sessions[self.max_sessions:]:
                 self.delete_session(session["id"])
     
-    def add_message(self, role: str, content: str):
+    def add_message(
+        self,
+        role: str,
+        content: str,
+        kind: str = "chat",
+        tool_calls: Optional[list] = None,
+        tool_call_id: Optional[str] = None,
+    ):
         """Add a message to current session"""
         if not self._current_session:
             self.create_session()
+
+        serialized_tool_calls = None
+        if tool_calls is not None:
+            serialized_tool_calls = []
+            for tool_call in tool_calls:
+                if hasattr(tool_call, "__dict__"):
+                    serialized_tool_calls.append(asdict(tool_call))
+                else:
+                    serialized_tool_calls.append(dict(tool_call))
         
         self._current_session.messages.append(SessionMessage(
             role=role,
             content=content,
             timestamp=datetime.now().isoformat(),
+            kind=kind,
+            tool_calls=serialized_tool_calls,
+            tool_call_id=tool_call_id,
         ))
+
+    def set_summary(self, summary: str, detailed_summary: str = ""):
+        """Persist conversation summary state for session restore."""
+        if not self._current_session:
+            self.create_session()
+
+        self._current_session.summary = summary
+        self._current_session.detailed_summary = detailed_summary
     
     def add_file(self, path: str, content: str, last_modified: float = 0):
         """Add a file to current session"""
@@ -188,9 +232,30 @@ class SessionManager:
             return 0
         
         count = 0
+        from codeflow.agent.context import ToolCall
+
         for msg in self._current_session.messages:
-            context_manager.add_message(msg.role, msg.content)
+            if getattr(msg, "kind", "chat") != "chat":
+                continue
+            tool_calls = None
+            if msg.tool_calls:
+                tool_calls = [ToolCall(**tool_call) for tool_call in msg.tool_calls]
+            try:
+                context_manager.add_message(
+                    msg.role,
+                    msg.content,
+                    tool_calls=tool_calls,
+                    tool_call_id=msg.tool_call_id,
+                )
+            except TypeError:
+                context_manager.add_message(msg.role, msg.content)
             count += 1
+
+        if self._current_session.summary or self._current_session.detailed_summary:
+            context_manager.conversation_layer.set_summary(
+                self._current_session.summary,
+                detailed_summary=self._current_session.detailed_summary or None,
+            )
         
         for file in self._current_session.files:
             context_manager.add_file(file.path, file.content, file.last_modified)

@@ -116,3 +116,67 @@ def test_stats_screen_long_file_path(mock_stats_data):
     mock_stats_data["files"] = [{"path": long_path, "tokens": 1000}]
     screen = StatsScreen(mock_stats_data)
     assert len(long_path) > 48
+
+
+def test_stats_screen_update_stats_replaces_data(mock_stats_data):
+    screen = StatsScreen(mock_stats_data)
+    updates = []
+
+    basic_static = Mock()
+    basic_static.update = lambda value: updates.append(value)
+    screen.query_one = Mock(return_value=basic_static)
+    screen._clear_tables = Mock()
+    screen._update_all_data = Mock()
+
+    new_data = {
+        **mock_stats_data,
+        "basic": {
+            **mock_stats_data["basic"],
+            "total_tokens": 64000,
+            "usage_percent": 50.0,
+            "needs_warn": True,
+        },
+    }
+
+    screen.update_stats(new_data)
+
+    assert screen.stats_data == new_data
+    assert updates
+    assert "64,000" in updates[0]
+    screen._clear_tables.assert_called_once()
+    screen._update_all_data.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_stats_screen_action_refresh_supports_async_callback(mock_stats_data):
+    refreshed = {
+        **mock_stats_data,
+        "basic": {
+            **mock_stats_data["basic"],
+            "total_tokens": 70000,
+            "usage_percent": 54.7,
+            "needs_warn": True,
+        },
+    }
+
+    async def callback():
+        return refreshed
+
+    screen = StatsScreen(mock_stats_data, on_refresh=callback)
+    screen.notify = Mock()
+    screen.update_stats = Mock()
+
+    await screen.action_refresh()
+
+    screen.update_stats.assert_called_once_with(refreshed)
+
+
+def test_stats_screen_reset_progress_bar_classes_before_reapply(mock_stats_data):
+    screen = StatsScreen(mock_stats_data)
+    bar = Mock()
+    text = Mock()
+    screen.query_one = Mock(side_effect=[bar, text])
+
+    screen._update_progress_bar()
+
+    assert bar.remove_class.call_args_list == [call("warning"), call("error")]

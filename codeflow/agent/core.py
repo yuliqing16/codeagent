@@ -9,6 +9,7 @@ from codeflow.tools.registry import ToolRegistry
 from codeflow.skills.base import Skill
 from codeflow.skills.loader import SkillLoader
 from codeflow.agent.subagent import SubAgent, SubAgentConfig
+from codeflow.agent.tool_execution import aggregate_tool_call_chunks, parse_tool_arguments
 from codeflow.collaboration import (
     CollaborationMode,
     get_mode_allowed_tools,
@@ -135,10 +136,7 @@ class Agent:
                 tools=tool_specs
             )
             
-            tool_calls_collected = []
-            current_tool_id = None
-            current_tool_name = ""
-            current_tool_args = ""
+            chunk_tool_calls_collected: list[dict] = []
             
             full_content = ""
             full_reasoning = ""
@@ -158,38 +156,17 @@ class Agent:
                     yield chunk
                 
                 # Handle tool calls in chunks
-                if chunk.tool_call:
+                chunk_tool_calls = chunk.tool_calls or ([chunk.tool_call] if chunk.tool_call else [])
+                if chunk_tool_calls:
                     is_tool_turn = True
-                    tc = chunk.tool_call
-                    if tc.get("id"):
-                        # If we have a previous tool call being built, save it
-                        if current_tool_id:
-                            tool_calls_collected.append({
-                                "id": current_tool_id,
-                                "name": current_tool_name,
-                                "arguments": current_tool_args
-                            })
-                        
-                        # Start new tool call
-                        current_tool_id = tc.get("id")
-                        current_tool_name = tc.get("name", "")
-                        current_tool_args = tc.get("arguments", "")
-                    else:
-                        # Append arguments
-                        current_tool_args += tc.get("arguments", "")
+                    chunk_tool_calls_collected.extend(chunk_tool_calls)
 
                 if chunk.finish_reason == "tool_calls":
                     is_tool_turn = True
-            
-            # Save the last tool call if any
-            if current_tool_id:
-                tool_calls_collected.append({
-                    "id": current_tool_id,
-                    "name": current_tool_name,
-                    "arguments": current_tool_args
-                })
 
-            if is_tool_turn and tool_calls_collected:
+            ordered_tool_calls = aggregate_tool_call_chunks(chunk_tool_calls_collected)
+
+            if is_tool_turn and ordered_tool_calls:
                 # 1. Add assistant message with tool_calls to context
                 from codeflow.agent.context import ToolCall
                 tool_call_objs = [
@@ -199,7 +176,7 @@ class Agent:
                         name=tc["name"],
                         arguments=tc["arguments"]
                     )
-                    for tc in tool_calls_collected
+                    for tc in ordered_tool_calls
                 ]
                 self.context.add_message(
                     role="assistant",
@@ -208,7 +185,7 @@ class Agent:
                 )
 
                 # 2. Execute all tool calls
-                for tc in tool_calls_collected:
+                for tc in ordered_tool_calls:
                     result = await self._execute_tool(tc, allowed_tools=allowed_tool_names)
                     # Add each tool result message
                     self.context.add_message(
@@ -251,11 +228,10 @@ class Agent:
         if allowed_tools is not None and name not in allowed_tools:
             return f"Error: Tool '{name}' is not allowed for this request"
         
-        try:
-            args = json.loads(args_str) if args_str else {}
-        except json.JSONDecodeError as e:
-            debug.log_error(e, f"Failed to parse tool arguments for {name}")
-            return f"Error: Invalid JSON arguments: {args_str}"
+        args, parse_error = parse_tool_arguments(name, args_str)
+        if parse_error:
+            debug.log_error(ValueError(parse_error), f"Failed to parse tool arguments for {name}")
+            return parse_error
         
         tool = self.tools.get(name)
         if not tool:

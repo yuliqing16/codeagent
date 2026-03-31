@@ -142,6 +142,15 @@ python -m codeflow -m "运行 pytest 并报告结果"
 python -m codeflow -d -m "你的消息"
 ```
 
+交互式无 TUI REPL：
+
+```bash
+python -m codeflow -t
+```
+
+- `TUI`、`REPL` 和 `headless` 都会在启动时加载当前项目根目录下的 `AGENTS.md`
+- `Build` / `Plan` 协作模式当前由 TUI 提供完整交互体验；无界面入口保持默认执行模式
+
 **输出格式：**
 ```
 ◆ User: 读取 README.md 并总结
@@ -307,8 +316,10 @@ Skills 会在启动时自动加载。关键词触发的 Skill 会在用户输入
 
 ### 安全机制
 
-- 危险命令黑名单（如 `rm -rf /`）
-- 命令执行超时保护
+- 文件工具要求绝对路径，并限制在当前工作区内
+- 已存在文件必须先通过 `Read` 读取后才能 `Write`
+- Bash 工具是单次命令执行，不是持久 shell session
+- Bash 支持显式 `workdir`，并带有危险命令黑名单和超时保护
 - 可配置工具执行确认
 
 ## 会话管理
@@ -319,6 +330,7 @@ Skills 会在启动时自动加载。关键词触发的 Skill 会在用户输入
 - 对话消息
 - 加载的文件上下文
 - 使用的模型
+- assistant tool calls、tool message 关联关系、摘要状态
 
 ### 恢复会话
 

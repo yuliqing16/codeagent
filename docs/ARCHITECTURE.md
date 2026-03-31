@@ -70,13 +70,13 @@ The main `Agent` class that orchestrates LLM interaction, tool execution, and co
 Manages conversation context, including message history, loaded files, and token tracking. Automatically compresses context when needed.
 
 ### agent/history.py
-`SessionManager` for persisting and restoring conversation sessions. Saves to `~/.codeflow/history/`.
+`SessionManager` for persisting and restoring conversation sessions. Saves to `~/.codeflow/history/`, including tool-call metadata, summary state, and file metadata needed for semantic session restore.
 
 ### agent/subagent.py
 `SubAgent` class for executing specialized subtasks in parallel. Supports concurrent execution with configurable limits.
 
 ### model/client.py
-`LLMClient` providing a unified interface to OpenAI-compatible APIs. Handles authentication, retries, streaming, and tool call parsing.
+`LLMClient` providing a unified interface to OpenAI-compatible APIs. Handles authentication, retries, buffered streaming retries, and indexed tool-call fragment parsing.
 
 ### tools/registry.py
 `ToolRegistry` for discovering, registering, and executing tools. Tools are discovered via entry points or explicit registration.
@@ -98,12 +98,14 @@ The main `CodeFlowApp` class extending `textual.app.App`. Manages layout, screen
 
 ## Data Flow
 
-1. **User Input** (TUI or command line) → `Agent.process_message()`
+1. **User Input** (TUI, REPL, or headless command line) → `Agent.process()`
 2. **Context Preparation** → `Context.add_message()`, token counting
 3. **LLM Call** → `LLMClient.chat_completion()` with tools
 4. **Tool Execution** (if requested) → `ToolRegistry.execute()`
 5. **Response Handling** → Format and display results
-6. **History Update** → `SessionManager.save_message()`
+6. **History Update** → `SessionManager` persists messages, tool-call links, summaries, and file context metadata
+
+All three entry points load stable project docs such as `AGENTS.md` into the permanent project-docs layer before user interaction begins.
 
 For SubAgents:
 1. Parent Agent delegates to `SubAgent.execute()`

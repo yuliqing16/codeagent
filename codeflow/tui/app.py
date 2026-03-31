@@ -14,39 +14,27 @@ from codeflow.collaboration import (
     is_structured_plan_response,
     todo_result_to_plan_markdown,
 )
+from codeflow.bootstrap import build_runtime
 from codeflow.config import load_settings
 from codeflow.config.settings import save_settings
-from codeflow.model.client import OpenAIClient
-from codeflow.agent.core import Agent
 from codeflow.agent.context import ContextManager, Message
 from codeflow.agent.history import SessionManager
-from codeflow.tools.registry import ToolRegistry
-from codeflow.tools.file_ops import ReadTool, WriteTool, LSTool
-from codeflow.tools.shell import BashTool
-from codeflow.tools.search import GlobTool, GrepTool
-from codeflow.tools.web import WebFetchTool, WebSearchTool
-from codeflow.tools.todo import TodoWriteTool
 from codeflow.tui.widgets.chat import ChatWidget, DecisionSelectorWidget
 from codeflow.tui.widgets.input import UserInput, CommandCompleter, InputContainer, InputMode
 from codeflow.tui.widgets.preview import PreviewWidget
 from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.tool_call import ToolCallWidget
 from codeflow.tui.screens.model_select import ModelSelectScreen
-from codeflow.skills.loader import SkillLoader
-from codeflow.commands.registry import CommandRegistry
+from codeflow.commands.setup import build_builtin_command_registry
 from codeflow.commands.base import CommandContext
-from codeflow.commands.builtin import (
-    HelpCommand, ClearCommand, AboutCommand,
-    ToolsCommand, SkillsCommand, SkillCommand, QuitCommand,
-    ModelCommand, AuthCommand, ChatCommand,
-    ExportCommand, CompressCommand, InitCommand, StatsCommand
-)
 from codeflow import debug as debug_module
 from codeflow.stats import get_stats
+from codeflow.project_context import load_project_docs_into_context
 
 
 class CodeFlowApp(App):
     """CodeFlow TUI Application"""
+    PRINT_EXIT_REPORT = False
     
     CSS = """
     Screen {
@@ -186,9 +174,18 @@ class CodeFlowApp(App):
         self.settings = load_settings()
         self.session_manager = SessionManager()
         self._tool_call_widgets: dict[str, ToolCallWidget] = {}
-        self._init_model_client()
-        self._init_tools()
-        self._init_agent()
+        runtime = build_runtime(
+            settings=self.settings,
+            context=ContextManager(max_tokens=self.settings.get_max_context_tokens()),
+            on_stream=self._on_stream,
+            on_tool_start=self._on_tool_start,
+            on_tool_end=self._on_tool_end,
+            on_subagent=self._on_subagent,
+        )
+        self.model_client = runtime.model_client
+        self.tools = runtime.tools
+        self.agent = runtime.agent
+        self._pending_command: tuple[object, str] | None = None
         self._init_commands()
         self._stream_buffer = ""
         self._thinking_buffer = ""
@@ -197,67 +194,6 @@ class CodeFlowApp(App):
         self._thinking_started = False
         self._streaming_started = False
         self._is_running = False
-    
-    def _init_model_client(self):
-        """Initialize model client"""
-        self.model_client = OpenAIClient(
-            base_url=self.settings.model.base_url,
-            api_key=self.settings.model.api_key
-        )
-        self.model_client.current_model = self.settings.model.current_model
-    
-    def _init_tools(self):
-        """Initialize tool registry"""
-        self.tools = ToolRegistry()
-        
-        # File operations
-        self.tools.register(ReadTool())
-        self.tools.register(WriteTool())
-        self.tools.register(LSTool())
-        
-        # Shell execution
-        self.tools.register(BashTool(
-            timeout=self.settings.tools.shell.timeout,
-            blocked_commands=self.settings.tools.shell.blocked_commands
-        ))
-        
-        # Search tools
-        self.tools.register(GlobTool())
-        self.tools.register(GrepTool())
-        
-        # Web tools
-        self.tools.register(WebFetchTool())
-        self.tools.register(WebSearchTool())
-        
-        # Task management
-        self.tools.register(TodoWriteTool())
-    
-    def _init_agent(self):
-        """Initialize agent"""
-        self.agent = Agent(
-            model_client=self.model_client,
-            context=ContextManager(max_tokens=self.settings.get_max_context_tokens()),
-            tools=self.tools,
-            skills=SkillLoader(),
-            on_stream=self._on_stream,
-            on_tool_start=self._on_tool_start,
-            on_tool_end=self._on_tool_end,
-            on_subagent=self._on_subagent,
-        )
-        self._load_project_context()
-    
-    def _load_project_context(self):
-        """Load project-level context files like AGENTS.md (permanent, survives clear)"""
-        import os
-        cwd = os.getcwd()
-        
-        agents_path = os.path.join(cwd, "AGENTS.md")
-        if os.path.exists(agents_path):
-            try:
-                content = open(agents_path).read()
-                self.agent.context.add_project_doc("AGENTS.md", content)
-            except Exception:
-                pass
 
     def set_current_model(self, model_id: str):
         """Synchronize selected model across settings, client, and context budget."""
@@ -329,21 +265,7 @@ class CodeFlowApp(App):
     
     def _init_commands(self):
         """Initialize command registry"""
-        self.command_registry = CommandRegistry()
-        self.command_registry.register(HelpCommand())
-        self.command_registry.register(ClearCommand())
-        self.command_registry.register(AboutCommand())
-        self.command_registry.register(ToolsCommand())
-        self.command_registry.register(SkillsCommand())
-        self.command_registry.register(SkillCommand())
-        self.command_registry.register(QuitCommand())
-        self.command_registry.register(ModelCommand())
-        self.command_registry.register(AuthCommand())
-        self.command_registry.register(ChatCommand())
-        self.command_registry.register(ExportCommand())
-        self.command_registry.register(CompressCommand())
-        self.command_registry.register(InitCommand())
-        self.command_registry.register(StatsCommand())
+        self.command_registry = build_builtin_command_registry()
     
     def _on_subagent(self, task_id: str, status: str):
         """Handle subagent progress"""
@@ -501,8 +423,13 @@ class CodeFlowApp(App):
     def action_clear_context(self):
         """Clear conversation context and start new session"""
         chat = self.query_one("#chat-panel", ChatWidget)
+        preview = self.query_one("#preview-panel", PreviewWidget)
+        progress = self.query_one("#progress-panel", ProgressPanel)
         chat.clear()
+        preview.clear()
+        progress.clear()
         self.agent.context.clear()
+        self._pending_command = None
         
         # Update context usage to 0 in status bar
         input_container = self.query_one("#input-container", InputContainer)
@@ -533,6 +460,27 @@ class CodeFlowApp(App):
         
         if not user_text:
             return
+
+        if self._pending_command is not None:
+            command, original_name = self._pending_command
+            try:
+                result = await command.execute(CommandContext(app=self, args=[], raw_input=user_text))
+                if result.message:
+                    chat.add_message("system", result.message)
+                if result.require_input:
+                    chat.add_message("system", result.prompt)
+                    self._pending_command = (command, original_name)
+                else:
+                    self._pending_command = None
+                    if original_name in ("auth", "model"):
+                        save_settings(self.settings)
+                return
+            except Exception as e:
+                from codeflow import debug
+                debug.log_error(e, f"Error executing pending command: {original_name}")
+                chat.add_message("system", f"Command error: {str(e)}")
+                self._pending_command = None
+                return
         
         # Ensure session exists
         if not self.session_manager.get_current_session():
@@ -717,15 +665,21 @@ class CodeFlowApp(App):
             
             if result.message:
                 chat.add_message("system", result.message)
+            if result.require_input:
+                chat.add_message("system", result.prompt)
+                self._pending_command = (command, command.name)
+            else:
+                self._pending_command = None
             
             # Save settings if modified
-            if command.name in ("auth", "model"):
+            if command.name in ("auth", "model") and not result.require_input:
                 save_settings(self.settings)
             
         except Exception as e:
             from codeflow import debug
             debug.log_error(e, f"Error executing command: {command_text}")
             chat.add_message("system", f"Command error: {str(e)}")
+            self._pending_command = None
     
     async def on_user_input_shell_submitted(self, event: UserInput.ShellSubmitted):
         """Handle shell command submission"""
@@ -737,6 +691,9 @@ class CodeFlowApp(App):
         
         # Show the command in chat
         chat.add_message("user", f"!{command}")
+        if self.session_manager.get_current_session() is None:
+            self.session_manager.create_session(model=self.model_client.current_model or "")
+        self.session_manager.add_message("user", f"!{command}", kind="shell")
         
         # Execute the shell command
         try:
@@ -744,12 +701,18 @@ class CodeFlowApp(App):
             if shell_tool:
                 result = await shell_tool.execute(command)
                 chat.add_message("system", f"$ {command}\n{result}")
+                self.session_manager.add_message("system", f"$ {command}\n{result}", kind="shell")
+                self.session_manager.save_session()
             else:
                 chat.add_message("system", "Error: Shell tool not available")
+                self.session_manager.add_message("system", "Error: Shell tool not available", kind="shell")
+                self.session_manager.save_session()
         except Exception as e:
             from codeflow import debug
             debug.log_error(e, f"Error executing shell command: {command}")
             chat.add_message("system", f"Error executing command: {str(e)}")
+            self.session_manager.add_message("system", f"Error executing command: {str(e)}", kind="shell")
+            self.session_manager.save_session()
     
     def on_user_input_completion_requested(self, event: UserInput.CompletionRequested):
         """Handle completion request"""
@@ -795,13 +758,11 @@ class CodeFlowApp(App):
 
     def exit(self, result=None):
         """Exit the application with summary report"""
-        # Get stats and prepare report
-        stats = get_stats()
-        stats.finish()
-        report = stats.format_report()
-
-        # Print report BEFORE calling parent exit (while terminal is still in normal mode)
-        print(report, flush=True)
+        if self.PRINT_EXIT_REPORT:
+            stats = get_stats()
+            stats.finish()
+            report = stats.format_report()
+            print(report, flush=True)
 
         # Call parent exit
         super().exit(result)

@@ -2,23 +2,19 @@
 
 import asyncio
 import json
+import os
 import readline
 import sys
 import time
+from dataclasses import dataclass
 from typing import Optional
 
 from codeflow import __version__
 from codeflow.config import load_settings
-from codeflow.model.client import OpenAIClient
-from codeflow.agent.core import Agent
-from codeflow.tools.registry import ToolRegistry
-from codeflow.tools.file_ops import ReadTool, WriteTool, LSTool
-from codeflow.tools.shell import BashTool
-from codeflow.tools.search import GlobTool, GrepTool
-from codeflow.tools.web import WebFetchTool, WebSearchTool
-from codeflow.tools.todo import TodoWriteTool
-from codeflow.skills.loader import SkillLoader
 from codeflow import debug as debug_module
+from codeflow.bootstrap import build_runtime
+from codeflow.commands.base import BaseCommand, CommandContext
+from codeflow.commands.setup import build_builtin_command_registry
 
 
 # ANSI color codes
@@ -46,56 +42,39 @@ class ReplRunner:
         self.debug = debug
         self.running = False
         self.settings = load_settings()
-        self._init_model_client()
-        self._init_tools()
-        self._init_agent()
-        self._setup_readline()
-        self._thinking_started = False
-
-    def _init_model_client(self):
-        """Initialize model client."""
-        self.model_client = OpenAIClient(
-            base_url=self.settings.model.base_url,
-            api_key=self.settings.model.api_key,
-        )
-        self.model_client.current_model = self.settings.model.current_model
-
-    def _init_tools(self):
-        """Initialize tool registry."""
-        self.tools = ToolRegistry()
-
-        # File operations
-        self.tools.register(ReadTool())
-        self.tools.register(WriteTool())
-        self.tools.register(LSTool())
-
-        # Shell execution
-        self.tools.register(BashTool(
-            timeout=self.settings.tools.shell.timeout,
-            blocked_commands=self.settings.tools.shell.blocked_commands,
-        ))
-
-        # Search tools
-        self.tools.register(GlobTool())
-        self.tools.register(GrepTool())
-
-        # Web tools
-        self.tools.register(WebFetchTool())
-        self.tools.register(WebSearchTool())
-
-        # Task management
-        self.tools.register(TodoWriteTool())
-
-    def _init_agent(self):
-        """Initialize agent."""
-        self.agent = Agent(
-            model_client=self.model_client,
-            tools=self.tools,
-            skills=SkillLoader(),
+        runtime = build_runtime(
+            settings=self.settings,
+            cwd=os.getcwd(),
             on_stream=self._on_stream,
             on_tool_start=self._on_tool_start,
             on_tool_end=self._on_tool_end,
         )
+        self.model_client = runtime.model_client
+        self.tools = runtime.tools
+        self.agent = runtime.agent
+        self.command_registry = build_builtin_command_registry()
+        self._pending_command: Optional[BaseCommand] = None
+        self._command_app = ReplCommandApp(self)
+        self._setup_readline()
+        self._thinking_started = False
+
+    def action_clear_context(self):
+        self.agent.context.clear()
+
+    def set_current_model(self, model_id: str):
+        self.model_client.current_model = model_id
+        self.settings.model.current_model = model_id
+
+    def exit(self):
+        self.running = False
+
+    def get_basic_stats(self) -> dict:
+        return {
+            "current_model": self.model_client.current_model or "Not selected",
+            "context_tokens": self.agent.context.count_rendered_tokens(),
+            "max_context_tokens": self.settings.get_max_context_tokens(),
+            "loaded_files": len(self.agent.context.files),
+        }
 
     def _setup_readline(self):
         """Configure readline for input history."""
@@ -203,106 +182,54 @@ class ReplRunner:
         cmd = parts[0].lower()
         args = parts[1] if len(parts) > 1 else ""
 
-        commands = {
-            "help": self._cmd_help,
-            "quit": self._cmd_quit,
-            "exit": self._cmd_quit,
-            "q": self._cmd_quit,
-            "clear": self._cmd_clear,
-            "tools": self._cmd_tools,
-            "skills": self._cmd_skills,
-            "model": self._cmd_model,
-            "about": self._cmd_about,
-            "history": self._cmd_history,
-        }
+        if cmd == "history":
+            return await self._cmd_history(args)
 
-        handler = commands.get(cmd)
-        if handler:
-            return await handler(args)
+        if cmd in {"exit", "q"}:
+            cmd = "quit"
 
-        # Fuzzy match
-        matches = [c for c in commands if c.startswith(cmd)]
-        if len(matches) == 1:
-            return await commands[matches[0]](args)
-        elif matches:
-            print(f"  {C.GRAY}Did you mean: {', '.join('/' + m for m in matches)}?{C.RESET}")
-        else:
-            print(f"  {C.RED}Unknown command: /{cmd}{C.RESET}")
-            print(f"  {C.GRAY}Type /help for available commands.{C.RESET}")
+        command = self.command_registry.get(cmd)
+        if command is None:
+            matches = self.command_registry.fuzzy_match(cmd)
+            if len(matches) == 1:
+                command = matches[0]
+            elif matches:
+                print(f"  {C.GRAY}Did you mean: {', '.join('/' + m.name for m in matches)}?{C.RESET}")
+                return True
+            else:
+                print(f"  {C.RED}Unknown command: /{cmd}{C.RESET}")
+                print(f"  {C.GRAY}Type /help for available commands.{C.RESET}")
+                return True
 
-        return True
+        return await self._execute_shared_command(command, args, text)
 
-    async def _cmd_help(self, args: str) -> bool:
-        """Show help."""
-        print(f"  {C.BOLD}Available commands:{C.RESET}")
-        print(f"  {C.CYAN}/help{C.RESET}      Show this help")
-        print(f"  {C.CYAN}/quit{C.RESET}      Exit REPL (or Ctrl+D)")
-        print(f"  {C.CYAN}/clear{C.RESET}     Clear conversation context")
-        print(f"  {C.CYAN}/tools{C.RESET}     List available tools")
-        print(f"  {C.CYAN}/skills{C.RESET}    List available skills")
-        print(f"  {C.CYAN}/model [id]{C.RESET} Show or set current model")
-        print(f"  {C.CYAN}/about{C.RESET}     System information")
-        print(f"  {C.CYAN}/history{C.RESET}   Show input history")
-        return True
+    async def _execute_shared_command(self, command: BaseCommand, args_text: str, raw_input: str) -> bool:
+        args = args_text.split() if args_text else []
+        result = await command.execute(CommandContext(app=self._command_app, args=args, raw_input=raw_input))
+        return self._render_command_result(command, result)
 
-    async def _cmd_quit(self, args: str) -> bool:
-        """Exit REPL."""
-        print(f"\n  {C.GRAY}Goodbye!{C.RESET}\n")
-        return False
+    def _render_command_result(self, command: BaseCommand, result) -> bool:
+        if result.message:
+            print(result.message)
+        if result.require_input:
+            if result.prompt:
+                print(result.prompt)
+            self._pending_command = command
+            return True
+        self._pending_command = None
+        return command.name != "quit"
 
-    async def _cmd_clear(self, args: str) -> bool:
-        """Clear context."""
-        self.agent.context.clear()
-        print(f"  {C.GREEN}Context cleared.{C.RESET}")
-        return True
-
-    async def _cmd_tools(self, args: str) -> bool:
-        """List tools."""
-        tools = self.tools.list_names()
-        if tools:
-            print(f"  {C.BOLD}Available tools:{C.RESET}")
-            for tool in tools:
-                print(f"  {C.GRAY}- {tool}{C.RESET}")
-        else:
-            print(f"  {C.GRAY}No tools available.{C.RESET}")
-        return True
-
-    async def _cmd_skills(self, args: str) -> bool:
-        """List skills."""
-        skills = self.agent.list_skills()
-        if skills:
-            print(f"  {C.BOLD}Available skills:{C.RESET}")
-            for skill in skills:
-                print(f"  {C.GRAY}- {skill}{C.RESET}")
-        else:
-            print(f"  {C.GRAY}No skills available.{C.RESET}")
-        return True
-
-    async def _cmd_model(self, args: str) -> bool:
-        """Show or set model."""
-        if args:
-            self.model_client.current_model = args
-            self.settings.model.current_model = args
-            print(f"  {C.GREEN}Model set to: {args}{C.RESET}")
-        else:
-            model = self.model_client.current_model or "not set"
-            print(f"  Current model: {C.BOLD}{model}{C.RESET}")
-            print(f"  {C.GRAY}Use /model <model_id> to change.{C.RESET}")
-        return True
-
-    async def _cmd_about(self, args: str) -> bool:
-        """Show system info."""
-        import platform
-        print(f"  CodeFlow v{__version__}")
-        print(f"  Python {sys.version.split()[0]}")
-        print(f"  Platform: {platform.system()} {platform.release()}")
-        model = self.model_client.current_model or "not set"
-        print(f"  Model: {model}")
-        return True
+    async def _handle_pending_command(self, user_input: str) -> bool:
+        if self._pending_command is None:
+            return True
+        result = await self._pending_command.execute(
+            CommandContext(app=self._command_app, args=[], raw_input=user_input)
+        )
+        return self._render_command_result(self._pending_command, result)
 
     async def _cmd_history(self, args: str) -> bool:
         """Show input history."""
-        length = readline.get_current_history_length()
+        length = int(readline.get_current_history_length() or 0)
         if length == 0:
             print(f"  {C.GRAY}No history.{C.RESET}")
             return True
@@ -426,6 +353,12 @@ class ReplRunner:
                 if not text:
                     continue
 
+                if self._pending_command is not None and not text.startswith("/"):
+                    should_continue = await self._handle_pending_command(text)
+                    if not should_continue:
+                        break
+                    continue
+
                 if self._is_command(text):
                     should_continue = await self._handle_command(text)
                     if not should_continue:
@@ -447,3 +380,37 @@ async def run_repl(debug: bool = False):
     """Run the interactive REPL."""
     runner = ReplRunner(debug=debug)
     await runner.run()
+
+
+@dataclass
+class ReplCommandApp:
+    runner: ReplRunner
+
+    @property
+    def settings(self):
+        return self.runner.settings
+
+    @property
+    def model_client(self):
+        return self.runner.model_client
+
+    @property
+    def tools(self):
+        return self.runner.tools
+
+    @property
+    def agent(self):
+        return self.runner.agent
+
+    @property
+    def command_registry(self):
+        return self.runner.command_registry
+
+    def set_current_model(self, model_id: str):
+        self.runner.set_current_model(model_id)
+
+    def action_clear_context(self):
+        self.runner.action_clear_context()
+
+    def exit(self):
+        self.runner.exit()

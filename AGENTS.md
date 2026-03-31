@@ -36,6 +36,11 @@ Current collaboration behavior:
 - **shortcut**: `Shift+Tab` toggles `Build` / `Plan`
 - **plan UI**: latest plan replaces the previous visible plan card; decision cards support `↑` / `↓` / `Enter` and custom input via the final option
 
+Runtime consistency notes:
+- `TUI`、`REPL` 和 `headless` 启动时都会加载当前项目目录下的 `AGENTS.md`
+- `Bash` 工具是单次 shell 调用，不提供持久 shell session；支持显式 `workdir`
+- 会话历史会保存 tool call 元数据、tool message 关联以及上下文摘要状态，恢复时尽量重建等价上下文
+
 Entry point: `codeflow/__main__.py`
 
 ## Documentation

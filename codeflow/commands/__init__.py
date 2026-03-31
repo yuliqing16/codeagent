@@ -15,6 +15,7 @@ from codeflow.commands.builtin import (
     AuthCommand,
     ChatCommand,
     StatsCommand,
+    InitCommand,
 )
 
 __all__ = [
@@ -34,4 +35,5 @@ __all__ = [
     "AuthCommand",
     "ChatCommand",
     "StatsCommand",
+    "InitCommand",
 ]

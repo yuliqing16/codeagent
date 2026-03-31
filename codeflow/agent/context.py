@@ -101,12 +101,13 @@ class ProjectLayer(ContextLayer):
         super().__init__()
         self.files: Dict[str, FileContext] = {}
 
-    def add_file(self, path: str, content: str):
+    def add_file(self, path: str, content: str, last_modified: Optional[float] = None):
+        timestamp = time.time()
         self.files[path] = FileContext(
             path=path,
             content=content,
-            last_modified=time.time(),
-            last_accessed=time.time()
+            last_modified=timestamp if last_modified is None else last_modified,
+            last_accessed=timestamp,
         )
 
     def remove_file(self, path: str):
@@ -197,8 +198,10 @@ class ConversationLayer(ContextLayer):
     def add_message(self, message: Message):
         self.messages.append(message)
 
-    def set_summary(self, summary: str):
+    def set_summary(self, summary: str, detailed_summary: Optional[str] = None):
         self.summary = summary
+        if detailed_summary is not None:
+            self.detailed_summary = detailed_summary
 
     def prune_older_messages(self, count: int):
         """Remove the first `count` messages"""
@@ -635,7 +638,7 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
     
     def add_file(self, path: str, content: str, last_modified: float = 0.0):
         """Add a file to the context"""
-        self.project_layer.add_file(path, content)
+        self.project_layer.add_file(path, content, last_modified=last_modified or None)
     
     def add_project_doc(self, name: str, content: str):
         """Add a permanent project document (e.g., AGENTS.md)"""
@@ -984,10 +987,8 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
             summary: Summary text to use
         """
         self.conversation_layer.set_summary(summary)
-        # Prune old messages
-        # Keep messages within token budget instead of fixed count
-        retain_budget = self.max_tokens // 5  # Keep ~20% of context
-        self.conversation_layer.prune_to_token_budget(retain_budget)
+        if len(self.conversation_layer.messages) > 10:
+            self.conversation_layer.messages = self.conversation_layer.messages[-10:]
     
     # Delegate messages property for compatibility with tests
     @property

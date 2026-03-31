@@ -1,6 +1,7 @@
 """Tests for REPL mode"""
 
 import pytest
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from codeflow.repl import ReplRunner, C
 
@@ -37,6 +38,32 @@ class TestReplRunner:
         assert repl_runner.model_client is not None
         assert repl_runner.tools is not None
         assert repl_runner.agent is not None
+
+    def test_init_loads_project_agents_doc(self, mock_settings, tmp_path: Path):
+        agents_file = tmp_path / "AGENTS.md"
+        agents_file.write_text("project instructions")
+
+        with patch("codeflow.repl.load_settings", return_value=mock_settings), \
+             patch("codeflow.repl.readline"), \
+             patch("codeflow.repl.os.getcwd", return_value=str(tmp_path)):
+            runner = ReplRunner()
+
+        assert runner.agent.context.project_docs_layer.get_doc("AGENTS.md") == "project instructions"
+
+    def test_repl_core_tool_set_matches_expected_runtime(self, repl_runner):
+        assert set(repl_runner.tools.list_names()) >= {
+            "Read",
+            "Write",
+            "LS",
+            "Bash",
+            "Glob",
+            "Grep",
+            "WebFetch",
+            "WebSearch",
+            "TodoWrite",
+            "Skill",
+            "activate_skill",
+        }
 
     def test_is_command(self, repl_runner):
         """Test command detection."""
@@ -100,6 +127,15 @@ class TestReplRunner:
         assert result is True
 
     @pytest.mark.asyncio
+    async def test_handle_stats_command(self, repl_runner, capsys):
+        """Test /stats command uses text fallback."""
+        result = await repl_runner._handle_command("/stats")
+        captured = capsys.readouterr()
+
+        assert result is True
+        assert "Session Statistics" in captured.out
+
+    @pytest.mark.asyncio
     async def test_handle_skills_command(self, repl_runner):
         """Test /skills command."""
         result = await repl_runner._handle_command("/skills")
@@ -119,6 +155,30 @@ class TestReplRunner:
         assert repl_runner.model_client.current_model == "new-model"
 
     @pytest.mark.asyncio
+    async def test_handle_auth_command_multi_step(self, repl_runner):
+        """Test /auth uses shared multi-step command flow."""
+        repl_runner.model_client.list_models = AsyncMock(return_value=[MagicMock(id="gpt-4o")])
+
+        result = await repl_runner._handle_command("/auth")
+        assert result is True
+        assert repl_runner._pending_command is not None
+
+        result = await repl_runner._handle_pending_command("new-key")
+        assert result is True
+        assert repl_runner._pending_command is not None
+
+        result = await repl_runner._handle_pending_command("https://api.example.com/v1")
+        assert result is True
+        assert repl_runner._pending_command is not None
+
+        result = await repl_runner._handle_pending_command("gpt-4o")
+        assert result is True
+        assert repl_runner._pending_command is None
+        assert repl_runner.settings.model.api_key == "new-key"
+        assert repl_runner.settings.model.base_url == "https://api.example.com/v1"
+        assert repl_runner.model_client.current_model == "gpt-4o"
+
+    @pytest.mark.asyncio
     async def test_handle_unknown_command(self, repl_runner):
         """Test unknown command handling."""
         result = await repl_runner._handle_command("/unknown")
@@ -135,6 +195,12 @@ class TestReplRunner:
     async def test_handle_empty_command(self, repl_runner):
         """Test empty command input."""
         result = await repl_runner._handle_command("/")
+        assert result is True
+
+    @pytest.mark.asyncio
+    async def test_history_command_remains_repl_local(self, repl_runner):
+        """Test /history is still handled locally by REPL."""
+        result = await repl_runner._handle_command("/history")
         assert result is True
 
 

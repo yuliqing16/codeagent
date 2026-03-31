@@ -6,6 +6,7 @@ import platform
 from codeflow import __version__
 from codeflow.commands.base import BaseCommand, CommandContext, CommandResult
 from codeflow.stats import get_stats
+from codeflow.stats_context import collect_stats_data
 from codeflow.tools.skills import ActivateSkillTool
 
 
@@ -216,6 +217,7 @@ class AuthCommand(BaseCommand):
     
     def __init__(self):
         self._pending_state: dict = {}
+        self._pending_models: dict = {}
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
         app = ctx.app
@@ -261,19 +263,31 @@ class AuthCommand(BaseCommand):
                 for i, m in enumerate(models[:10], 1):
                     lines.append(f"  {i}. {m.id}")
                 lines.append("  Or enter model ID directly")
-                del self._pending_state[session_id]
+                self._pending_models[session_id] = [m.id for m in models]
                 return CommandResult(
                     success=True,
                     require_input=True,
                     prompt="\n".join(lines)
                 )
             except Exception:
-                del self._pending_state[session_id]
                 return CommandResult(
                     success=True,
                     require_input=True,
                     prompt="Enter model ID:"
                 )
+
+        elif state == "model":
+            selected = user_input.strip()
+            model_options = self._pending_models.pop(session_id, [])
+            if selected.isdigit():
+                index = int(selected) - 1
+                if 0 <= index < len(model_options):
+                    selected = model_options[index]
+
+            app.set_current_model(selected)
+            if session_id in self._pending_state:
+                del self._pending_state[session_id]
+            return CommandResult(success=True, message=f"Authentication configured for model: {selected}")
         
         return CommandResult(success=True, message="Auth configuration cancelled")
     
@@ -349,85 +363,27 @@ class StatsCommand(BaseCommand):
 
     def _collect_stats(self, app) -> dict:
         """Collect all context statistics"""
-        context = app.agent.context
-        settings = app.settings
-
-        # Basic stats
-        total_tokens = context.count_rendered_tokens()
-        max_tokens = settings.get_max_context_tokens()
-        usage_percent = (total_tokens / max_tokens * 100) if max_tokens > 0 else 0
-
-        basic = {
-            "total_tokens": total_tokens,
-            "max_tokens": max_tokens,
-            "usage_percent": usage_percent,
-            "model": app.agent.model_client.current_model,
-            "needs_compress": context.should_compress(),
-            "needs_warn": context.should_warn_compression(),
-        }
-
-        # Layer details
-        layers = {
-            "system": {
-                "tokens": context.system_layer.count_tokens(),
-                "items": 1,  # System prompt is always 1 item
-                "description": "System prompt",
-            },
-            "project_docs": {
-                "tokens": context.project_docs_layer.count_tokens(),
-                "items": len(context.project_docs_layer.docs),
-                "description": "Project docs",
-            },
-            "project": {
-                "tokens": context.project_layer.count_tokens(),
-                "items": len(context.project_layer.files),
-                "description": "File context",
-            },
-            "conversation": {
-                "tokens": context.conversation_layer.count_tokens(),
-                "items": len(context.conversation_layer.messages),
-                "description": "Messages",
-            },
-        }
-
-        # Budget allocation
-        budget = {
-            "system_priority": True,
-            "project_percent": 30,
-            "conversation_percent": 70,
-        }
-
-        # Files list
-        files = []
-        for path, file_ctx in context.project_layer.files.items():
-            file_tokens = len(context.system_layer._encoder.encode(file_ctx.to_context_string()))
-            files.append({
-                "path": path,
-                "tokens": file_tokens,
-            })
-
-        # Message summary
-        messages = {"user": 0, "assistant": 0, "tool": 0, "total": 0}
-        for msg in context.conversation_layer.messages:
-            messages[msg.role] = messages.get(msg.role, 0) + 1
-            messages["total"] += 1
-
-        return {
-            "basic": basic,
-            "layers": layers,
-            "budget": budget,
-            "files": files,
-            "messages": messages,
-        }
+        return collect_stats_data(app)
 
     async def execute(self, ctx: CommandContext) -> CommandResult:
         """Execute the stats command"""
-        from codeflow.tui.screens.stats import StatsScreen
-
         stats_data = self._collect_stats(ctx.app)
-        ctx.app.push_screen(StatsScreen(stats_data))
+        if hasattr(ctx.app, "push_screen"):
+            from codeflow.tui.screens.stats import StatsScreen
 
-        return CommandResult(success=True, message="Opening stats...")
+            ctx.app.push_screen(StatsScreen(stats_data))
+            return CommandResult(success=True, message="Opening stats...")
+
+        basic = stats_data["basic"]
+        messages = stats_data["messages"]
+        lines = [
+            "Session Statistics",
+            f"  Model: {basic['model']}",
+            f"  Context: {basic['total_tokens']} / {basic['max_tokens']}",
+            f"  Files: {stats_data['layers']['project']['items']}",
+            f"  Messages: {messages['total']} (user {messages['user']}, assistant {messages['assistant']}, tool {messages['tool']})",
+        ]
+        return CommandResult(success=True, message="\n".join(lines))
 
 
 class InitCommand(BaseCommand):
