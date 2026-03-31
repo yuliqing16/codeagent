@@ -18,6 +18,7 @@ def test_get_project_config_path():
 import tempfile
 import os
 from codeflow.config.settings import Settings, load_settings, DEFAULT_CONFIG
+import tomllib
 
 
 def test_default_settings():
@@ -88,3 +89,12 @@ def test_save_settings():
         content = config_path.read_text()
         assert "base_url: https://api.example.com/v1" in content
         assert "current_model: gpt-4" in content
+
+
+def test_pyproject_includes_webfetch_dependencies():
+    pyproject_path = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    dependencies = data["project"]["dependencies"]
+
+    assert any(dep.startswith("aiohttp") for dep in dependencies)
+    assert any(dep.startswith("html2text") for dep in dependencies)

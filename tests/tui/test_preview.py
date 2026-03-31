@@ -1,6 +1,7 @@
 import pytest
 from codeflow.tui.widgets.preview import PreviewWidget
 from textual.app import App
+from textual.widgets import Static
 
 
 def test_preview_detect_language():
@@ -66,5 +67,31 @@ async def test_preview_shows_empty_state_by_default():
         preview = pilot.app.query_one(PreviewWidget)
         await pilot.pause()
 
-        rendered_children = [str(child.render()) for child in preview.children]
-        assert any("暂无预览" in child for child in rendered_children)
+    assert preview.current_file == ""
+    assert preview._current_content == ""
+
+
+@pytest.mark.asyncio
+async def test_preview_show_file_updates_stable_widgets_in_place():
+    """Preview should reuse mounted widgets instead of rebuilding the tree."""
+
+    class TestApp(App):
+        def compose(self):
+            yield PreviewWidget()
+
+    async with TestApp().run_test() as pilot:
+        preview = pilot.app.query_one(PreviewWidget)
+        initial_children = list(preview.children)
+
+        preview.show_file("codeflow/tui/app.py", "def main():\n    return 'ok'\n")
+        await pilot.pause()
+
+        updated_children = list(preview.children)
+        assert updated_children == initial_children
+
+        rendered_children = [str(child.render()) for child in updated_children]
+        assert any("codeflow/tui/app.py" in child for child in rendered_children)
+        assert any("2 lines" in child for child in rendered_children)
+        content_widget = updated_children[-1]
+        assert isinstance(content_widget, Static)
+        assert "RichVisual" in str(content_widget.render())

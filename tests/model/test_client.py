@@ -416,8 +416,7 @@ class TestRetryMechanism:
 
     @pytest.mark.asyncio
     async def test_mid_stream_failure_triggers_retry(self):
-        """Test that failure during streaming triggers retry from beginning
-        """
+        """Mid-stream failure after an emitted chunk should not retry."""
         client = OpenAIClient("https://api.test.com", "test-key")
         client.retry_settings = RetrySettings(max_attempts=3, initial_wait=0.1, jitter=0)
         
@@ -427,24 +426,44 @@ class TestRetryMechanism:
             nonlocal call_count
             call_count += 1
             from codeflow.model.client import StreamChunk
-            if call_count == 1:
-                # First call: yield one chunk, then fail mid-stream
-                yield StreamChunk(content='partial', reasoning_content='', tool_call=None, finish_reason=None)
-                raise httpx.ReadError("connection lost", request=MagicMock())
-            else:
-                # Second call: succeed completely
-                yield StreamChunk(content='full', reasoning_content='', tool_call=None, finish_reason=None)
-        
+            yield StreamChunk(content='partial', reasoning_content='', tool_call=None, finish_reason=None)
+            raise httpx.ReadError("connection lost", request=MagicMock())
+
         client._stream_internal = mock_stream
-        
+
+        chunks = []
+        with pytest.raises(httpx.ReadError):
+            async for chunk in client.stream([]):
+                chunks.append(chunk)
+
+        assert call_count == 1
+        assert len(chunks) == 1
+        assert chunks[0].content == 'partial'
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_pre_first_chunk_failure_still_retries(self):
+        """Retry should remain active until the first chunk is emitted."""
+        client = OpenAIClient("https://api.test.com", "test-key")
+        client.retry_settings = RetrySettings(max_attempts=3, initial_wait=0.1, jitter=0)
+
+        call_count = 0
+
+        async def mock_stream(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise httpx.ReadTimeout("stalled before first token", request=MagicMock())
+            yield StreamChunk(content="success", reasoning_content="", tool_call=None, finish_reason=None)
+
+        client._stream_internal = mock_stream
+
         chunks = []
         async for chunk in client.stream([]):
             chunks.append(chunk)
-        
-        # Should have retried and only emit the successful attempt's chunks
+
         assert call_count == 2
-        assert len(chunks) == 1
-        assert chunks[0].content == 'full'
+        assert [chunk.content for chunk in chunks] == ["success"]
         await client.close()
 
     def test_backoff_calculation(self):

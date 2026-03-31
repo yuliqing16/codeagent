@@ -144,39 +144,74 @@ class TestReplRunner:
     @pytest.mark.asyncio
     async def test_handle_model_command_no_args(self, repl_runner):
         """Test /model command without arguments."""
-        result = await repl_runner._handle_command("/model")
+        with patch("codeflow.repl.save_settings"):
+            result = await repl_runner._handle_command("/model")
         assert result is True
 
     @pytest.mark.asyncio
     async def test_handle_model_command_with_args(self, repl_runner):
         """Test /model command with model ID."""
-        result = await repl_runner._handle_command("/model new-model")
+        with patch("codeflow.repl.save_settings"):
+            result = await repl_runner._handle_command("/model new-model")
         assert result is True
         assert repl_runner.model_client.current_model == "new-model"
+
+    @pytest.mark.asyncio
+    async def test_handle_model_command_with_args_persists_settings(self, repl_runner):
+        """Test /model saves updated settings in REPL."""
+        with patch("codeflow.repl.save_settings") as mock_save_settings:
+            result = await repl_runner._handle_command("/model new-model")
+
+        assert result is True
+        mock_save_settings.assert_called_once_with(repl_runner.settings)
 
     @pytest.mark.asyncio
     async def test_handle_auth_command_multi_step(self, repl_runner):
         """Test /auth uses shared multi-step command flow."""
         repl_runner.model_client.list_models = AsyncMock(return_value=[MagicMock(id="gpt-4o")])
 
-        result = await repl_runner._handle_command("/auth")
-        assert result is True
-        assert repl_runner._pending_command is not None
+        with patch("codeflow.repl.save_settings"):
+            result = await repl_runner._handle_command("/auth")
+            assert result is True
+            assert repl_runner._pending_command is not None
 
-        result = await repl_runner._handle_pending_command("new-key")
-        assert result is True
-        assert repl_runner._pending_command is not None
+            result = await repl_runner._handle_pending_command("new-key")
+            assert result is True
+            assert repl_runner._pending_command is not None
 
-        result = await repl_runner._handle_pending_command("https://api.example.com/v1")
-        assert result is True
-        assert repl_runner._pending_command is not None
+            result = await repl_runner._handle_pending_command("https://api.example.com/v1")
+            assert result is True
+            assert repl_runner._pending_command is not None
 
-        result = await repl_runner._handle_pending_command("gpt-4o")
+            result = await repl_runner._handle_pending_command("gpt-4o")
         assert result is True
         assert repl_runner._pending_command is None
         assert repl_runner.settings.model.api_key == "new-key"
         assert repl_runner.settings.model.base_url == "https://api.example.com/v1"
         assert repl_runner.model_client.current_model == "gpt-4o"
+
+    @pytest.mark.asyncio
+    async def test_handle_auth_command_persists_settings_on_completion(self, repl_runner):
+        """Test /auth writes settings once when the flow completes."""
+        repl_runner.model_client.list_models = AsyncMock(return_value=[MagicMock(id="gpt-4o")])
+
+        with patch("codeflow.repl.save_settings") as mock_save_settings:
+            result = await repl_runner._handle_command("/auth")
+            assert result is True
+            assert mock_save_settings.call_count == 0
+
+            result = await repl_runner._handle_pending_command("new-key")
+            assert result is True
+            assert mock_save_settings.call_count == 0
+
+            result = await repl_runner._handle_pending_command("https://api.example.com/v1")
+            assert result is True
+            assert mock_save_settings.call_count == 0
+
+            result = await repl_runner._handle_pending_command("gpt-4o")
+
+        assert result is True
+        mock_save_settings.assert_called_once_with(repl_runner.settings)
 
     @pytest.mark.asyncio
     async def test_handle_unknown_command(self, repl_runner):

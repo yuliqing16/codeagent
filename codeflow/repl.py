@@ -11,6 +11,7 @@ from typing import Optional
 
 from codeflow import __version__
 from codeflow.config import load_settings
+from codeflow.config.settings import save_settings
 from codeflow import debug as debug_module
 from codeflow.bootstrap import build_runtime
 from codeflow.commands.base import BaseCommand, CommandContext
@@ -217,6 +218,8 @@ class ReplRunner:
             self._pending_command = command
             return True
         self._pending_command = None
+        if command.name in {"auth", "model"}:
+            save_settings(self.settings)
         return command.name != "quit"
 
     async def _handle_pending_command(self, user_input: str) -> bool:

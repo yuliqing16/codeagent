@@ -133,13 +133,14 @@ class OpenAIClient:
         
         while attempts < self.retry_settings.max_attempts:
             try:
-                buffered_chunks: list[StreamChunk] = []
+                emitted_any_chunk = False
                 async for chunk in self._stream_internal(messages, tools, model):
-                    buffered_chunks.append(chunk)
-                for chunk in buffered_chunks:
+                    emitted_any_chunk = True
                     yield chunk
                 return  # 成功完成
             except Exception as e:
+                if 'emitted_any_chunk' in locals() and emitted_any_chunk:
+                    raise
                 if not _should_retry(e, self.retry_settings):
                     raise
                 last_exception = e

@@ -49,6 +49,9 @@ class PreviewWidget(VerticalScroll):
         super().__init__(**kwargs)
         self._current_file: str = ""
         self._current_content: str = ""
+        self._header_widget = Static(classes="preview-header")
+        self._meta_widget = Static(classes="preview-meta")
+        self._body_widget = Static(classes="preview-empty")
     
     @property
     def current_file(self) -> str:
@@ -56,27 +59,27 @@ class PreviewWidget(VerticalScroll):
 
     def compose(self):
         """Render the default empty state."""
-        yield Static(Text("Preview", style="bold"), classes="preview-header")
-        yield Static(
-            Text("暂无预览\n读取文件或写入文件后会显示在这里。", style="#8b9bb0"),
-            classes="preview-empty",
-        )
+        yield self._header_widget
+        yield self._meta_widget
+        yield self._body_widget
 
-    def _clear_children(self):
-        for child in list(self.children):
-            child.remove()
+    def on_mount(self):
+        self._show_empty_state()
+
+    def _set_body_mode(self, body_class: str):
+        for class_name in ("preview-empty", "preview-content", "preview-error"):
+            self._body_widget.remove_class(class_name)
+        self._body_widget.add_class(body_class)
 
     def _show_empty_state(self):
         if not self.is_mounted:
             return
 
-        self._clear_children()
-        self.mount(Static(Text("Preview", style="bold"), classes="preview-header"))
-        self.mount(
-            Static(
-                Text("暂无预览\n读取文件或写入文件后会显示在这里。", style="#8b9bb0"),
-                classes="preview-empty",
-            )
+        self._header_widget.update(Text("Preview", style="bold"))
+        self._meta_widget.update(Text(""))
+        self._set_body_mode("preview-empty")
+        self._body_widget.update(
+            Text("暂无预览\n读取文件或写入文件后会显示在这里。", style="#8b9bb0")
         )
     
     def clear(self):
@@ -95,17 +98,8 @@ class PreviewWidget(VerticalScroll):
         if not self.is_mounted:
             return
 
-        self._clear_children()
-        
-        # Header
-        header = Text(path, style="bold")
-        self.mount(Static(header, classes="preview-header"))
-        self.mount(
-            Static(
-                Text(f"{len(content.splitlines())} lines", style="#8b9bb0"),
-                classes="preview-meta",
-            )
-        )
+        self._header_widget.update(Text(path, style="bold"))
+        self._meta_widget.update(Text(f"{len(content.splitlines())} lines", style="#8b9bb0"))
         
         # Detect language from file extension if not provided
         if not language:
@@ -120,10 +114,12 @@ class PreviewWidget(VerticalScroll):
                 line_numbers=True,
                 word_wrap=False,
             )
-            self.mount(Static(syntax, classes="preview-content"))
+            self._set_body_mode("preview-content")
+            self._body_widget.update(syntax)
         except Exception:
             # Fallback to plain text
-            self.mount(Static(content, classes="preview-content"))
+            self._set_body_mode("preview-content")
+            self._body_widget.update(content)
     
     def show_diff(self, old_content: str, new_content: str, filename: str = ""):
         """Display a diff view"""
@@ -132,10 +128,8 @@ class PreviewWidget(VerticalScroll):
         if not self.is_mounted:
             return
 
-        self._clear_children()
-        
-        header = Text(f"Diff: {filename}", style="bold yellow")
-        self.mount(Static(header, classes="preview-header"))
+        self._header_widget.update(Text(f"Diff: {filename}", style="bold yellow"))
+        self._meta_widget.update(Text(""))
         
         # Simple diff view
         old_lines = old_content.splitlines()
@@ -157,27 +151,30 @@ class PreviewWidget(VerticalScroll):
             else:
                 diff_text.append(line + "\n")
         
-        self.mount(Static(diff_text, classes="preview-content"))
+        self._set_body_mode("preview-content")
+        self._body_widget.update(diff_text)
     
     def show_error(self, message: str):
         """Display an error message"""
         if not self.is_mounted:
             return
 
-        self._clear_children()
-        
+        self._header_widget.update(Text("Preview", style="bold"))
+        self._meta_widget.update(Text(""))
+        self._set_body_mode("preview-error")
         error_text = Text(f"Error: {message}", style="red")
-        self.mount(Static(error_text, classes="preview-error"))
+        self._body_widget.update(error_text)
     
     def show_loading(self, path: str):
         """Show loading indicator"""
         if not self.is_mounted:
             return
 
-        self._clear_children()
-        
+        self._header_widget.update(Text("Preview", style="bold"))
+        self._meta_widget.update(Text(""))
+        self._set_body_mode("preview-content")
         loading_text = Text(f"Loading {path}...", style="yellow")
-        self.mount(Static(loading_text))
+        self._body_widget.update(loading_text)
     
     def _detect_language(self, path: str) -> str:
         """Detect language from file extension"""
