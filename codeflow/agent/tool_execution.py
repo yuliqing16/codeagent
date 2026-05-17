@@ -18,12 +18,18 @@ def aggregate_tool_call_chunks(tool_call_chunks: list[dict]) -> list[dict[str, s
         if tool_call.get("arguments"):
             current["arguments"] += tool_call.get("arguments", "")
 
-    return [aggregated[index] for index in sorted(aggregated)]
+    return [
+        aggregated[index]
+        for index in sorted(aggregated)
+        if aggregated[index].get("id") and aggregated[index].get("name")
+    ]
 
 
 def parse_tool_arguments(name: str, args_str: Optional[str]) -> tuple[Optional[dict], Optional[str]]:
-    del name
     try:
-        return (json.loads(args_str) if args_str else {}), None
+        result = json.loads(args_str) if args_str else {}
+        if not isinstance(result, dict):
+            return None, f"Error: Tool arguments must be a JSON object, got {type(result).__name__}"
+        return result, None
     except json.JSONDecodeError:
-        return None, f"Error: Invalid JSON arguments: {args_str}"
+        return None, f"Error: Invalid JSON arguments for {name}: {args_str}"

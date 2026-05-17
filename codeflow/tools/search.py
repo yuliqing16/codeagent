@@ -72,7 +72,15 @@ class GlobTool(BaseTool):
         try:
             full_pattern = str(search_path / pattern)
             matches = [Path(match).resolve(strict=False) for match in glob.glob(full_pattern, recursive=True)]
-            matches = sorted(set(matches), key=lambda match: match.stat().st_mtime, reverse=True)
+
+            valid_matches = []
+            for m in set(matches):
+                try:
+                    mtime = m.stat().st_mtime
+                except (OSError, FileNotFoundError):
+                    mtime = 0
+                valid_matches.append((m, mtime))
+            matches = [m for m, _ in sorted(valid_matches, key=lambda x: x[1], reverse=True)]
 
             if not matches:
                 return f"No files found matching pattern: {pattern}"
@@ -89,10 +97,10 @@ class GrepTool(BaseTool):
     description = """A powerful search tool for finding patterns in file contents
 
 Usage:
-  - Supports full regex syntax (e.g., "log.*Error", "def\\s+\\w+")
-  - Filter files with glob parameter (e.g., "*.py", "**/*.py")
-  - Output modes: "content" shows matching lines, "files_with_matches" shows only file paths (default), "count" shows match counts
-  - Pattern syntax: literal braces need escaping"""
+- Supports full regex syntax (e.g., "log.*Error", "def\\s+\\w+")
+- Filter files with glob parameter (e.g., "*.py", "**/*.py")
+- Output modes: "content" shows matching lines, "files_with_matches" shows only file paths (default), "count" shows match counts
+- Pattern syntax: literal braces need escaping"""
 
     parameters = {
         "type": "object",
@@ -122,9 +130,34 @@ Usage:
             return [search_path]
         if glob_pattern:
             matches = glob.glob(str(search_path / glob_pattern), recursive=True)
-            return [Path(match).resolve(strict=False) for match in matches if Path(match).is_file()]
+            result = []
+            for match in matches:
+                p = Path(match).resolve(strict=False)
+                if p.is_file():
+                    try:
+                        if len(p.relative_to(search_path).parts) > 20:
+                            continue
+                    except ValueError:
+                        continue
+                    result.append(p)
+            return result
 
-        return [path for path in search_path.rglob("*") if path.is_file()]
+        result = []
+        for root, dirs, files in os.walk(search_path, followlinks=False):
+            dirs[:] = [d for d in dirs if d != ".git"]
+            rel_root = Path(root)
+            try:
+                depth = len(rel_root.relative_to(search_path).parts)
+            except ValueError:
+                continue
+            if depth > 20:
+                dirs.clear()
+                continue
+            for f in files:
+                p = Path(root) / f
+                if p.is_file():
+                    result.append(p)
+        return result
 
     async def execute(
         self,
@@ -154,7 +187,7 @@ Usage:
             files_to_search = sorted(set(self._iter_files(search_path, glob)))
             for file_path in files_to_search:
                 try:
-                    lines = file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
                 except (OSError, UnicodeDecodeError):
                     continue
 
@@ -171,19 +204,29 @@ Usage:
                 elif output_mode == "count":
                     results.append(f"{file_path}:{len(file_matches)}")
                 else:
-                    for line_number, line in file_matches:
-                        if line_numbers:
-                            results.append(f"{file_path}:{line_number}:{line}")
-                        else:
-                            results.append(f"{file_path}:{line}")
-                        if context_lines:
-                            start = max(1, line_number - int(context_lines))
-                            end = min(len(lines), line_number + int(context_lines))
-                            for context_index in range(start, end + 1):
-                                if context_index == line_number:
-                                    continue
-                                prefix = f"{file_path}:{context_index}-" if line_numbers else f"{file_path}-"
-                                results.append(f"{prefix}{lines[context_index - 1]}")
+                    if context_lines:
+                        ctx = int(context_lines)
+                        match_line_nums: set[int] = {ln for ln, _ in file_matches}
+                        seen_lines: set[int] = set()
+                        for line_number, line in file_matches:
+                            if line_numbers:
+                                results.append(f"{file_path}:{line_number}:{line}")
+                            else:
+                                results.append(f"{file_path}:{line}")
+                            seen_lines.add(line_number)
+                            start = max(1, line_number - ctx)
+                            end = min(len(lines), line_number + ctx)
+                            for ci in range(start, end + 1):
+                                if ci not in seen_lines and ci not in match_line_nums:
+                                    seen_lines.add(ci)
+                                    prefix = f"{file_path}:{ci}-" if line_numbers else f"{file_path}-"
+                                    results.append(f"{prefix}{lines[ci - 1]}")
+                    else:
+                        for line_number, line in file_matches:
+                            if line_numbers:
+                                results.append(f"{file_path}:{line_number}:{line}")
+                            else:
+                                results.append(f"{file_path}:{line}")
 
             if head_limit is not None:
                 results = results[: max(0, int(head_limit))]

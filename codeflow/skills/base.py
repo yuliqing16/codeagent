@@ -44,9 +44,10 @@ class Skill:
             return self.prompt
     
     def matches_trigger(self, text: str) -> bool:
-        """Check if text triggers this skill"""
         if self.config.trigger_type == "manual":
             return False
+        if self.config.trigger_type == "auto":
+            return True
         if self.config.trigger_type == "keyword":
             text_lower = text.lower()
             return any(kw.lower() in text_lower for kw in self.config.trigger_keywords)
@@ -64,13 +65,16 @@ def load_skill_from_yaml(yaml_path: Path) -> Optional[Skill]:
         with open(yaml_path) as f:
             data = yaml.safe_load(f)
         
+        trigger_data = data.get("trigger")
+        if not isinstance(trigger_data, dict):
+            trigger_data = {}
         config = SkillConfig(
             name=data.get("name", yaml_path.parent.name),
             description=data.get("description", ""),
             version=data.get("version", "1.0.0"),
             author=data.get("author", ""),
-            trigger_type=data.get("trigger", {}).get("type", "manual"),
-            trigger_keywords=data.get("trigger", {}).get("keywords", []),
+            trigger_type=trigger_data.get("type", "manual"),
+            trigger_keywords=trigger_data.get("keywords", []),
             prompt_file=data.get("prompt_file", "prompt.md"),
             allowed_tools=data.get("allowed_tools", []),
             as_subagent=data.get("as_subagent", False),
@@ -84,5 +88,6 @@ def load_skill_from_yaml(yaml_path: Path) -> Optional[Skill]:
         return Skill(config=config, prompt=prompt, path=yaml_path.parent)
     
     except Exception as e:
-        print(f"Error loading skill from {yaml_path}: {e}")
+        from codeflow import debug
+        debug.log_error(e, f"Error loading skill from {yaml_path}")
         return None

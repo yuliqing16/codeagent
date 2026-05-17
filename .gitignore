@@ -39,6 +39,9 @@ htmlcov/
 # Debug
 debug.txt
 
+# Editor backups
+*.orig
+
 # Test generated files
 snapshot_report.html
 tests/reports/

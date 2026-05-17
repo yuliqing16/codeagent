@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 from textual.app import App
+from textual.dom import NoScreen
 from textual.widgets import Header, Footer, Static
 from textual.containers import Container
 from textual.binding import Binding
@@ -161,7 +162,6 @@ class CodeFlowApp(App):
         Binding("escape", "cancel_operation", "Cancel"),
         Binding("ctrl+c", "cancel_operation", show=False, priority=True),
         Binding("shift+tab", "cycle_collaboration_mode", show=False, priority=True),
-        Binding("backtab", "cycle_collaboration_mode", show=False, priority=True),
     ]
     
     NARROW_SCREEN_THRESHOLD = 80
@@ -227,6 +227,15 @@ class CodeFlowApp(App):
         for message in session.messages:
             chat.add_message(message.role, message.content)
 
+        self._tool_call_widgets.clear()
+        self._stream_buffer = ""
+        self._thinking_buffer = ""
+        self._full_response = ""
+        self._current_request_todo_result = None
+        self._thinking_started = False
+        self._streaming_started = False
+        self._pending_command = None
+
         if session.model:
             self.set_current_model(session.model)
 
@@ -238,7 +247,7 @@ class CodeFlowApp(App):
         )
         return True
 
-    def _sync_file_context_from_tool(self, name: str, args: dict, is_error: bool):
+    def _sync_file_context_from_tool(self, name: str, args: dict, is_error: bool, result: str = ""):
         if is_error:
             return
 
@@ -250,13 +259,19 @@ class CodeFlowApp(App):
         if name == "Read":
             if not path.exists():
                 return
-            content = path.read_text()
+            try:
+                content = path.read_text()
+            except (OSError, UnicodeDecodeError):
+                return
         elif name == "Write":
             content = args.get("content", "")
         else:
             return
 
-        last_modified = path.stat().st_mtime if path.exists() else 0.0
+        try:
+            last_modified = path.stat().st_mtime if path.exists() else 0.0
+        except OSError:
+            last_modified = 0.0
         self.agent.context.add_file(str(path), content, last_modified)
         if not self.session_manager.get_current_session():
             self.session_manager.create_session(model=self.model_client.current_model)
@@ -290,6 +305,13 @@ class CodeFlowApp(App):
         current_tokens = self.agent.context.count_rendered_tokens()
         status_bar.update_context(current_tokens, self.settings.get_max_context_tokens())
     
+    async def on_event(self, event):
+        """Handle events, suppressing NoScreen errors during shutdown."""
+        try:
+            await super().on_event(event)
+        except NoScreen:
+            pass
+
     def on_resize(self):
         """Handle terminal resize events"""
         self._update_layout_for_screen_size()
@@ -314,9 +336,9 @@ class CodeFlowApp(App):
             preview_panel.remove_class("side-panel-hidden")
     
     def _on_stream(self, content: str):
-        """Handle streaming content from agent"""
         self._stream_buffer += content
-        self._full_response += content
+        if not content.startswith("\n["):
+            self._full_response += content
     
     def _on_tool_start(self, name: str, args: dict, call_id: str):
         """Handle tool call start with status bar"""
@@ -340,7 +362,7 @@ class CodeFlowApp(App):
         
         # Update status bar
         status_bar.update_status("tool_call")
-        status_bar.update_operation(f"调用工具: {name}")
+        status_bar.update_operation(f"Tool: {name}")
         
         # Add to ProgressPanel
         progress_panel = self.query_one("#progress-panel", ProgressPanel)
@@ -348,7 +370,7 @@ class CodeFlowApp(App):
     
     def _on_tool_end(self, name: str, result: str, elapsed_ms: float, call_id: str):
         """Handle tool call end"""
-        is_error = result.startswith("Error:")
+        is_error = result.lower().startswith("error")
         args: dict = {}
 
         # Update ToolCallWidget
@@ -362,7 +384,7 @@ class CodeFlowApp(App):
         progress = self.query_one("#progress-panel", ProgressPanel)
         progress.mark_done(call_id, result, elapsed_ms, is_error=is_error)
 
-        self._sync_file_context_from_tool(name, args, is_error)
+        self._sync_file_context_from_tool(name, args, is_error, result)
         if name == "TodoWrite" and not is_error:
             self._current_request_todo_result = result
 
@@ -405,20 +427,21 @@ class CodeFlowApp(App):
             return
         
         self.agent.cancel()
+        self._is_running = False
         
         # Update status bar
         try:
             input_container = self.query_one("#input-container", InputContainer)
             status_bar = input_container.get_status_bar()
             status_bar.update_status("cancelled")
-            status_bar.update_operation("已中断")
+            status_bar.update_operation("Cancelled")
             status_bar.stop()
         except Exception:
             pass
         
         # Show cancellation message in chat
         chat = self.query_one("#chat-panel", ChatWidget)
-        chat.add_message("system", "\n⚠️ 操作已中断")
+        chat.add_message("system", "\nOperation cancelled")
     
     def action_clear_context(self):
         """Clear conversation context and start new session"""
@@ -429,6 +452,7 @@ class CodeFlowApp(App):
         preview.clear()
         progress.clear()
         self.agent.context.clear()
+        self._tool_call_widgets.clear()
         self._pending_command = None
         
         # Update context usage to 0 in status bar
@@ -452,7 +476,8 @@ class CodeFlowApp(App):
         preview.show_file(path, content)
     
     async def _submit_prompt_message(self, user_text: str):
-        """Handle a prompt-style message submission."""
+        if self._is_running:
+            return
         chat = self.query_one("#chat-panel", ChatWidget)
         input_container = self.query_one("#input-container", InputContainer)
         status_bar = input_container.get_status_bar()
@@ -525,7 +550,7 @@ class CodeFlowApp(App):
             self._is_running = True
             
             # Start thinking state
-            status_bar.start("thinking", "思考中...")
+            status_bar.start("thinking", "Thinking...")
 
             async for chunk in self.agent.process(
                 user_text,
@@ -547,7 +572,7 @@ class CodeFlowApp(App):
                     if not self._streaming_started:
                         self._streaming_started = True
                         status_bar.update_status("streaming")
-                        status_bar.update_operation("回复中...")
+                        status_bar.update_operation("Planning..." if self.collaboration_mode is CollaborationMode.PLAN else "Responding...")
                     if self.collaboration_mode is not CollaborationMode.PLAN:
                         streaming = chat.ensure_streaming()
                         streaming.append_content(chunk.content)
@@ -569,7 +594,7 @@ class CodeFlowApp(App):
             status_bar.update_context(current_tokens, max_tokens)
 
             # Record API call stats
-            output_tokens = len(self._full_response.split()) if self._full_response else 0
+            output_tokens = len(self.agent.context.system_layer._encoder.encode(self._full_response)) if self._full_response else 0
             stats.end_api_call(
                 model_name=self.model_client.current_model or "unknown",
                 input_tokens=input_tokens,
@@ -657,6 +682,12 @@ class CodeFlowApp(App):
                 chat.add_message("system", "\n".join(lines))
                 return
         
+        # Handle /model command: open interactive selection when no args
+        if name == "model" and not args:
+            chat.add_message("system", "Select a model (use ↑↓ to navigate, Enter to select)")
+            self.action_select_model()
+            return
+
         # Execute command
         ctx = CommandContext(app=self, args=args, raw_input=command_text)
         

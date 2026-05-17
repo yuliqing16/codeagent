@@ -1,5 +1,6 @@
 """Settings management with YAML and environment variable support"""
 
+import copy
 import os
 import re
 from pathlib import Path
@@ -204,8 +205,8 @@ def get_model_context_limit(model_id: str, default: int = 100000) -> int:
         return MODEL_CONTEXT_LIMITS[actual_model]
     
     # Try prefix match (for dated versions like gpt-4o-2024-08-06)
-    for key, limit in MODEL_CONTEXT_LIMITS.items():
-        if actual_model.startswith(key) or key.startswith(actual_model.split("-")[-1]):
+    for key, limit in sorted(MODEL_CONTEXT_LIMITS.items(), key=lambda x: -len(x[0])):
+        if actual_model.startswith(key):
             return limit
     
     return default
@@ -376,7 +377,7 @@ def load_settings(config_path: Optional[str] = None) -> Settings:
 
 def _deep_merge(base: dict, override: dict) -> dict:
     """Deep merge two dictionaries, with override taking precedence"""
-    result = base.copy()
+    result = copy.deepcopy(base)
     for key, value in override.items():
         if key in result and isinstance(result[key], dict) and isinstance(value, dict):
             result[key] = _deep_merge(result[key], value)
@@ -385,27 +386,23 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
+def _mask_api_keys(data):
+    if isinstance(data, dict):
+        return {k: ("${OPENAI_API_KEY}" if k == "api_key" and isinstance(v, str) and v and not v.startswith("${") else _mask_api_keys(v)) for k, v in data.items()}
+    elif isinstance(data, list):
+        return [_mask_api_keys(item) for item in data]
+    return data
+
+
 def save_settings(settings: Settings, config_path: Optional[Path] = None) -> None:
-    """Save settings to file
-    
-    Args:
-        settings: Settings to save
-        config_path: Path to save to. Defaults to global config path.
-    """
     from codeflow.config.paths import get_global_config_path
-    
+
     if config_path is None:
         config_path = get_global_config_path()
-    
-    # Ensure directory exists
+
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    
-    # Convert to dict and write
-    data = settings.model_dump()
-    
-    # Mask API key in file (use env var reference)
-    if "model" in data and "api_key" in data["model"]:
-        data["model"]["api_key"] = "${OPENAI_API_KEY}"
-    
+
+    data = _mask_api_keys(settings.model_dump())
+
     content = yaml.dump(data, default_flow_style=False, sort_keys=False)
     config_path.write_text(content)

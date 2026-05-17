@@ -168,29 +168,31 @@ async def test_subagent_manager_get_status():
     """Test getting status from manager"""
     mock_client = MagicMock()
     mock_client.current_model = "test-model"
-    
+
     async def mock_stream(*args, **kwargs):
         from codeflow.model.client import StreamChunk
         yield StreamChunk(content="Done", finish_reason="stop")
-    
+
     mock_client.stream = mock_stream
-    
+
     manager = SubAgentManager(
         model_client=mock_client,
         tool_registry=ToolRegistry(),
     )
-    
+
     task = SubAgentTask(
         id="status-test",
         input="Test",
         config=SubAgentConfig(system_prompt="Helper")
     )
-    
-    await manager.run_single(task)
-    
+
+    subagent = manager.spawn(task)
+    result = await subagent.run(task.input)
+
     status = manager.get_status()
     assert "status-test" in status
     assert status["status-test"] == "completed"
+    assert result.success
 
 
 @pytest.mark.asyncio
@@ -312,4 +314,4 @@ def test_subagent_uses_same_tool_argument_error_format_as_agent():
     args, error = parse_tool_arguments("Read", '{invalid')
 
     assert args is None
-    assert error == "Error: Invalid JSON arguments: {invalid"
+    assert error == "Error: Invalid JSON arguments for Read: {invalid"

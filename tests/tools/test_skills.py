@@ -17,8 +17,8 @@ async def test_activate_skill_tool():
     tool = ActivateSkillTool(agent)
     assert tool.name == "activate_skill"
     
-    result = await tool.execute(name="brainstorming", input="test task")
-    
+    result = await tool.execute(name="brainstorming", input_text="test task")
+
     agent.execute_skill.assert_called_once_with("brainstorming", "test task")
     # Result should include activation message prefix
     assert "✅ **Skill Activated**:" in result
@@ -39,8 +39,8 @@ async def test_skill_tool_alias():
     tool = SkillTool(agent)
     assert tool.name == "Skill"
     
-    result = await tool.execute(name="tdd", input="fix bug")
-    
+    result = await tool.execute(name="tdd", input_text="fix bug")
+
     agent.execute_skill.assert_called_once_with("tdd", "fix bug")
     # Result should include activation message prefix
     assert "✅ **Skill Activated**:" in result

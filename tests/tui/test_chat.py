@@ -397,7 +397,7 @@ def test_streaming_message_widget_finalize_converts_to_markdown():
         widget.finalize()
     
     assert widget._finalized == True
-    widget._content_widget.remove.assert_called_once()
+    assert widget._content_widget is None
     widget.mount.assert_called_once()
 
 

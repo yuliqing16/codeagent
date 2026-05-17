@@ -100,7 +100,7 @@ Usage:
             if limit is not None:
                 selected_lines = selected_lines[: max(0, int(limit))]
 
-            self.read_tracker.add(str(resolved_path))
+            self.read_tracker.add(str(resolved_path.resolve()))
 
             result = []
             for line_number, line in selected_lines:
@@ -157,7 +157,7 @@ Usage:
             return f"Error: Invalid path: {file_path}"
 
         try:
-            if resolved_path.exists() and str(resolved_path) not in self.read_tracker:
+            if resolved_path.exists() and str(resolved_path.resolve()) not in self.read_tracker:
                 return f"Error: Use the Read tool first before writing existing file: {file_path}"
 
             resolved_path.parent.mkdir(parents=True, exist_ok=True)
@@ -219,26 +219,3 @@ class LSTool(BaseTool):
             return "\n".join(items) if items else "(empty directory)"
         except Exception as exc:
             return f"Error listing directory: {exc}"
-
-
-class FileListTool(BaseTool):
-    """List directory contents (legacy)"""
-
-    name = "list_directory"
-    description = "List files and directories in a path"
-    parameters = {
-        "type": "object",
-        "properties": {
-            "path": {
-                "type": "string",
-                "description": "The absolute path to the directory to list"
-            }
-        },
-        "required": ["path"]
-    }
-
-    def __init__(self, workspace_root: Optional[Path] = None):
-        self.workspace_root = (workspace_root or _default_workspace_root()).resolve()
-
-    async def execute(self, path: str) -> str:
-        return await LSTool(workspace_root=self.workspace_root).execute(path=path)

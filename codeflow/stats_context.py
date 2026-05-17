@@ -51,7 +51,7 @@ def collect_stats_data(app) -> dict:
 
     files = []
     for path, file_ctx in context.project_layer.files.items():
-        file_tokens = len(context.system_layer._encoder.encode(file_ctx.to_context_string()))
+        file_tokens = len(context.system_layer.encode(file_ctx.to_context_string()))
         files.append({"path": path, "tokens": file_tokens})
 
     messages = {"user": 0, "assistant": 0, "tool": 0, "total": 0}

@@ -30,6 +30,7 @@ def mock_app():
     context.system_layer.prompt = "System prompt..."
     context.system_layer._encoder = Mock()
     context.system_layer._encoder.encode = Mock(return_value=[1, 2, 3])
+    context.system_layer.encode = Mock(return_value=[1, 2, 3])
 
     context.project_docs_layer = Mock()
     context.project_docs_layer.count_tokens = Mock(return_value=3000)

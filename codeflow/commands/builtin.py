@@ -426,13 +426,12 @@ class InitCommand(BaseCommand):
                 message=result
             )
         except Exception as e:
-            # Ensure status bar is stopped on error
             try:
                 from codeflow.tui.widgets.input import InputContainer
                 input_container = ctx.app.query_one("#input-container", InputContainer)
                 status_bar = input_container.get_status_bar()
                 status_bar.stop()
-            except:
+            except Exception:
                 pass
             return CommandResult(
                 success=False,

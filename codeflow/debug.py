@@ -2,6 +2,7 @@
 
 import os
 import json
+import re
 import traceback
 from datetime import datetime
 from typing import Optional
@@ -39,8 +40,14 @@ class DebugLogger:
         return cls._enabled
     
     @classmethod
+    def _sanitize_content(cls, content: str) -> str:
+        content = re.sub(r'sk-[a-zA-Z0-9]{20,}', '[REDACTED]', content)
+        content = re.sub(r'Bearer\s+[a-zA-Z0-9._-]{20,}', 'Bearer [REDACTED]', content)
+        content = re.sub(r'(api[_-]?key["\s:=]+)[a-zA-Z0-9._-]{8,}', r'\1[REDACTED]', content)
+        return content
+
+    @classmethod
     def _write(cls, content: str) -> None:
-        """Write content to debug file"""
         if not cls._enabled or not cls._file_path:
             return
         with open(cls._file_path, "a", encoding="utf-8") as f:
@@ -73,20 +80,20 @@ class DebugLogger:
         cls._write(f"Messages ({len(messages)}):\n")
         for i, msg in enumerate(messages):
             role = msg.get("role", "unknown")
-            content = msg.get("content") or ""
-            if role == "system":
-                cls._write(f"  [{i}] SYSTEM: {content[:200]}{'...' if len(content) > 200 else ''}\n")
-            elif role == "user":
-                cls._write(f"  [{i}] USER: {content[:500]}{'...' if len(content) > 500 else ''}\n")
-            elif role == "assistant":
-                if content:
-                    cls._write(f"  [{i}] ASSISTANT: {content[:500]}{'...' if len(content) > 500 else ''}\n")
-                else:
-                    cls._write(f"  [{i}] ASSISTANT: (tool calls only)\n")
-            elif role == "tool":
-                cls._write(f"  [{i}] TOOL ({msg.get('tool_call_id', '')}): {content[:200]}{'...' if len(content) > 200 else ''}\n")
+        content = cls._sanitize_content(msg.get("content") or "")
+        if role == "system":
+            cls._write(f" [{i}] SYSTEM: {content[:200]}{'...' if len(content) > 200 else ''}\n")
+        elif role == "user":
+            cls._write(f" [{i}] USER: {content[:500]}{'...' if len(content) > 500 else ''}\n")
+        elif role == "assistant":
+            if content:
+                cls._write(f" [{i}] ASSISTANT: {content[:500]}{'...' if len(content) > 500 else ''}\n")
             else:
-                cls._write(f"  [{i}] {role.upper()}: {str(content)[:100]}\n")
+                cls._write(f" [{i}] ASSISTANT: (tool calls only)\n")
+        elif role == "tool":
+            cls._write(f" [{i}] TOOL ({msg.get('tool_call_id', '')}): {content[:200]}{'...' if len(content) > 200 else ''}\n")
+        else:
+            cls._write(f" [{i}] {role.upper()}: {str(content)[:100]}\n")
         
         if tools:
             cls._write(f"\nTools available: {[t.get('function', {}).get('name', 'unknown') for t in tools]}\n")
@@ -116,7 +123,7 @@ class DebugLogger:
         timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
         cls._write(f"[{timestamp}] 🔧 TOOL CALL: {name} (id: {call_id})\n")
         cls._write("-" * 40 + "\n")
-        cls._write(f"Arguments:\n{json.dumps(args, ensure_ascii=False, indent=2)}\n")
+        cls._write(f"Arguments:\n{cls._sanitize_content(json.dumps(args, ensure_ascii=False, indent=2))}\n")
         cls._write("-" * 40 + "\n\n")
     
     @classmethod

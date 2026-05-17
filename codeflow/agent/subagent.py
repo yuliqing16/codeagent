@@ -58,10 +58,9 @@ class SubAgent:
         self.on_tool_start = on_tool_start
         self.on_tool_end = on_tool_end
         self.context = ContextManager()
-        self.context.SYSTEM_PROMPT = config.system_prompt
         self.context.system_layer.set_prompt(config.system_prompt)
         self._status = "pending"
-    
+
     @property
     def status(self) -> str:
         return self._status
@@ -183,7 +182,7 @@ class SubAgent:
             self._status = "completed"
             return SubAgentResult(task_id=self.task_id, content=full_content, success=True)
 
-        self._status = "timeout"
+        self._status = "max_turns_reached"
         return SubAgentResult(task_id=self.task_id, content="", success=False, error="Max turns reached")
     
     async def _execute_tool(self, tool_call: dict) -> str:
@@ -203,7 +202,10 @@ class SubAgent:
         if parse_error:
             debug.log_error(ValueError(parse_error), f"Failed to parse tool arguments for {name}")
             return parse_error
-        
+
+        if not isinstance(args, dict):
+            return f"Error: Tool arguments must be a JSON object, got {type(args).__name__}"
+
         tool = self.tool_registry.get(name)
         if not tool:
             return f"Error: Unknown tool: {name}"
@@ -245,11 +247,17 @@ class SubAgentManager:
         tool_registry: ToolRegistry,
         max_concurrent: int = 3,
         on_progress: Optional[Callable[[str, str], None]] = None,
+        on_stream: Optional[Callable[[str], None]] = None,
+        on_tool_start: Optional[Callable[[str, dict, str], None]] = None,
+        on_tool_end: Optional[Callable[[str, str, float, str], None]] = None,
     ):
         self.model_client = model_client
         self.tool_registry = tool_registry
         self.max_concurrent = max_concurrent
         self.on_progress = on_progress
+        self.on_stream = on_stream
+        self.on_tool_start = on_tool_start
+        self.on_tool_end = on_tool_end
         self.subagents: dict[str, SubAgent] = {}
     
     def spawn(self, task: SubAgentTask) -> SubAgent:
@@ -260,6 +268,9 @@ class SubAgentManager:
             tool_registry=self.tool_registry,
             config=task.config,
             on_progress=self.on_progress,
+            on_stream=self.on_stream,
+            on_tool_start=self.on_tool_start,
+            on_tool_end=self.on_tool_end,
         )
         self.subagents[task.id] = subagent
         return subagent
@@ -267,7 +278,9 @@ class SubAgentManager:
     async def run_single(self, task: SubAgentTask) -> SubAgentResult:
         """Run a single task"""
         subagent = self.spawn(task)
-        return await subagent.run(task.input)
+        result = await subagent.run(task.input)
+        self.subagents.pop(task.id, None)
+        return result
     
     async def run_parallel(self, tasks: list[SubAgentTask]) -> list[SubAgentResult]:
         """Run multiple tasks in parallel with concurrency limit"""

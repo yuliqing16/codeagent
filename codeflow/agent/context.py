@@ -3,10 +3,14 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any, Tuple
+import math
 import time
 import os
 from datetime import datetime
 import tiktoken
+import json
+
+COMPRESS_RETAIN_COUNT = 10
 
 COMPRESSION_PROMPT = """Create a detailed summary for continuing this coding session.
 
@@ -57,6 +61,10 @@ class ContextLayer(ABC):
     def __init__(self):
         self._encoder = tiktoken.get_encoding("cl100k_base")
 
+    def encode(self, text: str) -> list:
+        """Encode text into tokens using the layer's tokenizer."""
+        return self._encoder.encode(text)
+
     @abstractmethod
     def count_tokens(self) -> int:
         pass
@@ -81,10 +89,10 @@ class SystemLayer(ContextLayer):
         self.dynamic_vars.update(vars)
 
     def _get_rendered_prompt(self) -> str:
-        # Simple substitution
         text = self.prompt
         for k, v in self.dynamic_vars.items():
-            text = text.replace(f"${{{k}}}", v)
+            safe_v = v.replace("${", "")
+            text = text.replace(f"${{{k}}}", safe_v)
         return text
 
     def count_tokens(self) -> int:
@@ -183,7 +191,7 @@ class ProjectDocsLayer(ContextLayer):
         return [{"role": "system", "content": content}]
     
     def clear(self):
-        pass
+        self.docs.clear()
 
 
 class ConversationLayer(ContextLayer):
@@ -242,7 +250,7 @@ class ConversationLayer(ContextLayer):
 
     def _count_message_tokens(self, msg: Message) -> int:
         """Count tokens in a single message"""
-        total = len(self._encoder.encode(msg.role))
+        total = len(self._encoder.encode(msg.role or ""))
         if msg.content:
             total += len(self._encoder.encode(msg.content))
         if msg.tool_calls:
@@ -257,13 +265,13 @@ class ConversationLayer(ContextLayer):
             total += len(self._encoder.encode(f"Previous conversation summary: {self.summary}"))
             
         for msg in self.messages:
-            total += len(self._encoder.encode(msg.role))
+            total += len(self._encoder.encode(msg.role or ""))
             if msg.content:
                 total += len(self._encoder.encode(msg.content))
             if msg.tool_calls:
                 for tc in msg.tool_calls:
-                    total += len(self._encoder.encode(tc.name))
-                    total += len(self._encoder.encode(tc.arguments))
+                    total += len(self._encoder.encode(tc.name or ""))
+                    total += len(self._encoder.encode(tc.arguments or ""))
         return total
 
     def _group_messages(self, messages: List[Message]) -> List[List[Message]]:
@@ -287,32 +295,13 @@ class ConversationLayer(ContextLayer):
 
         return groups
 
-    @staticmethod
-    def calculate_importance(message: 'Message') -> float:
-        """Calculate importance score for a message. Higher = more important to keep."""
-        score = 0.0
-        if message.role == "user":
-            score += 2.0
-        if message.content:
-            if "```" in message.content:
-                score += 3.0
-            if message.content.startswith("/") or message.content.startswith("!"):
-                score += 1.0
-        if message.role == "tool":
-            score += 1.0
-            if message.content and len(message.content) > 100:
-                score += 1.0
-        if message.tool_calls:
-            score += 1.5
-        return score
-
     def render(
         self,
         budget: Optional[int] = None,
         messages: Optional[List[Message]] = None,
     ) -> List[Dict]:
         result = []
-        if self.detailed_summary and budget and budget < self._count_detailed_summary_budget():
+        if self.detailed_summary and budget is not None and budget >= self._count_detailed_summary_budget():
             result.append({"role": "system", "content": f"Detailed conversation summary:\n{self.detailed_summary}"})
         elif self.summary:
             result.append({"role": "system", "content": f"Previous conversation summary: {self.summary}"})
@@ -329,7 +318,7 @@ class ConversationLayer(ContextLayer):
         for group in reversed(self._group_messages(source_messages)):
             msg_dicts = [self._msg_to_dict(msg) for msg in group]
             msg_tokens = sum(
-                len(self._encoder.encode(str(msg_dict)))
+                len(self._encoder.encode(json.dumps(msg_dict)))
                 for msg_dict in msg_dicts
             )
             
@@ -376,6 +365,20 @@ class ConversationLayer(ContextLayer):
         self.messages.clear()
         self.summary = None
         self.detailed_summary = None
+
+    @staticmethod
+    def calculate_importance(msg: Message) -> float:
+        score = 0.0
+        content = msg.content or ""
+        if "```" in content:
+            score += 2.0
+        if any(kw in content.lower() for kw in ["error", "fix", "bug", "implement"]):
+            score += 1.0
+        if msg.role == "assistant":
+            score += 0.5
+        if msg.tool_calls:
+            score += 1.0
+        return score
 
 
 CONTINUE_PROMPT = "Continue if you have next steps."
@@ -602,9 +605,12 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         # Load default system prompt
         self.system_layer.set_prompt(self.SYSTEM_PROMPT)
 
+        self._pruned_backups: dict[int, str] = {}
+        self._rendered_tokens_cache: Optional[int] = None
         self._recent_response_lengths: list[int] = []
         self._output_reserve_min = 2048
         self._output_reserve_max = 8192
+        self.last_overflow: Optional[str] = None
         self.last_overflow: Optional[str] = None
     
     def add_message(
@@ -615,6 +621,7 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         tool_call_id: Optional[str] = None
     ):
         """Add a message to the conversation"""
+        self._rendered_tokens_cache = None
         self.conversation_layer.add_message(Message(
             role=role,
             content=content,
@@ -631,13 +638,14 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         if not self._recent_response_lengths:
             return 4096
         sorted_lengths = sorted(self._recent_response_lengths)
-        p95_index = max(0, int(len(sorted_lengths) * 0.95) - 1)
+        p95_index = max(0, min(len(sorted_lengths) - 1, math.ceil(len(sorted_lengths) * 0.95) - 1))
         p95 = sorted_lengths[p95_index]
         reserve = int(p95 * 1.2)
         return max(self._output_reserve_min, min(self._output_reserve_max, reserve))
     
     def add_file(self, path: str, content: str, last_modified: float = 0.0):
         """Add a file to the context"""
+        self._rendered_tokens_cache = None
         self.project_layer.add_file(path, content, last_modified=last_modified or None)
     
     def add_project_doc(self, name: str, content: str):
@@ -646,10 +654,12 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
     
     def remove_file(self, path: str):
         """Remove a file from context"""
+        self._rendered_tokens_cache = None
         self.project_layer.remove_file(path)
     
     def clear(self):
         """Clear all messages and files (except project docs)"""
+        self._rendered_tokens_cache = None
         self.conversation_layer.clear()
         self.project_layer.clear()
     
@@ -709,17 +719,17 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
                 messages=source_messages,
             )
         )
-        
-        total_tokens = self.count_tokens()
+
         rendered_tokens = sum(
-            len(self.system_layer._encoder.encode(str(m)))
+            len(self.system_layer._encoder.encode(json.dumps(m)))
             for m in messages
         )
-        if total_tokens > rendered_tokens:
-            dropped = total_tokens - rendered_tokens
+        if self.count_tokens() > rendered_tokens and rendered_tokens > 0:
+            dropped = self.count_tokens() - rendered_tokens
             self.last_overflow = f"Context overflow: dropped ~{dropped} tokens from older messages"
         else:
             self.last_overflow = None
+
         return messages
 
     def get_context_status(self) -> Dict[str, Any]:
@@ -747,14 +757,19 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         extra_system_prompts: Optional[List[str]] = None,
     ) -> int:
         """Count tokens for the exact payload that would be sent to the model."""
+        if pending_messages is None and extra_system_prompts is None and self._rendered_tokens_cache is not None:
+            return self._rendered_tokens_cache
         messages = self.build_messages(
             pending_messages=pending_messages,
             extra_system_prompts=extra_system_prompts,
         )
-        return sum(
-            len(self.system_layer._encoder.encode(str(message)))
+        total = sum(
+            len(self.system_layer._encoder.encode(json.dumps(message)))
             for message in messages
         )
+        if pending_messages is None and extra_system_prompts is None:
+            self._rendered_tokens_cache = total
+        return total
     
     def prune_tool_outputs(
         self,
@@ -812,7 +827,8 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         # Replace tool result content with placeholder to save tokens
         for idx in prune_indices:
             msg = messages[idx]
-            if msg.content:
+            if msg.content and msg.content != "[Tool output pruned to save context]":
+                self._pruned_backups[idx] = msg.content
                 msg.content = "[Tool output pruned to save context]"
         
         return prunable_tokens
@@ -987,8 +1003,8 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
             summary: Summary text to use
         """
         self.conversation_layer.set_summary(summary)
-        if len(self.conversation_layer.messages) > 10:
-            self.conversation_layer.messages = self.conversation_layer.messages[-10:]
+        if len(self.conversation_layer.messages) > COMPRESS_RETAIN_COUNT:
+            self.conversation_layer.messages = self.conversation_layer.messages[-COMPRESS_RETAIN_COUNT:]
     
     # Delegate messages property for compatibility with tests
     @property

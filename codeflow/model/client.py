@@ -42,9 +42,8 @@ class OpenAIClient:
         self.retry_settings = retry_settings or RetrySettings()
     
     def _normalize_base_url(self, url: str) -> str:
-        """Normalize base URL - remove trailing /v1 if present"""
         url = url.rstrip("/")
-        if url.endswith("/v1"):
+        if url.endswith("/v1") and url.count("/") <= 3:
             url = url[:-3]
         return url
     
@@ -123,23 +122,18 @@ class OpenAIClient:
         tools: Optional[list[dict]] = None,
         model: Optional[str] = None
     ) -> AsyncIterator[StreamChunk]:
-        """Stream chat completion with retry support
-        
-        Yields chunks in real-time for streaming output. If a failure occurs,
-        retries by re-creating the stream from scratch.
-        """
         attempts = 0
         last_exception: Optional[Exception] = None
-        
+        emitted = [False]
+
         while attempts < self.retry_settings.max_attempts:
             try:
-                emitted_any_chunk = False
                 async for chunk in self._stream_internal(messages, tools, model):
-                    emitted_any_chunk = True
+                    emitted[0] = True
                     yield chunk
-                return  # 成功完成
+                return
             except Exception as e:
-                if 'emitted_any_chunk' in locals() and emitted_any_chunk:
+                if emitted[0]:
                     raise
                 if not _should_retry(e, self.retry_settings):
                     raise
@@ -148,8 +142,7 @@ class OpenAIClient:
                 if attempts < self.retry_settings.max_attempts:
                     wait_time = _calculate_backoff(attempts, self.retry_settings)
                     await asyncio.sleep(wait_time)
-        
-        # All retries exhausted
+
         if last_exception:
             raise last_exception
     
@@ -195,6 +188,10 @@ class OpenAIClient:
             )
         except (json.JSONDecodeError, KeyError, IndexError, TypeError):
             return None
+        else:
+            if data_str:
+                from codeflow import debug
+                debug.log_error(ValueError(data_str), "Dropped malformed SSE chunk")
     
     async def complete(
         self,
@@ -231,12 +228,9 @@ def _should_retry(exception: Exception, settings: RetrySettings) -> bool:
     if settings.retry_on_timeout and isinstance(exception, httpx.TimeoutException):
         return True
     if settings.retry_on_network and isinstance(exception, (
-        httpx.ConnectError, 
-        httpx.ReadError, 
+        httpx.ConnectError,
+        httpx.ReadError,
         httpx.WriteError,
-        httpx.ConnectTimeout,
-        httpx.ReadTimeout,
-        httpx.WriteTimeout,
     )):
         return True
     if isinstance(exception, httpx.HTTPStatusError):

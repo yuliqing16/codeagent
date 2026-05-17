@@ -57,8 +57,7 @@ class ToolCallWidget(Static):
     MAX_DISPLAY_LINES = 10
     MAX_DISPLAY_CHARS = 500
     
-    # 工具类型分类：读取类工具默认折叠结果
-    READ_TOOLS = {"file_read", "list_directory", "file_list"}
+    READ_TOOLS = {"Read", "LS", "Glob", "Grep"}
     
     def __init__(
         self,
@@ -77,7 +76,6 @@ class ToolCallWidget(Static):
         self._truncated = False
         self._display_result = ""
         self._expanded = False
-        # 读取类工具默认折叠
         self._collapsed_by_default = tool_name in self.READ_TOOLS
         self.add_class("tool-event")
         
@@ -222,7 +220,6 @@ class ToolCallWidget(Static):
         
         # Update result display
         if self._result_widget:
-            # 读取类工具且非错误：默认折叠，只显示简要信息
             if self._collapsed_by_default and not is_error:
                 self.add_class("collapsed")
                 # 显示简要信息
@@ -247,7 +244,6 @@ class ToolCallWidget(Static):
         self._expanded = True
         self._display_result, self._truncated = self._truncate_result(self._result)
         
-        # 移除折叠状态
         self.remove_class("collapsed")
         
         if self._result_widget:

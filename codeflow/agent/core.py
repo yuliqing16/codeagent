@@ -20,7 +20,9 @@ from codeflow import debug
 
 class Agent:
     """Main agent orchestrating LLM, tools, and context"""
-    
+
+    MAX_TOOL_TURNS = 200
+
     def __init__(
         self,
         model_client: OpenAIClient,
@@ -56,8 +58,7 @@ class Agent:
         })
         
         # Register skill tools
-        from codeflow.tools.skills import ActivateSkillTool, SkillTool
-        self.tools.register(ActivateSkillTool(self))
+        from codeflow.tools.skills import SkillTool
         self.tools.register(SkillTool(self))
     
     def cancel(self):
@@ -102,7 +103,12 @@ class Agent:
             else:
                 allowed_tool_names &= set(mode_allowed_tools)
         
+        turn_count = 0
         while True:
+            turn_count += 1
+            if turn_count > self.MAX_TOOL_TURNS:
+                yield StreamChunk(content="\n[Max tool turns reached, stopping]", finish_reason="stop")
+                break
             # Auto-prune old tool outputs (OpenCode-style)
             # Check before compression to free space first
             if self._auto_compress:
@@ -117,10 +123,10 @@ class Agent:
                     self.on_stream(f"\n[Context compressed: {len(summary)} chars summarized]\n")
             # Warn if approaching compression threshold
             elif self.context.should_warn_compression() and self.on_stream:
-                self.on_stream("\n⚠️ [Context filling up, consider /compact]\n")
+                self.on_stream("\n[Context filling up, consider /compact]\n")
             
             if self._cancelled:
-                yield StreamChunk(content="\n[已中断当前操作]", finish_reason="cancelled")
+                yield StreamChunk(content="\n[Operation cancelled]", finish_reason="cancelled")
                 self._cancelled = False
                 return
             
@@ -164,9 +170,14 @@ class Agent:
                 if chunk.finish_reason == "tool_calls":
                     is_tool_turn = True
 
-            ordered_tool_calls = aggregate_tool_call_chunks(chunk_tool_calls_collected)
+                ordered_tool_calls = aggregate_tool_call_chunks(chunk_tool_calls_collected)
 
-            if is_tool_turn and ordered_tool_calls:
+            if is_tool_turn:
+                if not ordered_tool_calls:
+                    if full_content:
+                        self.context.add_message("assistant", full_content)
+                    break
+
                 # 1. Add assistant message with tool_calls to context
                 from codeflow.agent.context import ToolCall
                 tool_call_objs = [
@@ -187,26 +198,24 @@ class Agent:
                 # 2. Execute all tool calls
                 for tc in ordered_tool_calls:
                     result = await self._execute_tool(tc, allowed_tools=allowed_tool_names)
-                    # Add each tool result message
                     self.context.add_message(
                         role="tool",
                         content=result,
                         tool_call_id=tc["id"]
                     )
-                
+                    if self._cancelled:
+                        break
+
                 # Auto-prune after tool execution if context is getting full
                 if self._auto_compress and self.context.should_warn_compression():
                     self.context.prune_tool_outputs()
-                
+
                 if self._cancelled:
-                    yield StreamChunk(content="\n[已中断当前操作]", finish_reason="cancelled")
+                    yield StreamChunk(content="\n[Operation cancelled]", finish_reason="cancelled")
                     self._cancelled = False
                     return
-                
-                # 3. Continue to let the model see the results
-                continue
             else:
-                # Regular message (non-tool turn)
+                # 3. Continue to let the model see the results
                 if full_content:
                     debug.log_model_response(full_content, full_reasoning)
                     self.context.add_message("assistant", full_content)
@@ -254,6 +263,9 @@ class Agent:
             except Exception as e:
                 debug.log_error(e, f"Error in on_tool_call callback for {name}")
         
+        if not isinstance(args, dict):
+            return f"Error: Tool arguments must be a JSON object, got {type(args).__name__}"
+
         # Measure execution time
         start_time = time.perf_counter()
         try:
@@ -332,7 +344,7 @@ class Agent:
             result = await subagent.run(input_text)
             
             # Record completion stats
-            output_tokens = len(result.content.split()) if result.content else 0
+            output_tokens = len(self.context.system_layer._encoder.encode(result.content)) if result.content else 0
             stats.end_api_call(
                 model_name=self.model_client.current_model or "unknown",
                 input_tokens=input_tokens,

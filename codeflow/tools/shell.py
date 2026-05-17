@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 from pathlib import Path
 from typing import Optional
@@ -17,17 +18,17 @@ class BashTool(BaseTool):
     description = """Executes a given bash command as a single shell invocation with optional timeout and working directory.
 
 Usage notes:
-  - The command argument is required.
-  - You can specify an optional timeout in milliseconds (up to 600000ms / 10 minutes).
-  - You can specify an optional absolute workdir for the command.
-  - It is very helpful if you write a clear, concise description of what this command does in 5-10 words.
-  - ALWAYS prefer using dedicated tools (Glob, Grep, Read) over bash commands for file operations.
+ - The command argument is required.
+ - You can specify an optional timeout in milliseconds (up to 600000ms / 10 minutes).
+ - You can specify an optional absolute workdir for the command.
+ - It is very helpful if you write a clear, concise description of what this command does in 5-10 words.
+ - ALWAYS prefer using dedicated tools (Glob, Grep, Read) over bash commands for file operations.
 
 Important notes:
-  - Commands run in a fresh shell invocation, not a persistent shell session.
-  - NEVER update the git config.
-  - DO NOT push to the remote repository unless the user explicitly asks.
-  - If there are no changes to commit, do not create an empty commit."""
+ - Commands run in a fresh shell invocation, not a persistent shell session.
+ - NEVER update the git config.
+ - DO NOT push to the remote repository unless the user explicitly asks.
+ - If there are no changes to commit, do not create an empty commit."""
 
     parameters = {
         "type": "object",
@@ -56,20 +57,23 @@ Important notes:
     def __init__(
         self,
         timeout_ms: int = 30_000,
-        timeout: Optional[int] = None,
         blocked_commands: Optional[list[str]] = None,
+        workspace_root: Optional[Path] = None,
     ):
-        if timeout is not None:
-            timeout_ms = timeout * 1000
         self.timeout_ms = timeout_ms
-        self.blocked_commands = blocked_commands or ["rm -rf /", "rm -rf -- /", "mkfs", "dd if=/dev/zero"]
+        self.blocked_commands = blocked_commands or []
+        self.workspace_root = (workspace_root or Path(os.getcwd()).resolve())
 
     def _is_blocked(self, command: str) -> bool:
         normalized = re.sub(r"\s+", " ", command.strip().lower())
         blocked_patterns = [
-            r"(^| )rm -rf( --)? /( |$)",
-            r"(^| )mkfs(\.| |$)",
-            r"(^| )dd if=/dev/zero( |$)",
+            r"(^|;|&&|\||\|)\s*rm\s+(-[a-zA-Z]*f[a-zA-Z]*\s+|--no-preserve-root\s+).*/(\s|$)",
+            r"(^|;|&&|\||\|)\s*rm\s+-rf\s+\*(\s|$)",
+            r"(^|;|&&|\||\|)\s*mkfs(\.| |\s|$)",
+            r"(^|;|&&|\||\|)\s*dd\s+(if|of)=/dev/zero(\s|$)",
+            r"(^|;|&&|\||\|)\s*chmod\s+(-[a-zA-Z]*\s+)?(000|777)\s+/( |\s*$)",
+            r"(^|;|&&|\||\|)\s*(sudo|doas)\s+rm\s+-rf\s+/",
+            r"(^|;|&&|\||\|)\s*bash\s+-c\s+.*rm\s+-rf",
         ]
         return any(re.search(pattern, normalized) for pattern in blocked_patterns) or any(
             blocked.lower() in normalized for blocked in self.blocked_commands
@@ -78,15 +82,22 @@ Important notes:
     def _resolve_workdir(self, workdir: Optional[str]) -> tuple[Optional[str], Optional[str]]:
         if workdir is None:
             return None, None
-
         path = Path(workdir)
         if not path.is_absolute():
             return None, f"Error: Working directory must be an absolute path: {workdir}"
+        try:
+            resolved = path.resolve(strict=False)
+        except OSError as exc:
+            return None, f"Error: Unable to resolve path {workdir}: {exc}"
+        try:
+            resolved.relative_to(self.workspace_root)
+        except ValueError:
+            return None, f"Error: Working directory is outside the workspace: {workdir}"
         if not path.exists():
             return None, f"Error: Working directory not found: {workdir}"
         if not path.is_dir():
             return None, f"Error: Working directory is not a directory: {workdir}"
-        return str(path), None
+        return str(resolved), None
 
     async def execute(
         self,

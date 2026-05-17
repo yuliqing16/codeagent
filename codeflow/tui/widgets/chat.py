@@ -30,7 +30,17 @@ class DecisionPrompt:
 
 def _normalize_prose(content: str) -> str:
     lines = [line.rstrip() for line in content.strip().splitlines()]
-    return "\n".join(line for line in lines if line.strip()).strip()
+    result = []
+    prev_blank = False
+    for line in lines:
+        if not line.strip():
+            if not prev_blank:
+                result.append("")
+            prev_blank = True
+        else:
+            result.append(line)
+            prev_blank = False
+    return "\n".join(result).strip()
 
 
 def extract_plan_block(content: str) -> tuple[str, str | None]:
@@ -233,7 +243,7 @@ class DecisionSelectorWidget(Static):
         yield Static(self.prompt.title, classes="decision-title")
         self._options_widget = Static("", classes="decision-options")
         yield self._options_widget
-        self._custom_input = Input(placeholder="输入自定义选项")
+        self._custom_input = Input(placeholder="Enter custom option...")
         self._custom_input.display = False
         yield self._custom_input
 
@@ -263,7 +273,7 @@ class DecisionSelectorWidget(Static):
     def _refresh_options(self):
         if self._options_widget is None:
             return
-        lines = ["↑/↓ 选择，Enter 确认"]
+        lines = ["Up/Down to select, Enter to confirm"]
         for index, option in enumerate(self.all_options()):
             prefix = "›" if index == self.selected_index else " "
             lines.append(f"{prefix} {option}")
@@ -402,6 +412,7 @@ class StreamingMessageWidget(Static):
         if self._content and self._content_widget is not None:
             markdown_widget = Markdown(self._content)
             self._content_widget.remove()
+            self._content_widget = None
             self.mount(markdown_widget)
 
         if self._thinking_content and self._thinking_widget is not None:
@@ -503,12 +514,11 @@ class ChatWidget(ScrollableContainer):
             full_content = f"[Thinking]\n{thinking}\n\n[Response]\n{content}"
         else:
             full_content = content
-        self._messages.append(("assistant", full_content))
-
         if PLAN_BLOCK_RE.search(content) or DECISION_BLOCK_RE.search(content):
             streaming_widget.remove()
             self._mount_assistant_response(content)
-
+        else:
+            self._messages.append(("assistant", full_content))
         self._streaming_widget = None
         self.scroll_end(animate=False)
 

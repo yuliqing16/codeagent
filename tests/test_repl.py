@@ -62,7 +62,6 @@ class TestReplRunner:
             "WebSearch",
             "TodoWrite",
             "Skill",
-            "activate_skill",
         }
 
     def test_is_command(self, repl_runner):

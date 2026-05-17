@@ -29,7 +29,6 @@ def test_build_runtime_registers_expected_tools_and_shared_tracker(tmp_path: Pat
         "WebFetch",
         "WebSearch",
         "Write",
-        "activate_skill",
     }
 
     read_tool = runtime.tools.get("Read")

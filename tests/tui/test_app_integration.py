@@ -768,12 +768,12 @@ class TestShellToolProcessTermination:
     @pytest.mark.asyncio
     async def test_shell_timeout_kills_process(self):
         """Test that shell timeout properly kills process"""
-        from codeflow.tools.shell import ShellExecTool
+        from codeflow.tools.shell import BashTool
         
-        tool = ShellExecTool(timeout=1)
+        tool = BashTool(timeout_ms=1000)
         
         # Run a command that will timeout
-        result = await tool.execute("sleep 10", timeout=1)
+        result = await tool.execute("sleep 10")
         
         # Should show timeout error
         assert "timed out" in result.lower()

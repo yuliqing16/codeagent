@@ -166,12 +166,10 @@ def test_agent_skill_tool_registration():
     """Test that skill tools are automatically registered in Agent"""
     mock_client = MagicMock()
     mock_client.current_model = "test-model"
-    
+
     agent = Agent(model_client=mock_client)
-    
-    assert "activate_skill" in agent.tools.list_names()
+
     assert "Skill" in agent.tools.list_names()
-    assert agent.tools.get("activate_skill").agent == agent
     assert agent.tools.get("Skill").agent == agent
 
 
@@ -372,4 +370,4 @@ def test_parse_tool_arguments_returns_error_for_invalid_json():
     args, error = parse_tool_arguments("Read", '{invalid')
 
     assert args is None
-    assert error == "Error: Invalid JSON arguments: {invalid"
+    assert error == "Error: Invalid JSON arguments for Read: {invalid"

@@ -50,6 +50,14 @@ class SessionManager:
         self.max_sessions = max_sessions
         self._current_session: Optional[Session] = None
     
+    def _validate_session_id(self, session_id: str) -> bool:
+        if not session_id:
+            return False
+        for char in ("/", "\\", ".."):
+            if char in session_id:
+                return False
+        return True
+
     def create_session(self, model: str = "") -> Session:
         """Create a new session"""
         now = datetime.now().isoformat()
@@ -79,7 +87,10 @@ class SessionManager:
         session = session or self._current_session
         if not session:
             return
-        
+
+        if not self._validate_session_id(session.id):
+            return
+
         session.updated_at = datetime.now().isoformat()
         if title:
             session.title = title
@@ -97,6 +108,8 @@ class SessionManager:
     
     def load_session(self, session_id: str) -> Optional[Session]:
         """Load a session by ID"""
+        if not self._validate_session_id(session_id):
+            return None
         filepath = self.history_dir / f"{session_id}.json"
         if not filepath.exists():
             return None
@@ -120,7 +133,7 @@ class SessionManager:
                     )
                     for m in data.get("messages", [])
                 ],
-                files=[SessionFile(**f) for f in data.get("files", [])],
+                files=[SessionFile(path=f.get("path", ""), content=f.get("content", ""), last_modified=f.get("last_modified", 0.0)) for f in data.get("files", [])],
                 model=data.get("model", ""),
                 title=data.get("title", ""),
                 summary=data.get("summary", ""),
@@ -155,6 +168,8 @@ class SessionManager:
     
     def delete_session(self, session_id: str) -> bool:
         """Delete a session"""
+        if not self._validate_session_id(session_id):
+            return False
         filepath = self.history_dir / f"{session_id}.json"
         if filepath.exists():
             filepath.unlink()
@@ -239,7 +254,12 @@ class SessionManager:
                 continue
             tool_calls = None
             if msg.tool_calls:
-                tool_calls = [ToolCall(**tool_call) for tool_call in msg.tool_calls]
+                validated = []
+                for tc in msg.tool_calls:
+                    if isinstance(tc, dict) and "id" in tc and "name" in tc:
+                        validated.append(tc)
+                if validated:
+                    tool_calls = [ToolCall(**tool_call) for tool_call in validated]
             try:
                 context_manager.add_message(
                     msg.role,
@@ -247,7 +267,11 @@ class SessionManager:
                     tool_calls=tool_calls,
                     tool_call_id=msg.tool_call_id,
                 )
-            except TypeError:
+            except TypeError as e:
+                if "unexpected keyword argument" not in str(e):
+                    raise
+                from codeflow import debug
+                debug.log_error(e, f"TypeError restoring message with tool_calls in session")
                 context_manager.add_message(msg.role, msg.content)
             count += 1
 

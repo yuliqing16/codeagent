@@ -109,22 +109,26 @@ When in doubt, use this tool. Being proactive with task management demonstrates 
     async def execute(self, todos: list[dict]) -> str:
         """Execute todo update"""
         try:
-            # Validate and update todos
             new_todos = []
+            seen_ids = set()
             for item in todos:
                 if not isinstance(item, dict):
                     return f"Error: Invalid todo item format: {item}"
-                
+
                 content = item.get("content")
                 status = item.get("status")
                 item_id = item.get("id")
-                
+
                 if not content or not status or not item_id:
                     return f"Error: Missing required fields in todo item: {item}"
-                
+
                 if status not in ["pending", "in_progress", "completed"]:
                     return f"Error: Invalid status '{status}'. Must be one of: pending, in_progress, completed"
-                
+
+                if item_id in seen_ids:
+                    return f"Error: Duplicate todo ID: {item_id}"
+                seen_ids.add(item_id)
+
                 new_todos.append(TodoItem(
                     id=item_id,
                     content=content,
