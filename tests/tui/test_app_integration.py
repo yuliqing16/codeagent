@@ -25,6 +25,7 @@ from codeflow.tui.widgets.chat import (
 from codeflow.tui.widgets.input import UserInput, InputMode, CommandCompleter, InputContainer
 from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.preview import PreviewWidget
+from codeflow.tui.widgets.sidebar import AgentSidebarWidget, SidebarTab
 
 
 @pytest.fixture
@@ -65,8 +66,9 @@ class TestAppStartup:
                 progress = app.query_one("#progress-panel", ProgressPanel)
                 assert progress is not None
                 
-                preview = app.query_one("#preview-panel", PreviewWidget)
-                assert preview is not None
+                sidebar = app.query_one("#preview-panel", AgentSidebarWidget)
+                assert sidebar is not None
+                assert sidebar.active_tab == SidebarTab.OVERVIEW
     
     @pytest.mark.asyncio
     async def test_app_has_input_widget(self, mock_settings):
@@ -106,14 +108,14 @@ class TestAppStartup:
                 assert input_widget.has_focus
 
     @pytest.mark.asyncio
-    async def test_clicking_preview_keeps_input_focused(self, mock_settings):
-        """Clicking the preview sidebar should not take keyboard focus from input."""
+    async def test_clicking_sidebar_keeps_input_focused(self, mock_settings):
+        """Clicking the agent sidebar should not take keyboard focus from input."""
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
             async with app.run_test(size=(120, 30)) as pilot:
                 input_widget = app.query_one(UserInput)
 
-                await pilot.click(PreviewWidget)
+                await pilot.click(AgentSidebarWidget)
                 await pilot.pause()
 
                 assert app.focused is input_widget
@@ -882,10 +884,11 @@ class TestSessionManagement:
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
             async with app.run_test() as pilot:
-                preview = app.query_one("#preview-panel", PreviewWidget)
+                sidebar = app.query_one("#preview-panel", AgentSidebarWidget)
+                preview = sidebar.query_one(PreviewWidget)
                 progress = app.query_one("#progress-panel", ProgressPanel)
 
-                preview.show_file("demo.py", "print('x')\n")
+                sidebar.show_file("demo.py", "print('x')\n")
                 progress.add_running("call-1", "Read")
                 progress.mark_done("call-1", "ok", 10)
                 await pilot.pause()
@@ -893,6 +896,7 @@ class TestSessionManagement:
                 app.action_clear_context()
                 await pilot.pause()
 
+                assert sidebar.active_tab == SidebarTab.OVERVIEW
                 assert preview.current_file == ""
                 assert preview._current_content == ""
                 assert progress._running_tools == {}
@@ -1063,33 +1067,33 @@ class TestResponsiveLayout:
     """Test responsive layout for narrow/wide screens"""
     
     @pytest.mark.asyncio
-    async def test_wide_screen_prioritizes_preview_sidebar(self, mock_settings):
-        """Wide layout should keep preview visible while auxiliary activity stays hidden"""
+    async def test_wide_screen_prioritizes_agent_sidebar(self, mock_settings):
+        """Wide layout should keep the agent sidebar visible while auxiliary activity stays hidden"""
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
             async with app.run_test(size=(100, 30)) as pilot:
                 progress = app.query_one("#progress-panel", ProgressPanel)
-                preview = app.query_one("#preview-panel", PreviewWidget)
+                sidebar = app.query_one("#preview-panel", AgentSidebarWidget)
                 
-                assert not preview.has_class("side-panel-hidden")
+                assert not sidebar.has_class("side-panel-hidden")
                 assert progress.has_class("activity-panel-hidden")
                 assert not app._narrow_mode
     
     @pytest.mark.asyncio
-    async def test_narrow_screen_hides_preview_sidebar(self, mock_settings):
+    async def test_narrow_screen_hides_agent_sidebar(self, mock_settings):
         """Narrow layout should collapse to chat-first single column"""
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
             async with app.run_test(size=(60, 30)) as pilot:
                 progress = app.query_one("#progress-panel", ProgressPanel)
-                preview = app.query_one("#preview-panel", PreviewWidget)
+                sidebar = app.query_one("#preview-panel", AgentSidebarWidget)
                 
-                assert preview.has_class("side-panel-hidden")
+                assert sidebar.has_class("side-panel-hidden")
                 assert progress.has_class("activity-panel-hidden")
                 assert app._narrow_mode
 
     @pytest.mark.asyncio
-    async def test_preview_state_survives_layout_toggle(self, mock_settings):
+    async def test_sidebar_preview_state_survives_layout_toggle(self, mock_settings):
         """Preview content should remain available after switching between wide and narrow layouts"""
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
@@ -1105,7 +1109,9 @@ class TestResponsiveLayout:
                 app._update_layout_for_screen_size()
                 await pilot.pause()
 
-                preview = app.query_one("#preview-panel", PreviewWidget)
+                sidebar = app.query_one("#preview-panel", AgentSidebarWidget)
+                preview = sidebar.query_one(PreviewWidget)
+                assert sidebar.active_tab == SidebarTab.FILES
                 assert preview.current_file == "demo.py"
                 assert preview._current_content == "print('x')\n"
     

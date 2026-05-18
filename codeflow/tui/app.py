@@ -22,8 +22,8 @@ from codeflow.agent.context import ContextManager, Message
 from codeflow.agent.history import SessionManager
 from codeflow.tui.widgets.chat import ChatWidget, DecisionSelectorWidget
 from codeflow.tui.widgets.input import UserInput, CommandCompleter, InputContainer, InputMode
-from codeflow.tui.widgets.preview import PreviewWidget
 from codeflow.tui.widgets.progress import ProgressPanel
+from codeflow.tui.widgets.sidebar import AgentSidebarWidget, build_sidebar_state
 from codeflow.tui.widgets.tool_call import ToolCallWidget
 from codeflow.tui.screens.model_select import ModelSelectScreen
 from codeflow.commands.setup import build_builtin_command_registry
@@ -83,9 +83,9 @@ class CodeFlowApp(App):
     }
 
     #preview-panel {
-        width: 36;
-        min-width: 28;
-        max-width: 42;
+        width: 44;
+        min-width: 36;
+        max-width: 48;
         background: #111827;
         border: round #1f2937;
         padding: 0;
@@ -212,6 +212,7 @@ class CodeFlowApp(App):
                 self.agent.context.count_rendered_tokens(),
                 self.settings.get_max_context_tokens(),
             )
+        self._refresh_sidebar()
 
     def resume_session(self, session_id: str) -> bool:
         """Restore a saved session into both UI and agent context."""
@@ -245,6 +246,7 @@ class CodeFlowApp(App):
             self.agent.context.count_rendered_tokens(),
             self.settings.get_max_context_tokens(),
         )
+        self._refresh_sidebar()
         return True
 
     def _sync_file_context_from_tool(self, name: str, args: dict, is_error: bool, result: str = ""):
@@ -293,13 +295,14 @@ class CodeFlowApp(App):
         detailed_summary = self.agent.context.conversation_layer.detailed_summary or ""
         self.session_manager.set_summary(summary, detailed_summary)
         self.session_manager.save_session()
+        self._refresh_sidebar()
     
     def compose(self):
         yield Header()
         with Container(id="main-container"):
             yield ChatWidget(id="chat-panel", classes="main-stage")
             yield ProgressPanel(id="progress-panel", classes="activity-panel-hidden")
-            yield PreviewWidget(id="preview-panel", classes="side-panel preview-sidebar")
+            yield AgentSidebarWidget(id="preview-panel", classes="side-panel preview-sidebar")
         yield InputContainer(self.command_registry, id="input-container")
     
     def on_mount(self):
@@ -312,6 +315,7 @@ class CodeFlowApp(App):
         status_bar = input_container.get_status_bar()
         current_tokens = self.agent.context.count_rendered_tokens()
         status_bar.update_context(current_tokens, self.settings.get_max_context_tokens())
+        self._refresh_sidebar()
         self.call_after_refresh(self._focus_input)
 
     def _focus_input(self):
@@ -345,7 +349,7 @@ class CodeFlowApp(App):
         
         self._narrow_mode = narrow_mode
         main_container = self.query_one("#main-container")
-        preview_panel = self.query_one("#preview-panel", PreviewWidget)
+        preview_panel = self.query_one("#preview-panel", AgentSidebarWidget)
         
         if narrow_mode:
             main_container.add_class("narrow-mode")
@@ -386,6 +390,7 @@ class CodeFlowApp(App):
         # Add to ProgressPanel
         progress_panel = self.query_one("#progress-panel", ProgressPanel)
         progress_panel.add_running(call_id, name)
+        self._refresh_sidebar()
     
     def _on_tool_end(self, name: str, result: str, elapsed_ms: float, call_id: str):
         """Handle tool call end"""
@@ -420,6 +425,7 @@ class CodeFlowApp(App):
         # Record tool call stats
         stats = get_stats()
         stats.record_tool_call(name, call_id, elapsed_ms, is_error=is_error)
+        self._refresh_sidebar()
     
     def action_select_model(self):
         """Open model selection dialog"""
@@ -439,6 +445,7 @@ class CodeFlowApp(App):
         self.collaboration_mode = self.collaboration_mode.next_mode()
         input_container = self.query_one("#input-container", InputContainer)
         input_container.set_collaboration_mode(self.collaboration_mode)
+        self._refresh_sidebar()
         self._focus_input()
     
     def action_cancel_operation(self):
@@ -470,7 +477,7 @@ class CodeFlowApp(App):
     def action_clear_context(self):
         """Clear conversation context and start new session"""
         chat = self.query_one("#chat-panel", ChatWidget)
-        preview = self.query_one("#preview-panel", PreviewWidget)
+        preview = self.query_one("#preview-panel", AgentSidebarWidget)
         progress = self.query_one("#progress-panel", ProgressPanel)
         chat.clear()
         preview.clear()
@@ -493,12 +500,39 @@ class CodeFlowApp(App):
         self.session_manager.create_session(model=self.model_client.current_model)
         
         self.notify("Context cleared, new session started")
+        self._refresh_sidebar()
         self._focus_input()
     
+    def _refresh_sidebar(self):
+        """Refresh the right-side agent sidebar from the current runtime state."""
+        if not self.is_mounted:
+            return
+        try:
+            sidebar = self.query_one("#preview-panel", AgentSidebarWidget)
+            progress = self.query_one("#progress-panel", ProgressPanel)
+            running_tools = [
+                name
+                for name, _start_time in getattr(progress, "_running_tools", {}).values()
+            ]
+            sidebar.update_state(
+                build_sidebar_state(
+                    context=self.agent.context,
+                    model_client=self.model_client,
+                    settings=self.settings,
+                    skills=self.agent.skills.skills,
+                    stats=get_stats(),
+                    collaboration_mode=self.collaboration_mode,
+                    running_tools=running_tools,
+                )
+            )
+        except Exception:
+            return
+
     def show_file_preview(self, path: str, content: str):
         """Display a file in the preview panel"""
-        preview = self.query_one("#preview-panel", PreviewWidget)
+        preview = self.query_one("#preview-panel", AgentSidebarWidget)
         preview.show_file(path, content)
+        self._refresh_sidebar()
     
     async def _submit_prompt_message(self, user_text: str):
         chat = self.query_one("#chat-panel", ChatWidget)
@@ -672,6 +706,7 @@ class CodeFlowApp(App):
         if self._current_request_task is task:
             self._current_request_task = None
         self.call_after_refresh(self._focus_input)
+        self.call_after_refresh(self._refresh_sidebar)
 
         if task.cancelled():
             return

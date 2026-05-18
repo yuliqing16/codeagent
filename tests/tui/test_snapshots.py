@@ -140,12 +140,12 @@ def test_status_bar_with_context(snap_compare, mock_settings):
 def test_preview_sidebar_with_file(snap_compare, mock_settings):
     """Snapshot test: Preview sidebar showing an opened file"""
     from codeflow.tui.app import CodeFlowApp
-    from codeflow.tui.widgets.preview import PreviewWidget
+    from codeflow.tui.widgets.sidebar import AgentSidebarWidget
 
     async def show_preview(pilot):
         """Populate preview sidebar before taking snapshot"""
-        preview = pilot.app.query_one("#preview-panel", PreviewWidget)
-        preview.show_file("codeflow/tui/app.py", "def main():\n    return 'ok'\n")
+        sidebar = pilot.app.query_one("#preview-panel", AgentSidebarWidget)
+        sidebar.show_file("codeflow/tui/app.py", "def main():\n    return 'ok'\n")
         await pilot.pause()
 
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):

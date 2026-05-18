@@ -67,18 +67,20 @@ python3 -m codeflow
 │  CodeFlow v0.1.0 │ Model: gpt-4o │ Context: 12k/100k       │
 ├─────────────────────────────────┬───────────────────────────┤
 │                                 │                           │
-│         对话面板                │       进度面板            │
-│         (Chat Panel)            │       (Progress Panel)    │
+│         对话面板                │       Agent Sidebar       │
+│         (Chat Panel)            │       Overview            │
 │                                 │                           │
 │                                 ├───────────────────────────┤
 │                                 │                           │
-│                                 │       预览面板            │
-│                                 │       (Preview Panel)     │
+│                                 │       Files / Activity    │
+│                                 │       Skills              │
 │                                 │                           │
 ├─────────────────────────────────┴───────────────────────────┤
 │  > 输入消息...                                              │
 └─────────────────────────────────────────────────────────────┘
 ```
+
+右侧 Agent Sidebar 在宽屏下显示，包含 `Overview` / `Files` / `Activity` / `Skills` 标签页：默认展示上下文占用、模型、模式和会话健康；`Files` 保留文件预览；`Activity` 汇总工具和 API 使用；`Skills` 展示当前加载的技能。
 
 ### 快捷键
 
