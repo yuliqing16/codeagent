@@ -3,6 +3,8 @@
 from enum import Enum
 import re
 
+from codeflow.tools.todo import TodoItem, format_todo_plan
+
 
 class CollaborationMode(Enum):
     """High-level collaboration mode for agent behavior."""
@@ -85,22 +87,36 @@ def is_structured_plan_response(content: str) -> bool:
 
 def todo_result_to_plan_markdown(todo_result: str) -> str:
     """Convert TodoWrite output into markdown suitable for a plan card."""
-    status_map = {
-        "○": "- [ ]",
-        "●": "- [>]",
-        "✓": "- [x]",
-    }
+    cleaned_result = todo_result.strip()
+    if cleaned_result.startswith("Updated Plan"):
+        return cleaned_result
 
-    plan_lines = ["# Current Plan"]
+    todo_items: list[TodoItem] = []
     for raw_line in todo_result.splitlines():
         line = raw_line.strip()
         if not line or line.lower().startswith("error:"):
             continue
-        prefix = status_map.get(line[:1], "-")
-        remainder = line[1:].strip() if line[:1] in status_map else line
-        content = remainder.split("(", 1)[0].strip()
-        plan_lines.append(f"{prefix} {content}")
-    return "\n".join(plan_lines)
+
+        match = re.match(
+            r"^(?P<icon>[○●✓])\s+(?:\[[^\]]+\]\s*)?(?P<content>.*?)(?:\s+\([^)]*\))?$",
+            line,
+        )
+        if match:
+            icon = match.group("icon")
+            content = match.group("content").strip()
+            status = "completed" if icon == "✓" else "pending"
+        else:
+            content = line
+            status = "pending"
+
+        if content:
+            todo_items.append(TodoItem(
+                id=str(len(todo_items) + 1),
+                content=content,
+                status=status,
+            ))
+
+    return format_todo_plan(todo_items)
 
 
 def get_plan_mode_decision_fallback() -> str:

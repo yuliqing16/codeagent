@@ -30,6 +30,22 @@ def mock_settings():
         tools=ToolSettings(shell=ShellToolSettings(timeout=5)),
         retry=RetrySettings(max_attempts=1)
     )
+
+
+@pytest.fixture(autouse=True)
+def stable_project_docs():
+    """Keep visual snapshots independent of the repository AGENTS.md length."""
+    def load_stable_project_docs(context_manager, cwd=None):
+        content = "project instructions\n" + ("stable snapshot context " * 340)
+        context_manager.add_project_doc("AGENTS.md", content)
+
+    with patch(
+        "codeflow.bootstrap.load_project_docs_into_context",
+        side_effect=load_stable_project_docs,
+    ):
+        yield
+
+
 @pytest.mark.snapshot
 def test_initial_startup(snap_compare, mock_settings):
     """Snapshot test: App initial startup state"""

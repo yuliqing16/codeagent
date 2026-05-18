@@ -4,6 +4,9 @@ These tests verify the CodeFlow TUI application works correctly
 using Textual's run_test() and Pilot for simulating user interactions.
 """
 
+import asyncio
+from contextlib import suppress
+
 import pytest
 import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -247,7 +250,114 @@ class TestInputModes:
 
 class TestMessageSubmission:
     """Test message submission handling"""
-    
+
+    @pytest.mark.asyncio
+    async def test_prompt_submission_starts_background_request_task(self, mock_settings):
+        """Prompt submission should return while the request continues in the background."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                continue_streaming = asyncio.Event()
+
+                async def blocked_stream(*args, **kwargs):
+                    yield StreamChunk(content="partial")
+                    await continue_streaming.wait()
+                    yield StreamChunk(content=" done", finish_reason="stop")
+
+                app.agent.model_client.stream = blocked_stream
+
+                handler_task = asyncio.create_task(
+                    app.on_user_input_message_submitted(
+                        UserInput.MessageSubmitted("hello")
+                    )
+                )
+                await pilot.pause(delay=0.1)
+
+                try:
+                    assert handler_task.done()
+                    assert app._current_request_task is not None
+                    assert not app._current_request_task.done()
+                    assert app._is_running
+                finally:
+                    continue_streaming.set()
+                    if not handler_task.done():
+                        handler_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await handler_task
+                    if getattr(app, "_current_request_task", None) is not None:
+                        app._current_request_task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await app._current_request_task
+
+    @pytest.mark.asyncio
+    async def test_escape_cancels_running_prompt_and_keeps_partial_output(self, mock_settings):
+        """Esc should cancel the active prompt task without removing streamed content."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                continue_streaming = asyncio.Event()
+
+                async def blocked_stream(*args, **kwargs):
+                    yield StreamChunk(content="partial response")
+                    await continue_streaming.wait()
+                    yield StreamChunk(content=" should not appear", finish_reason="stop")
+
+                app.agent.model_client.stream = blocked_stream
+
+                await app.on_user_input_message_submitted(
+                    UserInput.MessageSubmitted("hello")
+                )
+                await pilot.pause(delay=0.1)
+
+                await pilot.press("escape")
+                await pilot.pause(delay=0.1)
+
+                continue_streaming.set()
+                task = app._current_request_task
+                if task is not None:
+                    with suppress(asyncio.CancelledError):
+                        await task
+
+                chat = app.query_one("#chat-panel", ChatWidget)
+                visible_text = "\n".join(content for _role, content in chat._messages)
+                assert "partial response" in visible_text
+                assert "Operation cancelled" in visible_text
+                assert not app._is_running
+                assert app._current_request_task is None
+
+    @pytest.mark.asyncio
+    async def test_escape_can_cancel_prompt_immediately_after_submission(self, mock_settings):
+        """Esc should see a request as cancellable as soon as it is scheduled."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                continue_streaming = asyncio.Event()
+
+                async def blocked_stream(*args, **kwargs):
+                    await continue_streaming.wait()
+                    yield StreamChunk(content="late response", finish_reason="stop")
+
+                app.agent.model_client.stream = blocked_stream
+
+                await app.on_user_input_message_submitted(
+                    UserInput.MessageSubmitted("hello")
+                )
+                await pilot.press("escape")
+                await pilot.pause(delay=0.1)
+
+                continue_streaming.set()
+                task = app._current_request_task
+                if task is not None:
+                    with suppress(asyncio.CancelledError):
+                        await task
+
+                chat = app.query_one("#chat-panel", ChatWidget)
+                visible_text = "\n".join(content for _role, content in chat._messages)
+                assert "Operation cancelled" in visible_text
+                assert "late response" not in visible_text
+                assert not app._is_running
+                assert app._current_request_task is None
+     
     @pytest.mark.asyncio
     async def test_submit_empty_message_ignored(self, mock_settings):
         """Test that empty messages are not processed"""

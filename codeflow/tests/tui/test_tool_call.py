@@ -16,6 +16,7 @@ def test_tool_call_widget_initial_state():
     assert widget.status == "running"
     assert widget.result == ""
     assert widget.elapsed_ms == 0.0
+    assert widget.summary_text == "● read_file /src/app.py running"
 
 
 def test_tool_call_widget_set_result_success():
@@ -31,6 +32,7 @@ def test_tool_call_widget_set_result_success():
     assert widget.status == "success"
     assert widget.result == "Hello, World!"
     assert widget.elapsed_ms == 150.5
+    assert widget.summary_text == "✓ echo 150.5ms · 1 line, 13 chars"
 
 
 def test_tool_call_widget_set_result_error():
@@ -45,6 +47,7 @@ def test_tool_call_widget_set_result_error():
     
     assert widget.status == "error"
     assert "Error" in widget.result
+    assert widget.summary_text == "✗ read_file /nonexistent.py 5.2ms · Error: File not found"
 
 
 def test_tool_call_widget_truncate_long_result():
@@ -60,7 +63,7 @@ def test_tool_call_widget_truncate_long_result():
     
     # Should be truncated in display
     assert widget.truncated is True
-    assert len(widget._display_result) < len(long_result)
+    assert widget.summary_text == "✓ read_file /large.py 10.0ms · 101 lines, 500 chars"
 
 
 def test_tool_call_widget_short_result_not_truncated():
@@ -75,7 +78,39 @@ def test_tool_call_widget_short_result_not_truncated():
     widget.set_result(short_result, 5.0)
     
     assert widget.truncated is False
-    assert widget._display_result == short_result
+    assert widget.summary_text == "✓ echo 5.0ms · 1 line, 5 chars"
+
+
+def test_tool_call_widget_compose_mounts_single_summary_line():
+    """Test widget only renders one summary line in the chat stream"""
+    from textual.app import App
+    from textual.containers import Vertical
+    from textual.widgets import Static
+
+    class TestApp(App):
+        def compose(self):
+            yield Vertical(
+                ToolCallWidget(
+                    call_id="test",
+                    tool_name="Bash",
+                    args={"command": "pytest tests/tui/test_tool_call.py -v"},
+                )
+            )
+
+    app = TestApp()
+
+    async def run_test():
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            widget = app.query_one(ToolCallWidget)
+            static_children = list(widget.query(Static))
+            assert len(static_children) == 1
+            assert widget.summary_text == (
+                "● Bash pytest tests/tui/test_tool_call.py -v running"
+            )
+
+    import asyncio
+    asyncio.run(run_test())
 
 
 def test_tool_call_widget_integration():

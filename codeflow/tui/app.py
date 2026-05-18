@@ -196,6 +196,7 @@ class CodeFlowApp(App):
         self._thinking_started = False
         self._streaming_started = False
         self._is_running = False
+        self._current_request_task: asyncio.Task | None = None
 
     def set_current_model(self, model_id: str):
         """Synchronize selected model across settings, client, and context budget."""
@@ -437,6 +438,8 @@ class CodeFlowApp(App):
             return
         
         self.agent.cancel()
+        if self._current_request_task is not None and not self._current_request_task.done():
+            self._current_request_task.cancel()
         self._is_running = False
         
         # Update status bar
@@ -451,6 +454,7 @@ class CodeFlowApp(App):
         
         # Show cancellation message in chat
         chat = self.query_one("#chat-panel", ChatWidget)
+        chat.finish_streaming()
         chat.add_message("system", "\nOperation cancelled")
     
     def action_clear_context(self):
@@ -486,8 +490,6 @@ class CodeFlowApp(App):
         preview.show_file(path, content)
     
     async def _submit_prompt_message(self, user_text: str):
-        if self._is_running:
-            return
         chat = self.query_one("#chat-panel", ChatWidget)
         input_container = self.query_one("#input-container", InputContainer)
         status_bar = input_container.get_status_bar()
@@ -556,9 +558,6 @@ class CodeFlowApp(App):
         status_bar.update_context(input_tokens, self.settings.get_max_context_tokens())
 
         try:
-            # Mark as running
-            self._is_running = True
-            
             # Start thinking state
             status_bar.start("thinking", "Thinking...")
 
@@ -616,6 +615,15 @@ class CodeFlowApp(App):
                 self.session_manager.add_message("assistant", self._full_response)
                 self.session_manager.save_session()
 
+        except asyncio.CancelledError:
+            status_bar.stop()
+            chat.finish_streaming()
+            stats.end_api_call(
+                model_name=self.model_client.current_model or "unknown",
+                input_tokens=input_tokens,
+                output_tokens=0
+            )
+            raise
         except Exception as e:
             from codeflow import debug
             debug.log_error(e, "Error in user input message processing")
@@ -628,12 +636,42 @@ class CodeFlowApp(App):
                 output_tokens=0
             )
             chat.add_message("system", f"Error: {str(e)}")
+
+    async def _run_prompt_request(self, user_text: str):
+        try:
+            await self._submit_prompt_message(user_text)
         finally:
             self._is_running = False
 
+    def _start_prompt_request(self, user_text: str):
+        """Schedule a prompt request without blocking Textual event handling."""
+        if self._is_running:
+            return
+
+        if not user_text.strip():
+            return
+
+        self._is_running = True
+        task = asyncio.create_task(self._run_prompt_request(user_text))
+        self._current_request_task = task
+        task.add_done_callback(self._on_prompt_request_done)
+
+    def _on_prompt_request_done(self, task: asyncio.Task):
+        """Clear completed request task and consume exceptions from background work."""
+        if self._current_request_task is task:
+            self._current_request_task = None
+
+        if task.cancelled():
+            return
+
+        try:
+            task.exception()
+        except asyncio.CancelledError:
+            return
+
     async def on_user_input_message_submitted(self, event: UserInput.MessageSubmitted):
         """Handle user input submission with status bar."""
-        await self._submit_prompt_message(event.text)
+        self._start_prompt_request(event.text)
 
     def _replace_last_assistant_context_message(self, content: str):
         """Keep conversation context aligned with sanitized plan-mode output."""
@@ -795,7 +833,7 @@ class CodeFlowApp(App):
         """Handle a plan-mode decision chosen from the selector widget."""
         chat = self.query_one("#chat-panel", ChatWidget)
         chat.dismiss_decision_prompt()
-        await self._submit_prompt_message(event.answer)
+        self._start_prompt_request(event.answer)
 
     def exit(self, result=None):
         """Exit the application with summary report"""

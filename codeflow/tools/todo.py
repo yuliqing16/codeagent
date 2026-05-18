@@ -13,6 +13,16 @@ class TodoItem:
     status: str  # pending, in_progress, completed
 
 
+def format_todo_plan(todos: list[TodoItem]) -> str:
+    """Format todo items in a compact Codex-style plan list."""
+    lines = ["Updated Plan"]
+    for index, item in enumerate(todos):
+        branch = "  └ " if index == 0 else "    "
+        status_icon = "✔" if item.status == "completed" else "□"
+        lines.append(f"{branch}{status_icon} {item.content}")
+    return "\n".join(lines)
+
+
 class TodoWriteTool(BaseTool):
     """Create and manage a structured task list"""
     
@@ -138,21 +148,10 @@ When in doubt, use this tool. Being proactive with task management demonstrates 
             # Update internal state
             self._todos = new_todos
             
-            # Format output
             if not self._todos:
                 return "Todo list cleared."
-            
-            output = []
-            for item in self._todos:
-                status_icon = {
-                    "pending": "○",
-                    "in_progress": "●",
-                    "completed": "✓"
-                }.get(item.status, "?")
-                
-                output.append(f"{status_icon} [{item.id}] {item.content} ({item.status})")
-            
-            return "\n".join(output)
+
+            return format_todo_plan(self._todos)
         
         except Exception as e:
             return f"Error updating todo list: {str(e)}"

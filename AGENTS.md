@@ -27,14 +27,16 @@ CodeFlow is a modular Python application built with Textual for the TUI. It foll
 Current TUI layout is chat-first:
 - **left**: main conversation stage
 - **right**: preview/context sidebar on wide screens
+- **tool calls**: compact one-line chat events showing tool name, primary target, elapsed time, and result size/error summary; full results stay in context/session data rather than expanding in the chat stream
 - **bottom**: compact tray-style input area with inline status, command completion, terminal-style mode prefixes (`>`, `/`, `!`), independent `Build` / `Plan` collaboration mode hinting, and per-mode up/down input history navigation
 - **narrow screens**: automatically hide the right sidebar to avoid crowding
+- **active requests**: prompt requests run as cancellable background tasks so resize, scroll, and key handling remain responsive; `Esc` cancels the active request while preserving already streamed assistant content
 
 Current collaboration behavior:
 - **Build**: default execution-oriented mode
 - **Plan**: planning-oriented mode that keeps `prompt` / `command` / `shell` available, but restricts agent tool exposure and renders plan/decision cards in chat
 - **shortcut**: `Shift+Tab` toggles `Build` / `Plan`
-- **plan UI**: latest plan replaces the previous visible plan card; decision cards support `↑` / `↓` / `Enter` and custom input via the final option
+- **plan UI**: latest plan replaces prior plan card; `TodoWrite` shows a Codex-style `Updated Plan` tree (`✔`/`□`); decision cards support `↑` / `↓` / `Enter` and custom input
 
 Runtime consistency notes:
 - `TUI`、`REPL` 和 `headless` 启动时都会加载当前项目目录下的 `AGENTS.md`

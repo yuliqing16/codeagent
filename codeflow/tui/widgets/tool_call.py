@@ -1,4 +1,4 @@
-"""Tool call display widget"""
+"""Compact tool call display widget."""
 
 from textual.widgets import Static
 from rich.text import Text
@@ -6,58 +6,43 @@ from rich.style import Style
 
 
 class ToolCallWidget(Static):
-    """A widget displaying a tool call with status and result"""
+    """A one-line widget displaying a tool call summary."""
     
     DEFAULT_CSS = """
     ToolCallWidget {
         height: auto;
-        margin: 0 0 1 0;
-        padding: 1;
-        background: #0f1723;
-        border: round #263244;
+        margin: 0 0 0 0;
+        padding: 0 1;
+        background: transparent;
+        border: none;
     }
     
     ToolCallWidget.running {
-        border-left: thick #f0ad4e;
+        color: #d6a84f;
     }
     
     ToolCallWidget.success {
-        border-left: thick #5cb85c;
+        color: #8fbf8f;
     }
     
     ToolCallWidget.error {
-        border-left: thick #d9534f;
-    }
-    
-    ToolCallWidget .header {
-        text-style: bold;
-        color: #dce6f5;
-    }
-    
-    ToolCallWidget .params {
-        color: #8b9bb0;
-    }
-    
-    ToolCallWidget .result {
-        color: #cbd5e1;
-        margin-top: 1;
-    }
-    
-    ToolCallWidget .expand-hint {
-        color: #7c8aa0;
-        text-style: italic;
-        margin-top: 1;
-    }
-    
-    ToolCallWidget.collapsed .result {
-        display: none;
+        color: #d9534f;
     }
     """
     
     MAX_DISPLAY_LINES = 10
     MAX_DISPLAY_CHARS = 500
-    
-    READ_TOOLS = {"Read", "LS", "Glob", "Grep"}
+    MAX_TARGET_CHARS = 96
+    MAX_ERROR_CHARS = 120
+    TARGET_ARG_KEYS = (
+        "file_path",
+        "path",
+        "command",
+        "pattern",
+        "query",
+        "url",
+        "glob",
+    )
     
     def __init__(
         self,
@@ -74,16 +59,11 @@ class ToolCallWidget(Static):
         self._result = ""
         self._elapsed_ms = 0.0
         self._truncated = False
-        self._display_result = ""
-        self._expanded = False
-        self._collapsed_by_default = tool_name in self.READ_TOOLS
+        self._summary_text = ""
         self.add_class("tool-event")
         
-        # Widget references
-        self._header_widget: Static | None = None
-        self._params_widget: Static | None = None
-        self._result_widget: Static | None = None
-        self._expand_hint_widget: Static | None = None
+        self._summary_widget: Static | None = None
+        self._refresh_summary()
     
     @property
     def call_id(self) -> str:
@@ -112,144 +92,109 @@ class ToolCallWidget(Static):
     @property
     def truncated(self) -> bool:
         return self._truncated
+
+    @property
+    def summary_text(self) -> str:
+        return self._summary_text
     
     def compose(self):
-        # Header with tool name and status
-        header = self._build_header()
-        self._header_widget = Static(header, classes="header")
-        yield self._header_widget
-        
-        # Parameters display
-        params_text = self._format_args()
-        self._params_widget = Static(params_text, classes="params")
-        yield self._params_widget
-        
-        # Result area (hidden initially)
-        self._result_widget = Static("", classes="result")
-        self._result_widget.display = False
-        yield self._result_widget
-        
-        # Expand hint (hidden initially)
-        self._expand_hint_widget = Static(
-            "Press e to expand",
-            classes="expand-hint"
-        )
-        self._expand_hint_widget.display = False
-        yield self._expand_hint_widget
-        
-        # Set initial CSS class
+        self._summary_widget = Static(self._build_summary_line(), classes="summary")
+        yield self._summary_widget
         self.add_class("running")
     
-    def _build_header(self) -> Text:
-        """Build header text with icon and status"""
-        status_icons = {
-            "running": "●",
-            "success": "●",
-            "error": "●"
-        }
-        status_colors = {
-            "running": "#f0ad4e",
-            "success": "#5cb85c",
-            "error": "#d9534f"
-        }
-        
-        icon = status_icons.get(self._status, "•")
-        color = status_colors.get(self._status, "#888888")
-        
-        header = Text()
-        header.append(f"{icon} ", style=Style(color=color))
-        header.append("Tool ", style=Style(color="#8b9bb0"))
-        header.append(self._tool_name, style="bold #dce6f5")
-        
-        if self._status == "running":
-            header.append(" running", style="dim")
-        elif self._elapsed_ms > 0:
-            header.append(f" {self._elapsed_ms:.1f}ms", style="dim")
-        
-        return header
-    
-    def _format_args(self) -> str:
-        """Format arguments for display"""
+    def _format_target(self) -> str:
+        """Return the most useful argument as a compact target."""
+        for key in self.TARGET_ARG_KEYS:
+            if key in self._args and self._args[key] not in (None, ""):
+                return self._truncate_inline(str(self._args[key]), self.MAX_TARGET_CHARS)
+
+        todos = self._args.get("todos")
+        if isinstance(todos, list):
+            count = len(todos)
+            return f"{count} todo" if count == 1 else f"{count} todos"
+
         if not self._args:
             return ""
-        
-        parts = []
-        for key, value in self._args.items():
-            if isinstance(value, str) and len(value) > 50:
-                value = value[:47] + "..."
-            parts.append(f"{key}={repr(value)}")
-        
-        return "args  " + ", ".join(parts)
-    
-    def _truncate_result(self, result: str) -> tuple[str, bool]:
-        """Truncate result for display. Returns (truncated_result, was_truncated)"""
-        if self._expanded:
-            return result, False
-        
-        lines = result.split("\n")
-        if len(lines) > self.MAX_DISPLAY_LINES:
-            truncated_lines = lines[:self.MAX_DISPLAY_LINES]
-            truncated = "\n".join(truncated_lines)
-            if len(truncated) > self.MAX_DISPLAY_CHARS:
-                truncated = truncated[:self.MAX_DISPLAY_CHARS] + "..."
-            else:
-                truncated += f"\n... ({len(lines) - self.MAX_DISPLAY_LINES} more lines)"
-            return truncated, True
-        
-        if len(result) > self.MAX_DISPLAY_CHARS:
-            return result[:self.MAX_DISPLAY_CHARS] + "...", True
-        
-        return result, False
+
+        key, value = next(iter(self._args.items()))
+        return self._truncate_inline(f"{key}={value!r}", self.MAX_TARGET_CHARS)
+
+    def _result_summary(self, result: str) -> str:
+        line_count = 0 if result == "" else len(result.split("\n"))
+        char_count = len(result)
+        line_label = "line" if line_count == 1 else "lines"
+        char_label = "char" if char_count == 1 else "chars"
+        return f"{line_count} {line_label}, {char_count} {char_label}"
+
+    def _error_summary(self, result: str) -> str:
+        first_line = result.strip().splitlines()[0] if result.strip() else "Error"
+        return self._truncate_inline(first_line, self.MAX_ERROR_CHARS)
+
+    def _truncate_inline(self, value: str, limit: int) -> str:
+        single_line = " ".join(value.split())
+        if len(single_line) <= limit:
+            return single_line
+        return single_line[: limit - 3].rstrip() + "..."
+
+    def _build_summary_text(self) -> str:
+        icons = {
+            "running": "●",
+            "success": "✓",
+            "error": "✗",
+        }
+        icon = icons.get(self._status, "•")
+        target = self._format_target()
+        target_part = f" {target}" if target else ""
+
+        if self._status == "running":
+            return f"{icon} {self._tool_name}{target_part} running"
+
+        elapsed = f"{self._elapsed_ms:.1f}ms"
+        if self._status == "error":
+            return (
+                f"{icon} {self._tool_name}{target_part} {elapsed} · "
+                f"{self._error_summary(self._result)}"
+            )
+
+        return (
+            f"{icon} {self._tool_name}{target_part} {elapsed} · "
+            f"{self._result_summary(self._result)}"
+        )
+
+    def _build_summary_line(self) -> Text:
+        styles = {
+            "running": "#d6a84f",
+            "success": "#8fbf8f",
+            "error": "#d9534f",
+        }
+        return Text(
+            self._summary_text,
+            style=Style(color=styles.get(self._status, "#8b9bb0")),
+        )
+
+    def _refresh_summary(self):
+        self._summary_text = self._build_summary_text()
+        if self._summary_widget is not None:
+            self._summary_widget.update(self._build_summary_line())
     
     def set_result(self, result: str, elapsed_ms: float, is_error: bool = False):
         """Set the tool call result"""
         self._result = result
         self._elapsed_ms = elapsed_ms
         self._status = "error" if is_error else "success"
-        
-        # Truncate for display
-        self._display_result, self._truncated = self._truncate_result(result)
+        lines = [] if result == "" else result.split("\n")
+        self._truncated = (
+            len(lines) > self.MAX_DISPLAY_LINES
+            or len(result) > self.MAX_DISPLAY_CHARS
+        )
         
         # Update CSS classes
         self.remove_class("running")
+        self.remove_class("success")
+        self.remove_class("error")
         self.add_class(self._status)
-        
-        # Update header
-        if self._header_widget:
-            self._header_widget.update(self._build_header())
-        
-        # Update result display
-        if self._result_widget:
-            if self._collapsed_by_default and not is_error:
-                self.add_class("collapsed")
-                # 显示简要信息
-                lines = result.split("\n")
-                line_count = len(lines)
-                char_count = len(result)
-                brief = f"{line_count} lines, {char_count} chars, press e to expand"
-                self._result_widget.update(Text(brief, style=Style(color="#666666", italic=True)))
-                self._result_widget.display = True
-                self._truncated = True
-            else:
-                self._result_widget.display = True
-                result_style = Style(color="#d9534f") if is_error else Style(color="#cccccc")
-                self._result_widget.update(Text(self._display_result, style=result_style))
-        
-        # Show expand hint if truncated
-        if self._expand_hint_widget and self._truncated:
-            self._expand_hint_widget.display = True
-    
+        self._refresh_summary()
+
     def expand(self):
-        """Expand to show full result"""
-        self._expanded = True
-        self._display_result, self._truncated = self._truncate_result(self._result)
-        
-        self.remove_class("collapsed")
-        
-        if self._result_widget:
-            is_error = self._status == "error"
-            result_style = Style(color="#d9534f") if is_error else Style(color="#cccccc")
-            self._result_widget.update(Text(self._display_result, style=result_style))
-        
-        if self._expand_hint_widget:
-            self._expand_hint_widget.display = False
+        """Keep compatibility with older key handling; compact rows do not expand."""
+        self._refresh_summary()

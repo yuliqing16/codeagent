@@ -2,6 +2,7 @@
 
 import pytest
 from codeflow.tools.todo import TodoWriteTool
+from codeflow.collaboration import todo_result_to_plan_markdown
 
 
 @pytest.mark.asyncio
@@ -18,7 +19,9 @@ async def test_todo_write_basic():
     
     assert "Task 1" in result
     assert "Task 2" in result
-    assert "pending" in result
+    assert "Updated Plan" in result
+    assert "□ Task 1" in result
+    assert "□ Task 2" in result
 
 
 @pytest.mark.asyncio
@@ -40,8 +43,8 @@ async def test_todo_write_status_update():
     ]
     result = await tool.execute(todos=updated_todos)
     
-    assert "in_progress" in result
-    assert "●" in result  # in_progress icon
+    assert "□ Task 1" in result
+    assert "□ Task 2" in result
 
 
 @pytest.mark.asyncio
@@ -55,8 +58,7 @@ async def test_todo_write_completed():
     
     result = await tool.execute(todos=todos)
     
-    assert "completed" in result
-    assert "✓" in result  # completed icon
+    assert "✔ Task 1" in result
 
 
 @pytest.mark.asyncio
@@ -161,7 +163,7 @@ async def test_todo_write_multiple_updates():
         {"id": "2", "content": "Task 2", "status": "pending"},
     ]
     result2 = await tool.execute(todos=todos2)
-    assert "in_progress" in result2
+    assert "□ Task 1" in result2
     
     # Third update - mark first as completed, second as in_progress
     todos3 = [
@@ -169,8 +171,8 @@ async def test_todo_write_multiple_updates():
         {"id": "2", "content": "Task 2", "status": "in_progress"},
     ]
     result3 = await tool.execute(todos=todos3)
-    assert "✓" in result3
-    assert "●" in result3
+    assert "✔ Task 1" in result3
+    assert "□ Task 2" in result3
 
 
 @pytest.mark.asyncio
@@ -187,7 +189,34 @@ async def test_todo_write_format_output():
     result = await tool.execute(todos=todos)
     
     lines = result.split("\n")
-    assert len(lines) == 3
-    assert "○" in lines[0]  # pending
-    assert "●" in lines[1]  # in_progress
-    assert "✓" in lines[2]  # completed
+    assert lines == [
+        "Updated Plan",
+        "  └ □ First task",
+        "    □ Second task",
+        "    ✔ Third task",
+    ]
+
+
+def test_todo_result_to_plan_markdown_preserves_codex_style_output():
+    """TodoWrite output should already be suitable for the plan card."""
+    todo_result = (
+        "Updated Plan\n"
+        "  └ ✔ 补 parser/REPL/trace 的失败回归测试\n"
+        "    □ 运行 targeted tests、warning build、完整 ctest"
+    )
+
+    assert todo_result_to_plan_markdown(todo_result) == todo_result
+
+
+def test_todo_result_to_plan_markdown_converts_legacy_tool_output():
+    """Plan fallback remains compatible with existing saved old-format output."""
+    todo_result = (
+        "✓ [1] 完成前置调研 (completed)\n"
+        "○ [2] 运行验证 (pending)"
+    )
+
+    assert todo_result_to_plan_markdown(todo_result) == (
+        "Updated Plan\n"
+        "  └ ✔ 完成前置调研\n"
+        "    □ 运行验证"
+    )
