@@ -53,6 +53,41 @@ class ActivateSkillTool(BaseTool):
 
 
 class SkillTool(ActivateSkillTool):
-    """Alias for activate_skill tool as 'Skill'"""
+    """Progressively disclose skill guidance, then activate on request."""
+
     name = "Skill"
-    description = "Activates a specialized agent skill by name. This is an alias for activate_skill."
+    description = "Inspect or activate a specialized agent skill. Call without action first to read a short summary; call with action='activate' only when the skill is needed for the current task."
+    parameters = {
+        "type": "object",
+        "properties": {
+            "name": {
+                "type": "string",
+                "description": "The name of the skill to inspect or activate"
+            },
+            "input_text": {
+                "type": "string",
+                "description": "Optional: The task or context to pass when activating the skill"
+            },
+            "action": {
+                "type": "string",
+                "enum": ["describe", "activate"],
+                "description": "Use 'describe' first for progressive disclosure; use 'activate' to load or run the skill"
+            }
+        },
+        "required": ["name"],
+        "additionalProperties": False
+    }
+
+    async def execute(self, name: str, input_text: str = "", action: str = "describe") -> str:
+        if action == "activate":
+            return await super().execute(name=name, input_text=input_text)
+
+        skill = self.agent.skills.get(name)
+        if not skill:
+            return f"Error: Skill '{name}' not found"
+
+        return (
+            f"Skill available: `{name}`\n\n"
+            f"> {skill.description or 'No description available.'}\n\n"
+            "To use this skill for the current task, call Skill again with action='activate'."
+        )

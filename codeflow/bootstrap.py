@@ -28,6 +28,39 @@ class RuntimeComponents:
     agent: Agent
 
 
+def _number(value, default):
+    return value if isinstance(value, (int, float)) else default
+
+
+def _bool(value, default):
+    return value if isinstance(value, bool) else default
+
+
+def _context_max_tokens(settings: Settings) -> int:
+    get_max_context_tokens = getattr(settings, "get_max_context_tokens", None)
+    if callable(get_max_context_tokens):
+        value = get_max_context_tokens()
+        if isinstance(value, int):
+            return value
+    return int(_number(getattr(settings.agent, "max_context_tokens", None), 100000))
+
+
+def _configure_context(context: ContextManager, settings: Settings) -> ContextManager:
+    context.max_tokens = _context_max_tokens(settings)
+    context.compress_threshold = _number(getattr(settings.agent, "compress_threshold", None), context.compress_threshold)
+    context.warn_threshold = _number(getattr(settings.agent, "warn_threshold", None), context.warn_threshold)
+    context.prune_protect_tokens = int(_number(getattr(settings.agent, "prune_protect_tokens", None), context.prune_protect_tokens))
+    context.prune_minimum_tokens = int(_number(getattr(settings.agent, "prune_minimum_tokens", None), context.prune_minimum_tokens))
+    return context
+
+
+def _retry_settings(settings: Settings):
+    retry = getattr(settings, "retry", None)
+    if isinstance(getattr(retry, "max_attempts", None), int):
+        return retry
+    return None
+
+
 def build_runtime(
     settings: Settings,
     cwd: Optional[str] = None,
@@ -36,29 +69,37 @@ def build_runtime(
     on_tool_start=None,
     on_tool_end=None,
     on_subagent=None,
+    on_context_compressed=None,
 ) -> RuntimeComponents:
-    model_client = OpenAIClient(base_url=settings.model.base_url, api_key=settings.model.api_key)
+    model_client = OpenAIClient(
+        base_url=settings.model.base_url,
+        api_key=settings.model.api_key,
+        retry_settings=_retry_settings(settings),
+    )
     model_client.current_model = settings.model.current_model
 
     tools = ToolRegistry()
     read_tracker: set[str] = set()
+    workspace_root = Path(cwd).resolve() if cwd else Path.cwd().resolve()
 
-    tools.register(ReadTool(read_tracker=read_tracker))
-    tools.register(WriteTool(read_tracker=read_tracker))
-    tools.register(LSTool())
+    tools.register(ReadTool(workspace_root=workspace_root, read_tracker=read_tracker))
+    tools.register(WriteTool(workspace_root=workspace_root, read_tracker=read_tracker))
+    tools.register(LSTool(workspace_root=workspace_root))
     tools.register(
         BashTool(
             timeout_ms=settings.tools.shell.timeout * 1000,
             blocked_commands=settings.tools.shell.blocked_commands,
+            workspace_root=workspace_root,
         )
     )
-    tools.register(GlobTool())
-    tools.register(GrepTool())
+    tools.register(GlobTool(workspace_root=workspace_root))
+    tools.register(GrepTool(workspace_root=workspace_root))
     tools.register(WebFetchTool())
     tools.register(WebSearchTool())
     tools.register(TodoWriteTool())
 
     skills = SkillLoader()
+    context = _configure_context(context or ContextManager(), settings)
     agent = Agent(
         model_client=model_client,
         context=context,
@@ -68,7 +109,9 @@ def build_runtime(
         on_tool_start=on_tool_start,
         on_tool_end=on_tool_end,
         on_subagent=on_subagent,
+        auto_compress=_bool(getattr(settings.agent, "auto_compress", None), True),
+        on_context_compressed=on_context_compressed,
     )
-    load_project_docs_into_context(agent.context, cwd=str(Path(cwd).resolve()) if cwd else None)
+    load_project_docs_into_context(agent.context, cwd=str(workspace_root))
 
     return RuntimeComponents(model_client=model_client, tools=tools, skills=skills, agent=agent)

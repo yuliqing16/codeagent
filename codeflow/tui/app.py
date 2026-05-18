@@ -176,11 +176,13 @@ class CodeFlowApp(App):
         self._tool_call_widgets: dict[str, ToolCallWidget] = {}
         runtime = build_runtime(
             settings=self.settings,
+            cwd=str(Path.cwd()),
             context=ContextManager(max_tokens=self.settings.get_max_context_tokens()),
             on_stream=self._on_stream,
             on_tool_start=self._on_tool_start,
             on_tool_end=self._on_tool_end,
             on_subagent=self._on_subagent,
+            on_context_compressed=self._on_context_compressed,
         )
         self.model_client = runtime.model_client
         self.tools = runtime.tools
@@ -285,6 +287,14 @@ class CodeFlowApp(App):
     def _on_subagent(self, task_id: str, status: str):
         """Handle subagent progress"""
         self.notify(f"SubAgent [{task_id}]: {status}")
+
+    def _on_context_compressed(self, summary: str):
+        """Persist compression summary in the active session."""
+        if not self.session_manager.get_current_session():
+            self.session_manager.create_session(model=self.model_client.current_model or "")
+        detailed_summary = self.agent.context.conversation_layer.detailed_summary or ""
+        self.session_manager.set_summary(summary, detailed_summary)
+        self.session_manager.save_session()
     
     def compose(self):
         yield Header()

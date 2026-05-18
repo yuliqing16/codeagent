@@ -475,7 +475,7 @@ class ChatWidget(ScrollableContainer):
 **Step 2: 验证 ChatWidget 仍然可用**
 
 ```bash
-python -c "from codeflow.tui.widgets.chat import ChatWidget; print('OK')"
+python3 -c "from codeflow.tui.widgets.chat import ChatWidget; print('OK')"
 ```
 
 Expected: OK
@@ -617,7 +617,7 @@ class CodeFlowApp(App):
 **Step 3: 验证 app.py 语法**
 
 ```bash
-python -c "from codeflow.tui.app import CodeFlowApp; print('OK')"
+python3 -c "from codeflow.tui.app import CodeFlowApp; print('OK')"
 ```
 
 Expected: OK
@@ -661,7 +661,7 @@ __all__ = [
 **Step 2: 验证导入**
 
 ```bash
-python -c "from codeflow.tui.widgets import ProgressBarWidget; print('OK')"
+python3 -c "from codeflow.tui.widgets import ProgressBarWidget; print('OK')"
 ```
 
 Expected: OK
@@ -708,7 +708,7 @@ git commit -m "fix: resolve test failures"
 **Step 1: 启动应用**
 
 ```bash
-python -m codeflow
+python3 -m codeflow
 ```
 
 Expected: Application starts without errors

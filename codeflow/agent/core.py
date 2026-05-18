@@ -34,6 +34,8 @@ class Agent:
         on_tool_end: Optional[Callable[[str, str, float, str], None]] = None,
         skills: Optional[SkillLoader] = None,
         on_subagent: Optional[Callable[[str, str], None]] = None,
+        auto_compress: bool = True,
+        on_context_compressed: Optional[Callable[[str], None]] = None,
     ):
         self.model_client = model_client
         self.context = context or ContextManager()
@@ -45,7 +47,8 @@ class Agent:
         self.skills = skills or SkillLoader()
         self.skills.load_all()
         self.on_subagent = on_subagent
-        self._auto_compress = True
+        self._auto_compress = auto_compress
+        self.on_context_compressed = on_context_compressed
         self._cancelled = False
         
         # Update available skills in context
@@ -119,6 +122,11 @@ class Agent:
             # Auto-compress if needed
             if self.context.should_compress() and self._auto_compress:
                 summary = await self.context.auto_compress(self.model_client)
+                if summary and self.on_context_compressed:
+                    try:
+                        self.on_context_compressed(self.context.conversation_layer.summary or summary)
+                    except Exception as e:
+                        debug.log_error(e, "Error in on_context_compressed callback")
                 if summary and self.on_stream:
                     self.on_stream(f"\n[Context compressed: {len(summary)} chars summarized]\n")
             # Warn if approaching compression threshold
@@ -354,7 +362,7 @@ class Agent:
             return result.content if result.success else f"Error: {result.error}"
         else:
             # Inject prompt directly
-            self.context.add_message("system", skill.get_system_prompt(input=input_text))
+            self.context.add_system_overlay(skill.get_system_prompt(input=input_text))
             return "Skill prompt injected into context"
     
     def list_skills(self) -> list[str]:

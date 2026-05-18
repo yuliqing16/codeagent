@@ -259,6 +259,7 @@ class SubAgentManager:
         self.on_tool_start = on_tool_start
         self.on_tool_end = on_tool_end
         self.subagents: dict[str, SubAgent] = {}
+        self._completed_statuses: dict[str, str] = {}
     
     def spawn(self, task: SubAgentTask) -> SubAgent:
         """Create a subagent for a task"""
@@ -279,6 +280,7 @@ class SubAgentManager:
         """Run a single task"""
         subagent = self.spawn(task)
         result = await subagent.run(task.input)
+        self._completed_statuses[task.id] = subagent.status
         self.subagents.pop(task.id, None)
         return result
     
@@ -295,4 +297,7 @@ class SubAgentManager:
     
     def get_status(self) -> dict[str, str]:
         """Get status of all subagents"""
-        return {task_id: sa.status for task_id, sa in self.subagents.items()}
+        return {
+            **self._completed_statuses,
+            **{task_id: sa.status for task_id, sa in self.subagents.items()},
+        }

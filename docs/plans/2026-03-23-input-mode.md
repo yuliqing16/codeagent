@@ -42,7 +42,7 @@ class InputMode(Enum):
 
 **Step 2: 运行测试验证导入正确**
 
-Run: `python -c "from codeflow.tui.widgets.input import InputMode, UserInput; print('OK')"`
+Run: `python3 -c "from codeflow.tui.widgets.input import InputMode, UserInput; print('OK')"`
 Expected: `OK`
 
 **Step 3: Commit**
@@ -115,7 +115,7 @@ git commit -m "feat(input): add InputMode enum and ShellSubmitted message"
 
 **Step 3: 运行测试**
 
-Run: `python -c "from codeflow.tui.widgets.input import UserInput, InputMode; u = UserInput(); print(u.get_prefix()); print('OK')"`
+Run: `python3 -c "from codeflow.tui.widgets.input import UserInput, InputMode; u = UserInput(); print(u.get_prefix()); print('OK')"`
 Expected: `> ` then `OK`
 
 **Step 4: Commit**
@@ -154,7 +154,7 @@ git commit -m "feat(input): add mode switching logic based on input prefix"
 
 **Step 2: 运行测试**
 
-Run: `python -c "from codeflow.tui.widgets.input import UserInput, InputMode; print('OK')"`
+Run: `python3 -c "from codeflow.tui.widgets.input import UserInput, InputMode; print('OK')"`
 Expected: `OK`
 
 **Step 3: Commit**
@@ -207,7 +207,7 @@ git commit -m "feat(input): route submission based on input mode"
 
 **Step 2: 运行测试**
 
-Run: `python -c "from codeflow.tui.widgets.input import UserInput, InputMode; print('OK')"`
+Run: `python3 -c "from codeflow.tui.widgets.input import UserInput, InputMode; print('OK')"`
 Expected: `OK`
 
 **Step 3: Commit**
@@ -282,7 +282,7 @@ git commit -m "feat(input): ESC clears input and resets to prompt mode"
 
 **Step 4: 运行测试**
 
-Run: `python -c "from codeflow.tui.widgets.input import UserInput; print('OK')"`
+Run: `python3 -c "from codeflow.tui.widgets.input import UserInput; print('OK')"`
 Expected: `OK`
 
 **Step 5: Commit**
@@ -337,7 +337,7 @@ from codeflow.tui.widgets.input import UserInput, CommandCompleter, InputContain
 
 **Step 3: 运行应用验证**
 
-Run: `python -c "from codeflow.tui.app import CodeFlowApp; print('OK')"`
+Run: `python3 -c "from codeflow.tui.app import CodeFlowApp; print('OK')"`
 Expected: `OK`
 
 **Step 4: Commit**
@@ -439,7 +439,7 @@ Expected: All tests PASS
 
 **Step 2: 启动 TUI 验证**
 
-Run: `python -m codeflow`
+Run: `python3 -m codeflow`
 Manual test:
 1. 输入普通文本 → 应显示 `> ` 风格
 2. 输入 `/help` → 应显示 `/ ` 风格，触发命令补全

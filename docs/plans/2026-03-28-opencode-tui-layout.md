@@ -285,7 +285,7 @@ Expected: PASS
 
 **Step 3: Verify app startup**
 
-Run: `python -m codeflow`
+Run: `python3 -m codeflow`
 
 Expected: App starts successfully and shows the new layout.
 

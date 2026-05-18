@@ -14,7 +14,7 @@ pip install -e ".[dev]"
 
 ### Development Server
 ```bash
-python -m codeflow
+python3 -m codeflow
 ```
 
 Or use the convenience script:
@@ -48,13 +48,13 @@ pytest tests/path/to/test_file.py -v
 ### Debugging
 Run with debug flag to output logs to debug.txt:
 ```bash
-python -m codeflow -d -m "your message"
+python3 -m codeflow -d -m "your message"
 ```
 
 ### Headless Mode
 Execute tasks without TUI:
 ```bash
-python -m codeflow -m "your message"
+python3 -m codeflow -m "your message"
 ```
 
 ## TUI Commands

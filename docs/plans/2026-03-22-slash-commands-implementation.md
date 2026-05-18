@@ -1059,7 +1059,7 @@ async def on_user_input_command_submitted(self, event: UserInput.CommandSubmitte
 
 **Step 3: Test manually**
 
-Run: `python -m codeflow`
+Run: `python3 -m codeflow`
 Test: Type `/help`, `/about`, `/tools`
 
 **Step 4: Commit**
@@ -1118,7 +1118,7 @@ git commit -m "feat(commands): update exports"
 
 After all tasks:
 
-1. Run `python -m codeflow`
+1. Run `python3 -m codeflow`
 2. Test commands:
    - `/help` - should show all commands
    - `/about` - should show system info

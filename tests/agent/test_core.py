@@ -371,3 +371,59 @@ def test_parse_tool_arguments_returns_error_for_invalid_json():
 
     assert args is None
     assert error == "Error: Invalid JSON arguments for Read: {invalid"
+
+
+@pytest.mark.asyncio
+async def test_skill_activation_does_not_insert_system_message_between_tool_call_and_result():
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    captured_messages = []
+    call_count = 0
+
+    async def mock_stream(messages, tools=None, model=None):
+        from codeflow.model.client import StreamChunk
+
+        nonlocal call_count
+        captured_messages.append(messages)
+        if call_count == 0:
+            call_count += 1
+            yield StreamChunk(
+                tool_call={
+                    "id": "call-skill",
+                    "name": "Skill",
+                    "arguments": '{"name":"verification-before-completion","action":"activate"}',
+                },
+                finish_reason="tool_calls",
+            )
+        else:
+            yield StreamChunk(content="Done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+    agent = Agent(model_client=mock_client)
+
+    async for _ in agent.process("Use a skill"):
+        pass
+
+    assert len(captured_messages) == 2
+    second_request = captured_messages[1]
+    assistant_index = next(
+        index
+        for index, message in enumerate(second_request)
+        if message["role"] == "assistant" and message.get("tool_calls")
+    )
+    tool_index = next(
+        index
+        for index, message in enumerate(second_request)
+        if message["role"] == "tool" and message.get("tool_call_id") == "call-skill"
+    )
+
+    assert assistant_index < tool_index
+    assert not any(
+        message["role"] == "system"
+        for message in second_request[assistant_index + 1 : tool_index]
+    )
+    assert any(
+        message["role"] == "system"
+        and "Verification Before Completion" in message.get("content", "")
+        for message in second_request[:assistant_index]
+    )

@@ -8,7 +8,7 @@ CodeFlow is a modular Python application built with Textual for the TUI. It foll
 ```
 codeflow/
 ├── __init__.py
-├── __main__.py           # Main entry point for `python -m codeflow`
+├── __main__.py           # Main entry point for `python3 -m codeflow`
 ├── headless.py           # Headless mode entry point
 │
 ├── agent/                # Core agent logic
@@ -92,7 +92,7 @@ The main `CodeFlowApp` class extending `textual.app.App`. Manages layout, screen
 
 ## Entry Points
 
-- `python -m codeflow` → `codeflow.__main__:main()` - Launches TUI
+- `python3 -m codeflow` → `codeflow.__main__:main()` - Launches TUI
 - `codeflow` CLI script (if installed) - Same as above
 - Headless: `codeflow/headless.py` - For programmatic execution
 

@@ -601,6 +601,7 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         self.project_layer = ProjectLayer()
         self.project_docs_layer = ProjectDocsLayer()
         self.conversation_layer = ConversationLayer()
+        self.system_overlays: list[str] = []
         
         # Load default system prompt
         self.system_layer.set_prompt(self.SYSTEM_PROMPT)
@@ -650,7 +651,14 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
     
     def add_project_doc(self, name: str, content: str):
         """Add a permanent project document (e.g., AGENTS.md)"""
+        self._rendered_tokens_cache = None
         self.project_docs_layer.add_doc(name, content)
+
+    def add_system_overlay(self, content: str):
+        """Add a persistent system overlay outside conversation history."""
+        if content and content not in self.system_overlays:
+            self._rendered_tokens_cache = None
+            self.system_overlays.append(content)
     
     def remove_file(self, path: str):
         """Remove a file from context"""
@@ -662,13 +670,21 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         self._rendered_tokens_cache = None
         self.conversation_layer.clear()
         self.project_layer.clear()
+        self.system_overlays.clear()
     
     def count_tokens(self) -> int:
         """Count total tokens in context"""
-        return (self.system_layer.count_tokens() + 
-                self.project_layer.count_tokens() +
-                self.project_docs_layer.count_tokens() +
-                self.conversation_layer.count_tokens())
+        overlay_tokens = sum(
+            len(self.system_layer._encoder.encode(content))
+            for content in self.system_overlays
+        )
+        return (
+            self.system_layer.count_tokens()
+            + overlay_tokens
+            + self.project_layer.count_tokens()
+            + self.project_docs_layer.count_tokens()
+            + self.conversation_layer.count_tokens()
+        )
     
     def build_messages(
         self,
@@ -688,9 +704,10 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         
         # System gets priority
         extra_system_prompts = [prompt for prompt in (extra_system_prompts or []) if prompt]
+        system_overlays = [prompt for prompt in self.system_overlays if prompt]
         extra_system_tokens = sum(
             len(self.system_layer._encoder.encode(prompt))
-            for prompt in extra_system_prompts
+            for prompt in [*system_overlays, *extra_system_prompts]
         )
         system_tokens = self.system_layer.count_tokens() + extra_system_tokens
 
@@ -704,6 +721,10 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         # 3. Render Layers
         messages = []
         messages.extend(self.system_layer.render())
+        messages.extend(
+            {"role": "system", "content": prompt}
+            for prompt in system_overlays
+        )
         messages.extend(
             {"role": "system", "content": prompt}
             for prompt in extra_system_prompts
@@ -873,8 +894,8 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
                 if len(content) > 500:
                     content = content[:500] + "...[truncated]"
                 summary_messages.append({
-                    "role": "tool",
-                    "content": content
+                    "role": "assistant",
+                    "content": f"[Tool result for {msg.tool_call_id or 'unknown'}]\n{content}"
                 })
             else:
                 summary_messages.append({

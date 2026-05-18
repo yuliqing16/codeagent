@@ -109,7 +109,7 @@ async def test_agent_tool_end_callback():
 
 **Step 2: Run tests to verify they fail**
 
-Run: `python -m pytest tests/agent/test_core.py::test_agent_tool_start_callback tests/agent/test_core.py::test_agent_tool_end_callback -v`
+Run: `python3 -m pytest tests/agent/test_core.py::test_agent_tool_start_callback tests/agent/test_core.py::test_agent_tool_end_callback -v`
 
 Expected: FAIL with "TypeError: Agent.__init__() got an unexpected keyword argument 'on_tool_start'"
 
@@ -185,7 +185,7 @@ Modify `codeflow/agent/core.py`:
 
 **Step 4: Run tests to verify they pass**
 
-Run: `python -m pytest tests/agent/test_core.py::test_agent_tool_start_callback tests/agent/test_core.py::test_agent_tool_end_callback -v`
+Run: `python3 -m pytest tests/agent/test_core.py::test_agent_tool_start_callback tests/agent/test_core.py::test_agent_tool_end_callback -v`
 
 Expected: PASS
 
@@ -292,7 +292,7 @@ def test_tool_call_widget_short_result_not_truncated():
 
 **Step 2: Run tests to verify they fail**
 
-Run: `python -m pytest tests/tui/test_tool_call.py -v`
+Run: `python3 -m pytest tests/tui/test_tool_call.py -v`
 
 Expected: FAIL with "ModuleNotFoundError: No module named 'codeflow.tui.widgets.tool_call'"
 
@@ -518,7 +518,7 @@ __all__ = [
 
 **Step 5: Run tests to verify they pass**
 
-Run: `python -m pytest tests/tui/test_tool_call.py -v`
+Run: `python3 -m pytest tests/tui/test_tool_call.py -v`
 
 Expected: PASS
 
@@ -605,7 +605,7 @@ def test_progress_panel_clear():
 
 **Step 2: Run tests to verify they fail**
 
-Run: `python -m pytest tests/tui/test_progress.py -v`
+Run: `python3 -m pytest tests/tui/test_progress.py -v`
 
 Expected: FAIL with "ModuleNotFoundError: No module named 'codeflow.tui.widgets.progress'"
 
@@ -799,7 +799,7 @@ __all__ = [
 
 **Step 5: Run tests to verify they pass**
 
-Run: `python -m pytest tests/tui/test_progress.py -v`
+Run: `python3 -m pytest tests/tui/test_progress.py -v`
 
 Expected: PASS
 
@@ -913,7 +913,7 @@ from codeflow.tui.widgets.tool_call import ToolCallWidget
 
 **Step 4: Run all tests**
 
-Run: `python -m pytest tests/ -v`
+Run: `python3 -m pytest tests/ -v`
 
 Expected: PASS
 
@@ -931,7 +931,7 @@ git commit -m "feat(app): integrate tool call visualization into TUI"
 **Step 1: Run the application manually**
 
 ```bash
-python -m codeflow
+python3 -m codeflow
 ```
 
 Test steps:
@@ -944,7 +944,7 @@ Test steps:
 **Step 2: Run full test suite**
 
 ```bash
-python -m pytest tests/ -v
+python3 -m pytest tests/ -v
 ```
 
 Expected: All tests pass

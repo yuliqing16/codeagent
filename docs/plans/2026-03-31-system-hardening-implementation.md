@@ -225,7 +225,7 @@ Run: `pytest tests/ -v`
 
 **Step 3: Spot-check runtime entry points**
 
-Run: `python -m codeflow --help`
+Run: `python3 -m codeflow --help`
 
 **Step 4: Summarize any residual risks**
 

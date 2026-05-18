@@ -1514,7 +1514,7 @@ class CodeFlowApp(App):
 
 **Step 3: Verify app runs**
 
-Run: `python -m codeflow` (will show basic TUI)
+Run: `python3 -m codeflow` (will show basic TUI)
 Expected: Basic TUI window displays
 
 **Step 4: Commit**
@@ -1824,7 +1824,7 @@ Expected: All tests pass
 
 **Step 2: Run the application**
 
-Run: `python -m codeflow`
+Run: `python3 -m codeflow`
 Expected: TUI starts with all panels
 
 **Step 3: Final commit**

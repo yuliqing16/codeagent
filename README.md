@@ -56,11 +56,11 @@ tools:
 
 ```bash
 # TUI 交互模式
-python -m codeflow
+python3 -m codeflow
 
 # Headless 模式（终端直接调用）
-python -m codeflow -m "总结当前项目"
-python -m codeflow -d -m "分析代码结构"  # 带调试日志
+python3 -m codeflow -m "总结当前项目"
+python3 -m codeflow -d -m "分析代码结构"  # 带调试日志
 ```
 
 ## 使用指南
@@ -131,21 +131,21 @@ python -m codeflow -d -m "分析代码结构"  # 带调试日志
 
 ```bash
 # 基本用法
-python -m codeflow -m "你的消息"
+python3 -m codeflow -m "你的消息"
 
 # 示例
-python -m codeflow -m "读取 README.md 并总结"
-python -m codeflow -m "分析当前项目结构"
-python -m codeflow -m "运行 pytest 并报告结果"
+python3 -m codeflow -m "读取 README.md 并总结"
+python3 -m codeflow -m "分析当前项目结构"
+python3 -m codeflow -m "运行 pytest 并报告结果"
 
 # 调试模式（输出到 debug.txt）
-python -m codeflow -d -m "你的消息"
+python3 -m codeflow -d -m "你的消息"
 ```
 
 交互式无 TUI REPL：
 
 ```bash
-python -m codeflow -t
+python3 -m codeflow -t
 ```
 
 - `TUI`、`REPL` 和 `headless` 都会在启动时加载当前项目根目录下的 `AGENTS.md`

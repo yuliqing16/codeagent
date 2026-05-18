@@ -168,7 +168,7 @@ mkdir -p codeflow/skills/builtin/project-initialization
 **Step 4: 验证 skill 加载**
 
 ```bash
-python -c "from codeflow.skills.loader import SkillLoader; loader = SkillLoader(); loader.load_all(); print('Skills:', loader.list_names())"
+python3 -c "from codeflow.skills.loader import SkillLoader; loader = SkillLoader(); loader.load_all(); print('Skills:', loader.list_names())"
 ```
 
 Expected: 列表中包含 `project-initialization`
@@ -835,7 +835,7 @@ testpaths = ["tests"]
 
 ```bash
 # Test skill loading
-python -c "
+python3 -c "
 from codeflow.skills.loader import SkillLoader
 loader = SkillLoader()
 loader.load_all()
@@ -846,7 +846,7 @@ print(f'As subagent: {skill.config.as_subagent}')
 "
 
 # Test command registration
-python -c "
+python3 -c "
 from codeflow.commands.builtin import InitCommand
 cmd = InitCommand()
 print(f'Command: /{cmd.name}')

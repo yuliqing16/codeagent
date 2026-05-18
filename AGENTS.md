@@ -9,7 +9,7 @@
 ## Quick Start
 
 - **Install**: `pip install -e .` (or `pip install -e ".[dev]"` for development dependencies)
-- **Dev**: `python -m codeflow` or `./run.sh`
+- **Dev**: `python3 -m codeflow` or `./run.sh`
 - **Test**: `pytest tests/ -v` or `./test.sh` (full suite with reports)
 - **Lint**: *(no linter configured yet; consider adding ruff or black)*
 
@@ -53,7 +53,7 @@ Entry point: `codeflow/__main__.py`
 
 - **TDD Required**: Always write tests before implementing features. Run `pytest tests/ -v` after changes.
 - **Testing**: Cover all new code with unit and integration tests. Include edge cases (nulls, empty arrays, errors).
-- **Verification**: Ensure the app starts (`python -m codeflow`) and works correctly.
+- **Verification**: Ensure the app starts (`python3 -m codeflow`) and works correctly.
 - **Dependencies**: Modify `pyproject.toml` for dependencies; never install manually.
 - **Documentation**: Update README.md and AGENTS.md when UI features change.
 - **Code Style**: Follow PEP 8, use type hints, `snake_case` for functions/variables, `PascalCase` for classes.

@@ -258,6 +258,27 @@ async def test_auto_compress_merges_with_existing_summary():
     assert "New summary" in ctx.conversation_layer.summary
 
 
+def test_build_compression_messages_converts_tool_results_to_assistant_text():
+    ctx = ContextManager()
+    ctx.add_message("user", "read a file")
+    ctx.add_message(
+        "assistant",
+        None,
+        tool_calls=[ToolCall(id="call-1", name="Read", arguments='{"file_path":"/tmp/a.py"}')],
+    )
+    ctx.add_message("tool", "file content", tool_call_id="call-1")
+
+    messages = ctx._build_compression_messages(ctx.messages)
+
+    assert not any(message["role"] == "tool" for message in messages)
+    assert any(
+        message["role"] == "assistant"
+        and "Tool result" in message.get("content", "")
+        and "file content" in message.get("content", "")
+        for message in messages
+    )
+
+
 def test_overflow_detection():
     ctx = ContextManager(max_tokens=8000)
     for i in range(50):

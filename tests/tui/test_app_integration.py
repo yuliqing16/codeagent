@@ -106,6 +106,19 @@ class TestAppStartup:
 
         assert app.agent.context.max_tokens == 8192
 
+    @pytest.mark.asyncio
+    async def test_app_persists_context_summary_when_agent_compresses(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                app.session_manager.create_session(model=app.model_client.current_model)
+
+                app.agent.on_context_compressed("compressed summary")
+
+                session = app.session_manager.get_current_session()
+                assert session is not None
+                assert session.summary == "compressed summary"
+
 
 class TestKeyBindings:
     """Test keyboard shortcuts"""

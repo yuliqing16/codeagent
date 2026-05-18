@@ -56,13 +56,16 @@ Important notes:
 
     def __init__(
         self,
-        timeout_ms: int = 30_000,
+        timeout_ms: Optional[int] = None,
         blocked_commands: Optional[list[str]] = None,
-        workspace_root: Optional[Path] = None,
+        workspace_root: Optional[Path | str] = None,
+        timeout: Optional[float] = None,
     ):
+        if timeout_ms is None:
+            timeout_ms = int(timeout * 1000) if timeout is not None else 30_000
         self.timeout_ms = timeout_ms
         self.blocked_commands = blocked_commands or []
-        self.workspace_root = (workspace_root or Path(os.getcwd()).resolve())
+        self.workspace_root = Path(workspace_root).resolve() if workspace_root is not None else Path(os.getcwd()).resolve()
 
     def _is_blocked(self, command: str) -> bool:
         normalized = re.sub(r"\s+", " ", command.strip().lower())

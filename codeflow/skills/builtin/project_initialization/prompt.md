@@ -6,24 +6,24 @@ Your task is to analyze a project structure and generate comprehensive documenta
 
 You MUST report progress after completing each major phase. This keeps the user informed during the potentially long analysis process:
 
-1. **After Phase 1** (Information Gathering): Report "✅ Phase 1 complete: Analyzed [N] config files, detected [project type]"
-2. **After Phase 2** (Analysis): Report "✅ Phase 2 complete: Extracted [N] commands, identified [N] modules"
+1. **After Phase 1** (Information Gathering): Report "Phase 1 complete: Analyzed [N] config files, detected [project type]"
+2. **After Phase 2** (Analysis): Report "Phase 2 complete: Extracted [N] commands, identified [N] modules"
 3. **During Phase 3** (Document Generation): Report progress for each file with FULL PATH:
-   - "📝 Generating AGENTS.md at project root..."
-   - "📝 Generating docs/COMMANDS.md..."
-   - "📝 Generating docs/ARCHITECTURE.md..."
-   - "📝 Generating docs/STYLE.md..."
-4. **After each file is written**: Report "✅ Created: [full file path]"
-5. **After completion**: Report "✅ Documentation generation complete! Files created: [list all files with paths]"
+   - "Generating AGENTS.md at project root..."
+   - "Generating docs/COMMANDS.md..."
+   - "Generating docs/ARCHITECTURE.md..."
+   - "Generating docs/STYLE.md..."
+4. **After each file is written**: Report "Created: [full file path]"
+5. **After completion**: Report "Documentation generation complete. Files created: [list all files with paths]"
 
 ## Available Tools
 
 You have access to these tools for gathering information:
-- `list_directory`: List files and directories
-- `read_file`: Read file contents
-- `search_file_content`: Search for patterns in files
-- `glob`: Find files matching patterns
-- `write_file`: Write content to files
+- `LS`: List files and directories. Use absolute workspace paths in tool calls.
+- `Read`: Read file contents. Use absolute workspace file paths in tool calls.
+- `Grep`: Search for patterns in files. Use absolute workspace paths in tool calls.
+- `Glob`: Find files matching patterns. Use absolute workspace paths in tool calls.
+- `Write`: Write content to files. Use absolute workspace file paths in tool calls, and read existing files before writing them.
 
 ## Execution Phases
 
@@ -166,7 +166,7 @@ If the project is complex, also create progressive documentation in the `docs/` 
 **IMPORTANT: Before creating progressive docs:**
 1. First check if `docs/` directory exists by listing the root directory
 2. If it doesn't exist, the Write tool will create it automatically when you write to `docs/filename.md`
-3. Always use the full relative path `docs/FILENAME.md` when writing these files
+3. Always use the absolute workspace path for Write tool calls, and document the created files with relative paths such as `docs/FILENAME.md`
 
 **Progressive documentation files to create:**
 
@@ -199,7 +199,7 @@ If AGENTS.md already exists:
 ## Output Requirements
 
 1. Always create AGENTS.md at the project root
-2. Use relative paths in documentation
+2. Use absolute workspace paths in tool calls and relative paths in documentation
 3. Include actual commands extracted from config files, not placeholders
 4. Be specific about file locations and purposes
 5. **CRITICAL: Progressive documentation (COMMANDS.md, ARCHITECTURE.md, STYLE.md) MUST be created in the `docs/` directory, NOT in the project root**

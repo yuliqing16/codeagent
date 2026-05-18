@@ -55,7 +55,7 @@ tools:
 ### 运行
 
 ```bash
-python -m codeflow
+python3 -m codeflow
 ```
 
 ## 使用指南

@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Optional
 
 from codeflow.tools.base import BaseTool
 
 
-def _default_workspace_root() -> Path:
-    return Path(os.getcwd()).resolve()
+def _normalize_workspace_root(workspace_root: Optional[Path | str]) -> Optional[Path]:
+    return Path(workspace_root).resolve() if workspace_root is not None else None
 
 
-def _resolve_workspace_path(path_str: str, workspace_root: Path) -> tuple[Optional[Path], Optional[str]]:
+def _resolve_workspace_path(path_str: str, workspace_root: Optional[Path]) -> tuple[Optional[Path], Optional[str]]:
     path = Path(path_str)
     if not path.is_absolute():
         return None, f"Error: Path must be an absolute path: {path_str}"
@@ -23,10 +22,11 @@ def _resolve_workspace_path(path_str: str, workspace_root: Path) -> tuple[Option
     except OSError as exc:
         return None, f"Error: Unable to resolve path {path_str}: {exc}"
 
-    try:
-        resolved.relative_to(workspace_root)
-    except ValueError:
-        return None, f"Error: Path is outside the workspace: {path_str}"
+    if workspace_root is not None:
+        try:
+            resolved.relative_to(workspace_root)
+        except ValueError:
+            return None, f"Error: Path is outside the workspace: {path_str}"
 
     return resolved, None
 
@@ -65,8 +65,8 @@ Usage:
         "additionalProperties": False
     }
 
-    def __init__(self, workspace_root: Optional[Path] = None, read_tracker: Optional[set[str]] = None):
-        self.workspace_root = (workspace_root or _default_workspace_root()).resolve()
+    def __init__(self, workspace_root: Optional[Path | str] = None, read_tracker: Optional[set[str]] = None):
+        self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
 
     async def execute(
@@ -145,8 +145,8 @@ Usage:
         "additionalProperties": False
     }
 
-    def __init__(self, workspace_root: Optional[Path] = None, read_tracker: Optional[set[str]] = None):
-        self.workspace_root = (workspace_root or _default_workspace_root()).resolve()
+    def __init__(self, workspace_root: Optional[Path | str] = None, read_tracker: Optional[set[str]] = None):
+        self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
 
     async def execute(self, file_path: str, content: str) -> str:
@@ -193,8 +193,8 @@ class LSTool(BaseTool):
         "additionalProperties": False
     }
 
-    def __init__(self, workspace_root: Optional[Path] = None):
-        self.workspace_root = (workspace_root or _default_workspace_root()).resolve()
+    def __init__(self, workspace_root: Optional[Path | str] = None):
+        self.workspace_root = _normalize_workspace_root(workspace_root)
 
     async def execute(self, path: str, ignore: Optional[list[str]] = None) -> str:
         resolved_path, error = _resolve_workspace_path(path, self.workspace_root)
