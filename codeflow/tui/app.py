@@ -36,6 +36,7 @@ from codeflow.project_context import load_project_docs_into_context
 class CodeFlowApp(App):
     """CodeFlow TUI Application"""
     PRINT_EXIT_REPORT = False
+    AUTO_FOCUS = "UserInput"
     
     CSS = """
     Screen {
@@ -111,38 +112,38 @@ class CodeFlowApp(App):
     MarkdownH1 {
         text-style: bold;
         color: #f2f5f9;
-        margin-top: 1;
-        margin-bottom: 1;
+        margin-top: 0;
+        margin-bottom: 0;
     }
     
     MarkdownH2 {
         text-style: bold;
         color: #f2f5f9;
-        margin-top: 1;
-        margin-bottom: 1;
+        margin-top: 0;
+        margin-bottom: 0;
     }
     
     MarkdownH3 {
         text-style: bold;
-        margin-top: 1;
-        margin-bottom: 1;
+        margin-top: 0;
+        margin-bottom: 0;
     }
     
     MarkdownParagraph {
-        margin-bottom: 1;
+        margin-bottom: 0;
     }
     
     MarkdownFence {
         background: #0f1723;
-        margin: 1 0;
-        padding: 1;
+        margin: 0 0 1 0;
+        padding: 0 1;
     }
     
     MarkdownBlockQuote {
         background: #0f1723;
         border-left: thick #375a7f;
-        margin: 1 0;
-        padding: 1;
+        margin: 0 0 1 0;
+        padding: 0 1;
     }
     
     MarkdownBulletList, MarkdownOrderedList {
@@ -155,10 +156,6 @@ class CodeFlowApp(App):
     """
     
     BINDINGS = [
-        Binding("m", "select_model", "Model"),
-        Binding("s", "manage_skills", "Skills"),
-        Binding("c", "clear_context", "Clear"),
-        Binding("q", "quit", "Quit"),
         Binding("escape", "cancel_operation", "Cancel"),
         Binding("ctrl+c", "cancel_operation", show=False, priority=True),
         Binding("shift+tab", "cycle_collaboration_mode", show=False, priority=True),
@@ -315,6 +312,17 @@ class CodeFlowApp(App):
         status_bar = input_container.get_status_bar()
         current_tokens = self.agent.context.count_rendered_tokens()
         status_bar.update_context(current_tokens, self.settings.get_max_context_tokens())
+        self.call_after_refresh(self._focus_input)
+
+    def _focus_input(self):
+        """Keep the main chat input ready for direct typing."""
+        try:
+            decision_widgets = list(self.query(DecisionSelectorWidget))
+            if decision_widgets:
+                return
+            self.query_one(UserInput).focus()
+        except Exception:
+            pass
     
     async def on_event(self, event):
         """Handle events, suppressing NoScreen errors during shutdown."""
@@ -431,6 +439,7 @@ class CodeFlowApp(App):
         self.collaboration_mode = self.collaboration_mode.next_mode()
         input_container = self.query_one("#input-container", InputContainer)
         input_container.set_collaboration_mode(self.collaboration_mode)
+        self._focus_input()
     
     def action_cancel_operation(self):
         """Cancel the currently running operation"""
@@ -456,6 +465,7 @@ class CodeFlowApp(App):
         chat = self.query_one("#chat-panel", ChatWidget)
         chat.finish_streaming()
         chat.add_message("system", "\nOperation cancelled")
+        self._focus_input()
     
     def action_clear_context(self):
         """Clear conversation context and start new session"""
@@ -483,6 +493,7 @@ class CodeFlowApp(App):
         self.session_manager.create_session(model=self.model_client.current_model)
         
         self.notify("Context cleared, new session started")
+        self._focus_input()
     
     def show_file_preview(self, path: str, content: str):
         """Display a file in the preview panel"""
@@ -660,6 +671,7 @@ class CodeFlowApp(App):
         """Clear completed request task and consume exceptions from background work."""
         if self._current_request_task is task:
             self._current_request_task = None
+        self.call_after_refresh(self._focus_input)
 
         if task.cancelled():
             return
@@ -706,6 +718,7 @@ class CodeFlowApp(App):
             lines = ["Available commands:"]
             lines.append(self.command_registry.format_command_list())
             chat.add_message("system", "\n".join(lines))
+            self._focus_input()
             return
         
         command = self.command_registry.get(name)
@@ -722,12 +735,14 @@ class CodeFlowApp(App):
                     lines = [f"Unknown command: /{name}", "", "Did you mean:"]
                     lines.append(self.command_registry.format_command_list(matches))
                     chat.add_message("system", "\n".join(lines))
+                    self._focus_input()
                     return
             else:
                 # No match at all
                 lines = [f"Unknown command: /{name}", "", "Available commands:"]
                 lines.append(self.command_registry.format_command_list())
                 chat.add_message("system", "\n".join(lines))
+                self._focus_input()
                 return
         
         # Handle /model command: open interactive selection when no args
@@ -753,12 +768,14 @@ class CodeFlowApp(App):
             # Save settings if modified
             if command.name in ("auth", "model") and not result.require_input:
                 save_settings(self.settings)
+            self._focus_input()
             
         except Exception as e:
             from codeflow import debug
             debug.log_error(e, f"Error executing command: {command_text}")
             chat.add_message("system", f"Command error: {str(e)}")
             self._pending_command = None
+            self._focus_input()
     
     async def on_user_input_shell_submitted(self, event: UserInput.ShellSubmitted):
         """Handle shell command submission"""
@@ -786,12 +803,14 @@ class CodeFlowApp(App):
                 chat.add_message("system", "Error: Shell tool not available")
                 self.session_manager.add_message("system", "Error: Shell tool not available", kind="shell")
                 self.session_manager.save_session()
+            self._focus_input()
         except Exception as e:
             from codeflow import debug
             debug.log_error(e, f"Error executing shell command: {command}")
             chat.add_message("system", f"Error executing command: {str(e)}")
             self.session_manager.add_message("system", f"Error executing command: {str(e)}", kind="shell")
             self.session_manager.save_session()
+            self._focus_input()
     
     def on_user_input_completion_requested(self, event: UserInput.CompletionRequested):
         """Handle completion request"""

@@ -9,6 +9,8 @@ from rich.text import Text
 
 class PreviewWidget(VerticalScroll):
     """Widget for previewing file contents"""
+
+    can_focus = False
     
     DEFAULT_CSS = """
     PreviewWidget {

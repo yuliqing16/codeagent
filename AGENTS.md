@@ -29,6 +29,7 @@ Current TUI layout is chat-first:
 - **right**: preview/context sidebar on wide screens
 - **tool calls**: compact one-line chat events showing tool name, primary target, elapsed time, and result size/error summary; full results stay in context/session data rather than expanding in the chat stream
 - **bottom**: compact tray-style input area with inline status, command completion, terminal-style mode prefixes (`>`, `/`, `!`), independent `Build` / `Plan` collaboration mode hinting, and per-mode up/down input history navigation
+- **focus**: main TUI keeps the bottom input focused by default and after routine interactions; chat/preview clicks should not steal keyboard focus from typing
 - **narrow screens**: automatically hide the right sidebar to avoid crowding
 - **active requests**: prompt requests run as cancellable background tasks so resize, scroll, and key handling remain responsive; `Esc` cancels the active request while preserving already streamed assistant content
 

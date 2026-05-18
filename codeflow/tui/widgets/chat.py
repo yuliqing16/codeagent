@@ -95,8 +95,8 @@ class MessageWidget(Static):
     DEFAULT_CSS = """
     MessageWidget {
         height: auto;
-        margin: 0 0 1 0;
-        padding: 0 1 1 1;
+        margin: 0;
+        padding: 0 1;
         background: transparent;
         border: none;
     }
@@ -120,7 +120,7 @@ class MessageWidget(Static):
     MessageWidget .message-header {
         color: #90a0b7;
         text-style: bold;
-        margin-bottom: 1;
+        margin-bottom: 0;
     }
 
     MessageWidget Markdown {
@@ -157,7 +157,7 @@ class PlanCardWidget(Static):
     PlanCardWidget {
         height: auto;
         margin: 0 0 1 0;
-        padding: 0 1 1 1;
+        padding: 0 1;
         background: #0f1720;
         border: round #2f5d87;
     }
@@ -165,7 +165,7 @@ class PlanCardWidget(Static):
     PlanCardWidget .plan-header {
         color: #b8d8ff;
         text-style: bold;
-        margin-bottom: 1;
+        margin-bottom: 0;
     }
 
     PlanCardWidget Markdown {
@@ -197,7 +197,7 @@ class DecisionSelectorWidget(Static):
     DecisionSelectorWidget {
         height: auto;
         margin: 0 0 1 0;
-        padding: 1;
+        padding: 0 1;
         background: #101823;
         border: round #56647a;
     }
@@ -209,12 +209,12 @@ class DecisionSelectorWidget(Static):
     DecisionSelectorWidget .decision-title {
         color: #d9e8fa;
         text-style: bold;
-        margin-bottom: 1;
+        margin-bottom: 0;
     }
 
     DecisionSelectorWidget .decision-options {
         color: #aab6c7;
-        margin-bottom: 1;
+        margin-bottom: 0;
     }
 
     DecisionSelectorWidget Input {
@@ -323,8 +323,8 @@ class StreamingMessageWidget(Static):
     DEFAULT_CSS = """
     StreamingMessageWidget {
         height: auto;
-        margin: 0 0 1 0;
-        padding: 0 1 1 1;
+        margin: 0;
+        padding: 0 1;
         background: #0d1117;
         border-left: thick #34537a;
     }
@@ -332,16 +332,15 @@ class StreamingMessageWidget(Static):
     StreamingMessageWidget .message-header {
         color: #dce6f5;
         text-style: bold;
-        margin-bottom: 1;
+        margin-bottom: 0;
     }
 
     StreamingMessageWidget .thinking {
         color: #95a2b5;
         background: #0f1723;
         text-style: italic;
-        padding: 1;
-        margin-top: 1;
-        margin-bottom: 1;
+        padding: 0 1;
+        margin: 0;
     }
 
     StreamingMessageWidget .streaming-content {
@@ -441,6 +440,8 @@ class StreamingMessageWidget(Static):
 
 class ChatWidget(ScrollableContainer):
     """Chat history display."""
+
+    can_focus = False
 
     DEFAULT_CSS = """
     ChatWidget {

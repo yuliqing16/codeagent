@@ -1,4 +1,5 @@
 import pytest
+import re
 from unittest.mock import MagicMock, patch
 from codeflow.tui.widgets.chat import (
     ChatWidget,
@@ -10,6 +11,12 @@ from codeflow.tui.widgets.chat import (
     extract_decision_prompt,
     extract_plan_block,
 )
+
+
+def _css_rule(css: str, selector: str) -> str:
+    match = re.search(rf"{re.escape(selector)}\s*\{{(?P<body>.*?)\}}", css, re.DOTALL)
+    assert match is not None, f"CSS rule not found: {selector}"
+    return match.group("body")
 
 
 def test_chat_widget_initial_state():
@@ -186,6 +193,21 @@ def test_streaming_message_widget_uses_assistant_streaming_classes():
     assert widget.has_class("message")
     assert widget.has_class("assistant-message")
     assert widget.has_class("streaming-message")
+
+
+def test_chat_message_css_uses_compact_vertical_spacing():
+    """Chat messages should avoid extra blank rows between turns."""
+    from codeflow.tui.app import CodeFlowApp
+
+    message_css = _css_rule(MessageWidget.DEFAULT_CSS, "MessageWidget")
+    streaming_css = _css_rule(StreamingMessageWidget.DEFAULT_CSS, "StreamingMessageWidget")
+    paragraph_css = _css_rule(CodeFlowApp.CSS, "MarkdownParagraph")
+
+    assert "margin: 0;" in message_css
+    assert "padding: 0 1;" in message_css
+    assert "margin: 0;" in streaming_css
+    assert "padding: 0 1;" in streaming_css
+    assert "margin-bottom: 0;" in paragraph_css
 
 
 def test_streaming_message_widget_markdown_initialization():

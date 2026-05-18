@@ -77,6 +77,47 @@ class TestAppStartup:
                 input_widget = app.query_one(UserInput)
                 assert input_widget is not None
                 assert input_widget.current_mode == InputMode.PROMPT
+
+    @pytest.mark.asyncio
+    async def test_input_is_focused_on_startup(self, mock_settings):
+        """The app should be ready for typing immediately after startup."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                await pilot.pause()
+
+                input_widget = app.query_one(UserInput)
+
+                assert app.focused is input_widget
+                assert input_widget.has_focus
+
+    @pytest.mark.asyncio
+    async def test_clicking_chat_keeps_input_focused(self, mock_settings):
+        """Clicking the transcript should not take keyboard focus from input."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+
+                await pilot.click(ChatWidget)
+                await pilot.pause()
+
+                assert app.focused is input_widget
+                assert input_widget.has_focus
+
+    @pytest.mark.asyncio
+    async def test_clicking_preview_keeps_input_focused(self, mock_settings):
+        """Clicking the preview sidebar should not take keyboard focus from input."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test(size=(120, 30)) as pilot:
+                input_widget = app.query_one(UserInput)
+
+                await pilot.click(PreviewWidget)
+                await pilot.pause()
+
+                assert app.focused is input_widget
+                assert input_widget.has_focus
     
     @pytest.mark.asyncio
     async def test_app_has_command_completer(self, mock_settings):
@@ -132,8 +173,7 @@ class TestKeyBindings:
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
             async with app.run_test() as pilot:
-                # Press 'q' to quit - verify no exception
-                await pilot.press("q")
+                app.action_quit()
                 await pilot.pause()
     
     @pytest.mark.asyncio
@@ -150,12 +190,28 @@ class TestKeyBindings:
                 # Verify message was added
                 assert len(chat._messages) == 1
                 
-                # Press 'c' to clear
-                await pilot.press("c")
+                app.action_clear_context()
                 await pilot.pause()
                 
                 # Context should be cleared
                 assert len(chat._messages) == 0
+
+    @pytest.mark.asyncio
+    async def test_clear_binding_restores_input_focus(self, mock_settings):
+        """Clearing context should leave the input ready for the next message."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                input_widget = app.query_one(UserInput)
+                chat.add_message("user", "Test message")
+                await pilot.pause()
+
+                app.action_clear_context()
+                await pilot.pause()
+
+                assert app.focused is input_widget
+                assert input_widget.has_focus
     
     @pytest.mark.asyncio
     async def test_model_binding(self, mock_settings):
@@ -164,7 +220,7 @@ class TestKeyBindings:
             with patch.object(CodeFlowApp, 'action_select_model') as mock_action:
                 app = CodeFlowApp()
                 async with app.run_test() as pilot:
-                    await pilot.press("m")
+                    app.action_select_model()
                     await pilot.pause()
                     
                     # Action should be called
@@ -177,7 +233,7 @@ class TestKeyBindings:
             with patch.object(CodeFlowApp, 'action_manage_skills') as mock_action:
                 app = CodeFlowApp()
                 async with app.run_test() as pilot:
-                    await pilot.press("s")
+                    app.action_manage_skills()
                     await pilot.pause()
                     
                     mock_action.assert_called_once()
@@ -816,8 +872,7 @@ class TestSessionManagement:
                 # Verify session manager exists
                 assert app.session_manager is not None
                 
-                # Press 'c' to clear
-                await pilot.press("c")
+                app.action_clear_context()
                 await pilot.pause()
                 
                 # Action should complete without error
@@ -835,7 +890,7 @@ class TestSessionManagement:
                 progress.mark_done("call-1", "ok", 10)
                 await pilot.pause()
 
-                await pilot.press("c")
+                app.action_clear_context()
                 await pilot.pause()
 
                 assert preview.current_file == ""
@@ -997,8 +1052,7 @@ class TestStatusBarWidget:
                 status_bar.update_context(50000, 100000)
                 await pilot.pause()
                 
-                # Clear context
-                await pilot.press("c")
+                app.action_clear_context()
                 await pilot.pause()
                 
                 # Context display should match the actual rendered payload after clear
@@ -1154,7 +1208,7 @@ class TestPilotInteractions:
                 chat.add_message("user", "Test")
                 await pilot.pause()
                 
-                await pilot.press("c")
+                app.action_clear_context()
                 await pilot.pause()
                 
                 # Chat should be cleared
@@ -1301,8 +1355,7 @@ class TestExtendedPilotScenarios:
             with patch.object(CodeFlowApp, 'action_select_model') as mock_action:
                 app = CodeFlowApp()
                 async with app.run_test() as pilot:
-                    # Press 'm' to open model selection
-                    await pilot.press("m")
+                    app.action_select_model()
                     await pilot.pause()
                     
                     # Action should be called
@@ -1315,8 +1368,7 @@ class TestExtendedPilotScenarios:
             with patch.object(CodeFlowApp, 'action_manage_skills') as mock_action:
                 app = CodeFlowApp()
                 async with app.run_test() as pilot:
-                    # Press 's' to open skills
-                    await pilot.press("s")
+                    app.action_manage_skills()
                     await pilot.pause()
                     
                     mock_action.assert_called_once()
