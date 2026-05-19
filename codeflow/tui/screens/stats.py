@@ -92,7 +92,6 @@ class StatsScreen(Screen):
         super().__init__(**kwargs)
         self.stats_data = stats_data
         self._on_refresh = on_refresh
-        self._tables_initialized: bool = False
     
     def compose(self):
         with Container(id="stats-container"):
@@ -182,12 +181,11 @@ class StatsScreen(Screen):
     
     def _populate_layer_table(self):
         table = self.query_one("#layer-table", DataTable)
-        if not self._tables_initialized:
+        if len(table.columns) == 0:
             table.add_column("Layer", width=15)
             table.add_column("Tokens", width=12)
             table.add_column("Items", width=8)
             table.add_column("% of Total", width=10)
-            self._tables_initialized = True
         
         layers = self.stats_data["layers"]
         total = self.stats_data["basic"]["total_tokens"]
@@ -233,10 +231,9 @@ class StatsScreen(Screen):
     
     def _populate_file_table(self):
         table = self.query_one("#file-table", DataTable)
-        if not self._tables_initialized:
+        if len(table.columns) == 0:
             table.add_column("File", width=50)
             table.add_column("Tokens", width=12)
-            self._tables_initialized = True
 
         files = self.stats_data.get("files", [])
         
@@ -259,10 +256,9 @@ class StatsScreen(Screen):
     
     def _populate_message_table(self):
         table = self.query_one("#message-table", DataTable)
-        if not self._tables_initialized:
+        if len(table.columns) == 0:
             table.add_column("Type", width=15)
             table.add_column("Count", width=10)
-            self._tables_initialized = True
         
         messages = self.stats_data["messages"]
         
@@ -295,7 +291,6 @@ class StatsScreen(Screen):
         for table_id in ("layer-table", "file-table", "message-table"):
             table = self.query_one(f"#{table_id}", DataTable)
             table.clear(columns=True)
-        self._tables_initialized = False
     
     def update_stats(self, stats_data: dict):
         """Update stats data and refresh display"""
