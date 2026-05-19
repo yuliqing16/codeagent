@@ -2,12 +2,8 @@
 
 from pathlib import Path
 from typing import Optional
-from codeflow.config.paths import get_skills_dir
-from codeflow.skills.base import Skill, load_skill_from_yaml
-
-
-# Builtin skills directory (relative to this file)
-_BUILTIN_SKILLS_DIR = Path(__file__).parent / "builtin"
+from codeflow.config.paths import get_global_config_dir, get_project_config_dir
+from codeflow.skills.base import Skill, load_skill_from_markdown
 
 
 class SkillLoader:
@@ -20,17 +16,18 @@ class SkillLoader:
     
     def _init_search_paths(self):
         """Initialize skill search paths"""
-        # Builtin skills: package internal skills
-        if _BUILTIN_SKILLS_DIR.exists() and _BUILTIN_SKILLS_DIR not in self.search_paths:
-            self.search_paths.append(_BUILTIN_SKILLS_DIR)
-        
         # Global skills: ~/.codeflow/skills/
-        global_dir = get_skills_dir(global_scope=True)
+        global_dir = get_global_config_dir() / "skills"
         if global_dir not in self.search_paths:
             self.search_paths.append(global_dir)
         
+        # Global skills: ~/.agent/skills/
+        agent_dir = Path.home() / ".agent" / "skills"
+        if agent_dir not in self.search_paths:
+            self.search_paths.append(agent_dir)
+        
         # Project skills: ./.codeflow/skills/
-        project_dir = get_skills_dir(global_scope=False)
+        project_dir = get_project_config_dir() / "skills"
         if project_dir not in self.search_paths:
             self.search_paths.append(project_dir)
     
@@ -50,9 +47,9 @@ class SkillLoader:
         """Load all skills from a directory"""
         for skill_dir in directory.iterdir():
             if skill_dir.is_dir():
-                yaml_path = skill_dir / "skill.yaml"
-                if yaml_path.exists():
-                    skill = load_skill_from_yaml(yaml_path)
+                md_path = skill_dir / "SKILL.md"
+                if md_path.exists():
+                    skill = load_skill_from_markdown(md_path)
                     if skill:
                         self.skills[skill.name] = skill
     

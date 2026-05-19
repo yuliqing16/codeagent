@@ -14,7 +14,6 @@ class SkillConfig:
     author: str = ""
     trigger_type: str = "manual"  # manual | keyword | auto
     trigger_keywords: list[str] = field(default_factory=list)
-    prompt_file: str = "prompt.md"
     allowed_tools: list[str] = field(default_factory=list)
     as_subagent: bool = False
     max_turns: int = 10
@@ -54,40 +53,61 @@ class Skill:
         return False
 
 
-def load_skill_from_yaml(yaml_path: Path) -> Optional[Skill]:
-    """Load a skill from its skill.yaml file"""
+def load_skill_from_markdown(md_path: Path) -> Optional[Skill]:
+    """Load a skill from a SKILL.md file with YAML frontmatter.
+    
+    Expected format:
+    ---
+    name: skill-name
+    description: What it does
+    trigger:
+      type: keyword
+      keywords: [kw1, kw2]
+    ---
+    
+    Skill prompt content goes here...
+    """
     import yaml
     
-    if not yaml_path.exists():
+    if not md_path.exists():
         return None
     
     try:
-        with open(yaml_path) as f:
-            data = yaml.safe_load(f)
+        content = md_path.read_text()
         
-        trigger_data = data.get("trigger")
+        if not content.startswith("---"):
+            return None
+        
+        parts = content.split("---", 2)
+        if len(parts) < 3:
+            return None
+        
+        frontmatter = yaml.safe_load(parts[1])
+        if not isinstance(frontmatter, dict):
+            return None
+        
+        prompt = parts[2].strip()
+        
+        trigger_data = frontmatter.get("trigger")
         if not isinstance(trigger_data, dict):
             trigger_data = {}
+        
         config = SkillConfig(
-            name=data.get("name", yaml_path.parent.name),
-            description=data.get("description", ""),
-            version=data.get("version", "1.0.0"),
-            author=data.get("author", ""),
+            name=frontmatter.get("name", md_path.parent.name),
+            description=frontmatter.get("description", ""),
+            version=frontmatter.get("version", "1.0.0"),
+            author=frontmatter.get("author", ""),
             trigger_type=trigger_data.get("type", "manual"),
             trigger_keywords=trigger_data.get("keywords", []),
-            prompt_file=data.get("prompt_file", "prompt.md"),
-            allowed_tools=data.get("allowed_tools", []),
-            as_subagent=data.get("as_subagent", False),
-            max_turns=data.get("max_turns", 10),
-            timeout=data.get("timeout", 300),
+            allowed_tools=frontmatter.get("allowed_tools", []),
+            as_subagent=frontmatter.get("as_subagent", False),
+            max_turns=frontmatter.get("max_turns", 10),
+            timeout=frontmatter.get("timeout", 300),
         )
         
-        prompt_path = yaml_path.parent / config.prompt_file
-        prompt = prompt_path.read_text() if prompt_path.exists() else ""
-        
-        return Skill(config=config, prompt=prompt, path=yaml_path.parent)
+        return Skill(config=config, prompt=prompt, path=md_path.parent)
     
     except Exception as e:
         from codeflow import debug
-        debug.log_error(e, f"Error loading skill from {yaml_path}")
+        debug.log_error(e, f"Error loading skill from {md_path}")
         return None

@@ -1,9 +1,10 @@
 import pytest
-from unittest.mock import AsyncMock, MagicMock
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock
 from codeflow.agent.core import Agent
-from codeflow.agent.context import ContextManager
 from codeflow.agent.tool_execution import aggregate_tool_call_chunks, parse_tool_arguments
-from codeflow.tools.registry import ToolRegistry
+from codeflow.skills.loader import SkillLoader
 from codeflow.tools.base import BaseTool
 
 
@@ -187,16 +188,29 @@ async def test_brainstorming_skill_activation_injects_guidance_without_running_s
         yield StreamChunk(content="subagent result", finish_reason="stop")
 
     mock_client.stream = mock_stream
-    agent = Agent(model_client=mock_client)
 
-    result = await agent.execute_skill("brainstorming", "Plan MCP support")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        skill_dir = Path(tmpdir) / "brainstorming"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text("""---
+name: brainstorming
+description: Brainstorming Ideas Into Designs
+---
+Brainstorming Ideas Into Designs prompt
+""")
+        skill_loader = SkillLoader()
+        skill_loader.add_search_path(Path(tmpdir))
+        skill_loader.load_all()
+        agent = Agent(model_client=mock_client, skills=skill_loader)
 
-    assert result == "Skill prompt injected into context"
-    assert stream_calls == 0
-    assert any(
-        "Brainstorming Ideas Into Designs" in overlay
-        for overlay in agent.context.system_overlays
-    )
+        result = await agent.execute_skill("brainstorming", "Plan MCP support")
+
+        assert result == "Skill prompt injected into context"
+        assert stream_calls == 0
+        assert any(
+            "Brainstorming Ideas Into Designs" in overlay
+            for overlay in agent.context.system_overlays
+        )
 
 
 @pytest.mark.asyncio
@@ -425,31 +439,44 @@ async def test_skill_activation_does_not_insert_system_message_between_tool_call
             yield StreamChunk(content="Done", finish_reason="stop")
 
     mock_client.stream = mock_stream
-    agent = Agent(model_client=mock_client)
 
-    async for _ in agent.process("Use a skill"):
-        pass
+    with tempfile.TemporaryDirectory() as tmpdir:
+        skill_dir = Path(tmpdir) / "verification-before-completion"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text("""---
+name: verification-before-completion
+description: Verification Before Completion skill
+---
+Verification Before Completion
+""")
+        skill_loader = SkillLoader()
+        skill_loader.add_search_path(Path(tmpdir))
+        skill_loader.load_all()
+        agent = Agent(model_client=mock_client, skills=skill_loader)
 
-    assert len(captured_messages) == 2
-    second_request = captured_messages[1]
-    assistant_index = next(
-        index
-        for index, message in enumerate(second_request)
-        if message["role"] == "assistant" and message.get("tool_calls")
-    )
-    tool_index = next(
-        index
-        for index, message in enumerate(second_request)
-        if message["role"] == "tool" and message.get("tool_call_id") == "call-skill"
-    )
+        async for _ in agent.process("Use a skill"):
+            pass
 
-    assert assistant_index < tool_index
-    assert not any(
-        message["role"] == "system"
-        for message in second_request[assistant_index + 1 : tool_index]
-    )
-    assert any(
-        message["role"] == "system"
-        and "Verification Before Completion" in message.get("content", "")
-        for message in second_request[:assistant_index]
-    )
+        assert len(captured_messages) == 2
+        second_request = captured_messages[1]
+        assistant_index = next(
+            index
+            for index, message in enumerate(second_request)
+            if message["role"] == "assistant" and message.get("tool_calls")
+        )
+        tool_index = next(
+            index
+            for index, message in enumerate(second_request)
+            if message["role"] == "tool" and message.get("tool_call_id") == "call-skill"
+        )
+
+        assert assistant_index < tool_index
+        assert not any(
+            message["role"] == "system"
+            for message in second_request[assistant_index + 1 : tool_index]
+        )
+        assert any(
+            message["role"] == "system"
+            and "Verification Before Completion" in message.get("content", "")
+            for message in second_request[:assistant_index]
+        )
