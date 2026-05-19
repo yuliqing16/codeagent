@@ -27,10 +27,6 @@ codeflow/
 ├── skills/               # Plugin system
 │   ├── base.py           # Skill base classes
 │   ├── loader.py         # Skill loading/discovery
-│   └── builtin/          # Built-in skills
-│       ├── code-review/
-│       ├── brainstorming/
-│       └── project_initialization/
 │
 ├── tools/                # Tool layer
 │   ├── base.py           # Tool base classes
@@ -82,7 +78,7 @@ Manages conversation context, including message history, loaded files, and token
 `ToolRegistry` for discovering, registering, and executing tools. Tools are discovered via entry points or explicit registration.
 
 ### skills/loader.py
-`SkillLoader` that discovers YAML-configured skills from `~/.codeflow/skills/` and the builtin skills directory. Supports keyword and manual triggers.
+`SkillLoader` that discovers SKILL.md-configured skills from `~/.codeflow/skills/`, `~/.agent/skills/`, and `./.codeflow/skills/`. Supports keyword and manual triggers.
 
 ### tui/app.py
 The main `CodeFlowApp` class extending `textual.app.App`. Manages layout, screens, and the reactive UI state.

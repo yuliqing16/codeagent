@@ -191,12 +191,10 @@ model:
 
 ## Skill 插件
 
-### 内置 Skills
-
-| Skill | 触发方式 | 描述 |
-|-------|----------|------|
-| brainstorming | 关键词: "brainstorm", "design", "plan" | 探索想法，创建设计规范 |
-| code-review | 手动调用 | 代码质量、安全性和最佳实践审查 |
+Skills 会从以下目录自动发现（优先级从高到低）：
+- `~/.codeflow/skills/` — 用户全局技能
+- `~/.agent/skills/` — Agent 系统技能
+- `./.codeflow/skills/` — 项目级技能
 
 ### 创建自定义 Skill
 
@@ -206,9 +204,10 @@ model:
 mkdir -p ~/.codeflow/skills/my-skill
 ```
 
-2. 创建配置文件 `skill.yaml`：
+2. 创建 `SKILL.md`（YAML 头信息 + Markdown 内容）：
 
-```yaml
+```markdown
+---
 name: my-skill
 description: 我的自定义技能
 version: 1.0.0
@@ -216,18 +215,14 @@ trigger:
   type: keyword          # manual | keyword
   keywords:
     - "my-keyword"
-prompt_file: prompt.md
 allowed_tools:           # 可选：限制可用工具
   - file_read
   - shell_exec
 as_subagent: true        # 作为 SubAgent 运行
 max_turns: 10
 timeout: 300
-```
+---
 
-3. 创建提示词模板 `prompt.md`：
-
-```markdown
 你是一个专业的助手。
 
 用户请求: {input}

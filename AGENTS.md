@@ -20,7 +20,7 @@ CodeFlow is a modular Python application built with Textual for the TUI. It foll
 - **model**: API client for OpenAI-compatible services
 - **agent**: Core agent logic, context management, subagent execution
 - **tools**: File operations, shell execution, search, web fetch, todo management
-- **skills**: Plugin system (YAML-driven skills, builtin skills like code-review, brainstorming)
+- **skills**: Plugin system (SKILL.md-driven skills loaded from `~/.codeflow/skills/`, `~/.agent/skills/`, `./.codeflow/skills/`)
 - **tui**: Textual UI components, screens, widgets
 - **commands**: Slash command system
 
