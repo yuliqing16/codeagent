@@ -206,8 +206,13 @@ class ReplRunner:
 
     async def _execute_shared_command(self, command: BaseCommand, args_text: str, raw_input: str) -> bool:
         args = args_text.split() if args_text else []
-        result = await command.execute(CommandContext(app=self._command_app, args=args, raw_input=raw_input))
-        return self._render_command_result(command, result)
+        try:
+            result = await command.execute(CommandContext(app=self._command_app, args=args, raw_input=raw_input))
+            return self._render_command_result(command, result)
+        except Exception as e:
+            print(f"  {C.RED}Command error: {e}{C.RESET}")
+            self._pending_command = None
+            return True
 
     def _render_command_result(self, command: BaseCommand, result) -> bool:
         if result.message:
@@ -225,10 +230,15 @@ class ReplRunner:
     async def _handle_pending_command(self, user_input: str) -> bool:
         if self._pending_command is None:
             return True
-        result = await self._pending_command.execute(
-            CommandContext(app=self._command_app, args=[], raw_input=user_input)
-        )
-        return self._render_command_result(self._pending_command, result)
+        try:
+            result = await self._pending_command.execute(
+                CommandContext(app=self._command_app, args=[], raw_input=user_input)
+            )
+            return self._render_command_result(self._pending_command, result)
+        except Exception as e:
+            print(f"  {C.RED}Command error: {e}{C.RESET}")
+            self._pending_command = None
+            return True
 
     async def _cmd_history(self, args: str) -> bool:
         """Show input history."""

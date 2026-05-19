@@ -97,8 +97,6 @@ class SkillCommand(BaseCommand):
         input_text = " ".join(ctx.args[1:]) if len(ctx.args) > 1 else ""
         
         try:
-            # We use the tool's execution logic to get the same formatted output
-            from codeflow.tools.skills import ActivateSkillTool
             tool = ActivateSkillTool(ctx.app.agent)
             result = await tool.execute(name, input_text)
             return CommandResult(success=True, message=result)
@@ -313,8 +311,15 @@ class ChatCommand(BaseCommand):
         
         subcommand = ctx.args[0]
         
+        sm = getattr(ctx.app, "session_manager", None)
+        if sm is None:
+            return CommandResult(
+                success=True,
+                message="Session manager not available in this mode."
+            )
+        
         if subcommand == "list":
-            sessions = ctx.app.session_manager.list_sessions()
+            sessions = sm.list_sessions()
             if not sessions:
                 return CommandResult(success=True, message="No saved sessions")
             
@@ -329,14 +334,15 @@ class ChatCommand(BaseCommand):
         
         elif subcommand == "save":
             name = ctx.args[1] if len(ctx.args) > 1 else None
-            ctx.app.session_manager.save_session(title=name)
+            sm.save_session(title=name)
             return CommandResult(success=True, message=f"Session saved" + (f" as {name}" if name else ""))
         
         elif subcommand == "resume":
             if len(ctx.args) < 2:
                 return CommandResult(success=True, message="Usage: /chat resume <name>")
             name = ctx.args[1]
-            if ctx.app.resume_session(name):
+            resume = getattr(ctx.app, "resume_session", None)
+            if resume and resume(name):
                 return CommandResult(success=True, message=f"Session resumed: {name}")
             return CommandResult(success=True, message=f"Session not found: {name}")
         
@@ -344,7 +350,7 @@ class ChatCommand(BaseCommand):
             if len(ctx.args) < 2:
                 return CommandResult(success=True, message="Usage: /chat delete <name>")
             name = ctx.args[1]
-            if ctx.app.session_manager.delete_session(name):
+            if sm.delete_session(name):
                 return CommandResult(success=True, message=f"Session deleted: {name}")
             return CommandResult(success=True, message=f"Session not found: {name}")
         
@@ -393,47 +399,36 @@ class InitCommand(BaseCommand):
     description = "Generate AGENTS.md and project documentation"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
-        """Execute the init command by activating project-initialization skill"""
+        status_bar = None
         try:
-            # Get chat widget for status display
-            from codeflow.tui.widgets.chat import ChatWidget
-            from codeflow.tui.widgets.input import InputContainer
-            chat = ctx.app.query_one("#chat-panel", ChatWidget)
-            input_container = ctx.app.query_one("#input-container", InputContainer)
-            status_bar = input_container.get_status_bar()
+            has_tui = hasattr(ctx.app, "query_one")
             
-            # Add initial message and update status
-            chat.add_message("system", "🚀 Project initialization started...")
-            status_bar.update_status("thinking")
-            status_bar.update_operation("分析项目中...")
+            if has_tui:
+                from codeflow.tui.widgets.chat import ChatWidget
+                from codeflow.tui.widgets.input import InputContainer
+                chat = ctx.app.query_one("#chat-panel", ChatWidget)
+                input_container = ctx.app.query_one("#input-container", InputContainer)
+                status_bar = input_container.get_status_bar()
+                
+                chat.add_message("system", "🚀 Project initialization started...")
+                status_bar.update_status("thinking")
+                status_bar.update_operation("Analyzing project...")
             
-            # Activate the project-initialization skill
-            # Note: streaming and tool calls will be handled by app callbacks
             tool = ActivateSkillTool(ctx.app.agent)
-            
-            # Pass working directory as input
-            working_dir = "."  # Use current directory
+            working_dir = "."
             result = await tool.execute(
                 "project-initialization",
                 f"Initialize project documentation for: {working_dir}"
             )
             
-            # Finalize status
-            status_bar.stop()
-            
-            return CommandResult(
-                success=True,
-                message=result
-            )
-        except Exception as e:
-            try:
-                from codeflow.tui.widgets.input import InputContainer
-                input_container = ctx.app.query_one("#input-container", InputContainer)
-                status_bar = input_container.get_status_bar()
+            if status_bar:
                 status_bar.stop()
-            except Exception:
-                pass
+            
+            return CommandResult(success=True, message=result)
+        except Exception as e:
+            if status_bar:
+                status_bar.stop()
             return CommandResult(
                 success=False,
-                message=f"❌ Failed to initialize project: {e}"
+                message=f"Failed to initialize project: {e}"
             )

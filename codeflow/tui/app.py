@@ -548,9 +548,15 @@ class CodeFlowApp(App):
             try:
                 result = await command.execute(CommandContext(app=self, args=[], raw_input=user_text))
                 if result.message:
-                    chat.add_message("system", result.message)
+                    try:
+                        chat.add_message("system", result.message)
+                    except Exception:
+                        pass
                 if result.require_input:
-                    chat.add_message("system", result.prompt)
+                    try:
+                        chat.add_message("system", result.prompt)
+                    except Exception:
+                        pass
                     self._pending_command = (command, original_name)
                 else:
                     self._pending_command = None
@@ -560,7 +566,10 @@ class CodeFlowApp(App):
             except Exception as e:
                 from codeflow import debug
                 debug.log_error(e, f"Error executing pending command: {original_name}")
-                chat.add_message("system", f"Command error: {str(e)}")
+                try:
+                    chat.add_message("system", f"Command error: {str(e)}")
+                except Exception:
+                    pass
                 self._pending_command = None
                 return
         
@@ -792,6 +801,9 @@ class CodeFlowApp(App):
         try:
             result = await command.execute(ctx)
             
+            if command.name == "quit":
+                return
+            
             if result.message:
                 chat.add_message("system", result.message)
             if result.require_input:
@@ -808,7 +820,10 @@ class CodeFlowApp(App):
         except Exception as e:
             from codeflow import debug
             debug.log_error(e, f"Error executing command: {command_text}")
-            chat.add_message("system", f"Command error: {str(e)}")
+            try:
+                chat.add_message("system", f"Command error: {str(e)}")
+            except Exception:
+                pass
             self._pending_command = None
             self._focus_input()
     
