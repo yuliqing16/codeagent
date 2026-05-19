@@ -57,3 +57,21 @@ description: My skill
         skills = loader.load_all()
         
         assert "my-skill" in skills
+
+
+def test_builtin_guidance_skills_load_inline_instead_of_subagents():
+    loader = SkillLoader()
+    skills = loader.load_all()
+
+    guidance_skills = {
+        "brainstorming",
+        "executing-plans",
+        "systematic-debugging",
+        "test-driven-development",
+        "using-superpowers",
+        "writing-plans",
+    }
+
+    assert guidance_skills <= set(skills)
+    for name in guidance_skills:
+        assert skills[name].config.as_subagent is False

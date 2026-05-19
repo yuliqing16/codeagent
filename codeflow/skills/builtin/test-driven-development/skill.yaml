@@ -7,4 +7,4 @@ trigger:
     - "tdd"
     - "test driven"
 prompt_file: prompt.md
-as_subagent: true
+as_subagent: false

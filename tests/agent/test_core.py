@@ -174,6 +174,32 @@ def test_agent_skill_tool_registration():
 
 
 @pytest.mark.asyncio
+async def test_brainstorming_skill_activation_injects_guidance_without_running_subagent():
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    stream_calls = 0
+
+    async def mock_stream(*args, **kwargs):
+        from codeflow.model.client import StreamChunk
+
+        nonlocal stream_calls
+        stream_calls += 1
+        yield StreamChunk(content="subagent result", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+    agent = Agent(model_client=mock_client)
+
+    result = await agent.execute_skill("brainstorming", "Plan MCP support")
+
+    assert result == "Skill prompt injected into context"
+    assert stream_calls == 0
+    assert any(
+        "Brainstorming Ideas Into Designs" in overlay
+        for overlay in agent.context.system_overlays
+    )
+
+
+@pytest.mark.asyncio
 async def test_agent_process_includes_extra_system_prompts():
     mock_client = MagicMock()
     mock_client.current_model = "test-model"
