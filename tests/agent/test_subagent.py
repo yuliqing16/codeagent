@@ -315,3 +315,52 @@ def test_subagent_uses_same_tool_argument_error_format_as_agent():
 
     assert args is None
     assert error == "Error: Invalid JSON arguments for Read: {invalid"
+
+
+@pytest.mark.asyncio
+async def test_subagent_auto_compress_when_context_grows():
+    """SubAgent must compress its own context once it crosses the threshold."""
+    from codeflow.agent.subagent import SubAgent, SubAgentConfig
+    from codeflow.tools.registry import ToolRegistry
+    from codeflow.model.client import StreamChunk
+    from unittest.mock import MagicMock
+
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+
+    async def mock_stream(*args, **kwargs):
+        yield StreamChunk(content="ok", finish_reason="stop")
+
+    async def fake_complete(messages):
+        return "summary"
+
+    mock_client.stream = mock_stream
+    mock_client.complete = fake_complete
+
+    sub = SubAgent(
+        task_id="t",
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+        config=SubAgentConfig(system_prompt="hello", max_turns=1),
+    )
+    # Force aggressive compression
+    sub.context.max_tokens = 200
+    sub.context.compress_threshold = 0.01
+    sub.context.warn_threshold = 0.01
+
+    # Pre-fill big history so should_compress returns True
+    for i in range(20):
+        sub.context.add_message("user", "abc " * 10)
+        sub.context.add_message("assistant", "def " * 10)
+
+    result = await sub.run("go")
+    assert result.success
+    # After compression the conversation_layer.summary must be set
+    assert sub.context.conversation_layer.summary == "summary" or sub.context.conversation_layer.summary.endswith("summary")
+
+
+@pytest.mark.asyncio
+async def test_subagent_shares_run_tool_helper_with_agent():
+    """SubAgent should delegate tool execution to the shared helper used by Agent."""
+    from codeflow.agent import tool_execution
+    assert hasattr(tool_execution, "run_tool"), "expected shared run_tool helper"

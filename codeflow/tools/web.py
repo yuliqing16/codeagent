@@ -1,8 +1,47 @@
 """Web tools for fetching and searching web content"""
 
 import asyncio
+import urllib.parse as _urllib_parse
 from typing import Optional
 from codeflow.tools.base import BaseTool
+
+try:
+    import aiohttp as _aiohttp
+    from html2text import html2text as _html2text
+    _WEB_DEPS_AVAILABLE = True
+except ImportError:
+    _aiohttp = None  # type: ignore[assignment]
+    _html2text = None  # type: ignore[assignment]
+    _WEB_DEPS_AVAILABLE = False
+
+
+_DEFAULT_CACHE_TTL = 15 * 60  # 15 minutes, as advertised in the description
+
+
+class _FetchCache:
+    """Simple in-memory TTL cache for WebFetchTool."""
+
+    def __init__(self, ttl_seconds: float = _DEFAULT_CACHE_TTL):
+        self.ttl = ttl_seconds
+        self._store: dict[str, tuple[float, str]] = {}
+
+    def get(self, key: str) -> Optional[str]:
+        import time
+        entry = self._store.get(key)
+        if entry is None:
+            return None
+        stored_at, value = entry
+        if self.ttl <= 0 or time.time() - stored_at > self.ttl:
+            del self._store[key]
+            return None
+        return value
+
+    def set(self, key: str, value: str) -> None:
+        import time
+        self._store[key] = (time.time(), value)
+
+    def clear(self) -> None:
+        self._store.clear()
 
 
 class WebFetchTool(BaseTool):
@@ -42,8 +81,7 @@ Usage notes:
 
     def _validate_url(self, url: str) -> tuple[str, Optional[str]]:
         import ipaddress
-        import urllib.parse
-        parsed = urllib.parse.urlparse(url)
+        parsed = _urllib_parse.urlparse(url)
         if parsed.scheme not in ("http", "https"):
             return url, f"Error: Only HTTP and HTTPS URLs are supported, got scheme: {parsed.scheme}"
         hostname = parsed.hostname
@@ -61,10 +99,13 @@ Usage notes:
             return url, f"Error: Cannot access internal/local domains: {hostname}"
         return url, None
 
+    def __init__(self, cache_ttl_seconds: float = _DEFAULT_CACHE_TTL):
+        self._cache = _FetchCache(ttl_seconds=cache_ttl_seconds)
+
     async def execute(self, url: str, format: str = "markdown") -> str:
         try:
-            import aiohttp
-            from html2text import html2text
+            if not _WEB_DEPS_AVAILABLE:
+                return "Error: Required packages not installed. Please install aiohttp and html2text."
 
             if url.startswith("http://"):
                 url = url.replace("http://", "https://", 1)
@@ -73,25 +114,31 @@ Usage notes:
             if validation_error:
                 return validation_error
 
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as response:
+            cache_key = f"{format}:{url}"
+            cached = self._cache.get(cache_key)
+            if cached is not None:
+                return cached
+
+            async with _aiohttp.ClientSession() as session:
+                async with session.get(url, timeout=_aiohttp.ClientTimeout(total=30)) as response:
                     if response.status != 200:
                         return f"Error: Failed to fetch URL. Status code: {response.status}"
 
                     content = await response.text()
 
                     if format == "html":
-                        return content
+                        result = content
                     elif format == "text":
                         import re
                         text = re.sub(r'<[^>]+>', '', content)
                         text = re.sub(r'\s+', ' ', text)
-                        return text.strip()
+                        result = text.strip()
                     else:
-                        return html2text(content)
+                        result = _html2text(content)
 
-        except ImportError:
-            return "Error: Required packages not installed. Please install aiohttp and html2text."
+            self._cache.set(cache_key, result)
+            return result
+
         except asyncio.TimeoutError:
             return "Error: Request timed out after 30 seconds"
         except Exception as e:
@@ -152,9 +199,10 @@ Usage notes:
         blocked_domains: Optional[list[str]] = None
     ) -> str:
         try:
-            import aiohttp
             import os
-            import urllib.parse
+
+            if not _WEB_DEPS_AVAILABLE:
+                return "Error: Required packages not installed. Please install aiohttp."
 
             num_results = numResults or 8
 
@@ -162,23 +210,40 @@ Usage notes:
             google_engine_id = os.environ.get("GOOGLE_SEARCH_ENGINE_ID")
 
             if google_api_key and google_engine_id:
-                encoded_query = urllib.parse.quote_plus(query)
+                encoded_query = _urllib_parse.quote_plus(query)
                 url = f"https://www.googleapis.com/customsearch/v1?key={google_api_key}&cx={google_engine_id}&q={encoded_query}&num={num_results}"
 
-                async with aiohttp.ClientSession() as session:
-                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as response:
+                async with _aiohttp.ClientSession() as session:
+                    async with session.get(url, timeout=_aiohttp.ClientTimeout(total=15)) as response:
                         if response.status != 200:
                             return f"Error: Google Search API failed with status {response.status}"
 
                         data = await response.json()
 
-                        results = []
-                        for item in data.get("items", []):
-                            results.append({
+                        raw_results = [
+                            {
                                 "title": item.get("title", ""),
                                 "url": item.get("link", ""),
-                                "snippet": item.get("snippet", "")
-                            })
+                                "snippet": item.get("snippet", ""),
+                            }
+                            for item in data.get("items", [])
+                        ]
+
+                        # Apply domain filters
+                        results = []
+                        for item in raw_results:
+                            item_url = item["url"]
+                            if allowed_domains and not any(
+                                _url_matches_domain(item_url, d)
+                                for d in allowed_domains
+                            ):
+                                continue
+                            if blocked_domains and any(
+                                _url_matches_domain(item_url, d)
+                                for d in blocked_domains
+                            ):
+                                continue
+                            results.append(item)
 
                         if not results:
                             return f"No search results found for: {query}"
@@ -209,3 +274,15 @@ Query: {query}"""
 
         except Exception as e:
             return f"Error performing web search: {str(e)}"
+import urllib.parse as _urllib_parse
+
+
+def _url_matches_domain(url: str, domain: str) -> bool:
+    """Return True if the URL's hostname is or is a subdomain of `domain`."""
+    try:
+        hostname = _urllib_parse.urlparse(url).hostname or ""
+    except Exception:
+        return False
+    domain = domain.lower().lstrip("*").lstrip(".")
+    hostname = hostname.lower()
+    return hostname == domain or hostname.endswith(f".{domain}")

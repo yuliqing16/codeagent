@@ -12,7 +12,7 @@ from codeflow.config.settings import Settings
 from codeflow.model.client import OpenAIClient
 from codeflow.project_context import load_project_docs_into_context
 from codeflow.skills.loader import SkillLoader
-from codeflow.tools.file_ops import LSTool, ReadTool, WriteTool
+from codeflow.tools.file_ops import EditTool, LSTool, MultiEditTool, ReadTool, WriteTool
 from codeflow.tools.registry import ToolRegistry
 from codeflow.tools.search import GlobTool, GrepTool
 from codeflow.tools.shell import BashTool
@@ -75,15 +75,43 @@ def build_runtime(
         base_url=settings.model.base_url,
         api_key=settings.model.api_key,
         retry_settings=_retry_settings(settings),
+        request_params=getattr(settings.model, "request_params", None),
     )
     model_client.current_model = settings.model.current_model
 
     tools = ToolRegistry()
     read_tracker: set[str] = set()
+    read_mtimes: dict[str, float] = {}
     workspace_root = Path(cwd).resolve() if cwd else Path.cwd().resolve()
 
-    tools.register(ReadTool(workspace_root=workspace_root, read_tracker=read_tracker))
-    tools.register(WriteTool(workspace_root=workspace_root, read_tracker=read_tracker))
+    tools.register(
+        ReadTool(
+            workspace_root=workspace_root,
+            read_tracker=read_tracker,
+            read_mtimes=read_mtimes,
+        )
+    )
+    tools.register(
+        WriteTool(
+            workspace_root=workspace_root,
+            read_tracker=read_tracker,
+            read_mtimes=read_mtimes,
+        )
+    )
+    tools.register(
+        EditTool(
+            workspace_root=workspace_root,
+            read_tracker=read_tracker,
+            read_mtimes=read_mtimes,
+        )
+    )
+    tools.register(
+        MultiEditTool(
+            workspace_root=workspace_root,
+            read_tracker=read_tracker,
+            read_mtimes=read_mtimes,
+        )
+    )
     tools.register(LSTool(workspace_root=workspace_root))
     tools.register(
         BashTool(

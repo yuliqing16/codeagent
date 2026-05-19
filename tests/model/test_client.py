@@ -478,3 +478,67 @@ class TestRetryMechanism:
             assert _calculate_backoff(2, settings) == 2.0   # 1 * 2^1
             assert _calculate_backoff(3, settings) == 4.0   # 1 * 2^2
             assert _calculate_backoff(7, settings) == 60.0  # capped at max_wait
+
+
+class TestRemoteProtocolErrorRetry:
+    @pytest.mark.asyncio
+    async def test_remote_protocol_error_triggers_retry(self):
+        client = OpenAIClient("https://api.test.com", "test-key")
+        client.retry_settings = RetrySettings(max_attempts=3, initial_wait=0.05, jitter=0)
+
+        call_count = 0
+
+        async def mock_stream(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise httpx.RemoteProtocolError("server hung up", request=MagicMock())
+            yield StreamChunk(content="ok", finish_reason=None)
+
+        client._stream_internal = mock_stream
+
+        chunks = []
+        async for chunk in client.stream([]):
+            chunks.append(chunk)
+
+        assert call_count == 2
+        assert [c.content for c in chunks] == ["ok"]
+        await client.close()
+
+
+class TestRequestParametersAndUserAgent:
+    @pytest.mark.asyncio
+    async def test_complete_includes_user_agent_and_request_params(self, httpx_mock):
+        """Client should send a CodeFlow User-Agent and forward configured request params."""
+        from codeflow.model.client import OpenAIClient
+
+        httpx_mock.add_response(
+            method="POST",
+            url="https://api.test.com/v1/chat/completions",
+            json={"choices": [{"message": {"content": "ok"}}]},
+        )
+
+        client = OpenAIClient(
+            base_url="https://api.test.com",
+            api_key="test-key",
+            request_params={"temperature": 0, "top_p": 1, "max_tokens": 256},
+        )
+        client.current_model = "gpt-4o"
+
+        await client.complete(messages=[{"role": "user", "content": "hi"}])
+
+        sent = httpx_mock.get_requests()[0]
+        body = json.loads(sent.read())
+        assert body["temperature"] == 0
+        assert body["top_p"] == 1
+        assert body["max_tokens"] == 256
+        # User-Agent should mention CodeFlow
+        ua = sent.headers.get("user-agent", "")
+        assert "codeflow" in ua.lower()
+        await client.close()
+
+
+def test_parse_chunk_invalid_json_does_not_explode():
+    """Malformed SSE payload returns None and does not crash."""
+    client = OpenAIClient(base_url="https://test.com", api_key="test")
+    assert client._parse_chunk("{not json") is None

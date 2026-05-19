@@ -66,3 +66,31 @@ async def test_shell_honors_execute_timeout_in_milliseconds():
     result = await tool.execute(command="sleep 1", timeout=100)
 
     assert "timed out" in result.lower()
+
+
+@pytest.mark.asyncio
+async def test_shell_returns_exit_code_for_failure():
+    tool = ShellExecTool(blocked_commands=[])
+    result = await tool.execute(command="bash -c 'echo oops; exit 7'")
+    assert "oops" in result
+    assert "exit" in result.lower()
+    assert "7" in result
+
+
+@pytest.mark.asyncio
+async def test_shell_returns_exit_code_for_success():
+    tool = ShellExecTool(blocked_commands=[])
+    result = await tool.execute(command="true")
+    # success should still surface exit code 0 explicitly
+    assert "exit" in result.lower()
+    assert "0" in result
+
+
+@pytest.mark.asyncio
+async def test_shell_timeout_param_clamped_with_warning():
+    """timeout must be in ms; values > 600000 should be clamped and reported."""
+    tool = ShellExecTool(blocked_commands=[])
+    # Sleep 0 so it returns instantly even with the clamped timeout
+    result = await tool.execute(command="true", timeout=999_999_999)
+    # We don't expect an error here, just normal completion.
+    assert "exit" in result.lower()

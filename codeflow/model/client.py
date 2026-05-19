@@ -4,9 +4,13 @@ import asyncio
 import json
 import random
 from dataclasses import dataclass
-from typing import AsyncIterator, Optional
+from typing import Any, AsyncIterator, Optional
 import httpx
 from codeflow.config.settings import RetrySettings
+
+from codeflow import __version__ as _CODEFLOW_VERSION
+
+USER_AGENT = f"codeflow/{_CODEFLOW_VERSION}"
 
 
 @dataclass
@@ -30,16 +34,24 @@ class OpenAIClient:
     """OpenAI-compatible API client"""
     
     def __init__(
-        self, 
-        base_url: str, 
+        self,
+        base_url: str,
         api_key: str,
-        retry_settings: Optional[RetrySettings] = None
+        retry_settings: Optional[RetrySettings] = None,
+        request_params: Optional[dict[str, Any]] = None,
     ):
         self.base_url = self._normalize_base_url(base_url)
         self.api_key = api_key
         self.current_model: str = ""
         self._client: Optional[httpx.AsyncClient] = None
         self.retry_settings = retry_settings or RetrySettings()
+        self.request_params: dict[str, Any] = dict(request_params or {})
+
+    def _auth_headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.api_key}",
+            "User-Agent": USER_AGENT,
+        }
     
     def _normalize_base_url(self, url: str) -> str:
         url = url.rstrip("/")
@@ -72,7 +84,7 @@ class OpenAIClient:
         """Fetch available models from API"""
         resp = await self.client.get(
             f"{self.base_url}/v1/models",
-            headers={"Authorization": f"Bearer {self.api_key}"}
+            headers=self._auth_headers(),
         )
         resp.raise_for_status()
         data = resp.json()
@@ -92,18 +104,24 @@ class OpenAIClient:
         if not model:
             raise ValueError("No model selected")
         
-        payload = {
+        payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "stream": True,
         }
+        # Forward configured request parameters (temperature, top_p, etc.)
+        # without letting them clobber the core protocol fields.
+        for key, value in self.request_params.items():
+            if key in {"model", "messages", "stream", "tools"}:
+                continue
+            payload[key] = value
         if tools:
             payload["tools"] = tools
         
         async with self.client.stream(
             "POST",
             f"{self.base_url}/v1/chat/completions",
-            headers={"Authorization": f"Bearer {self.api_key}"},
+            headers=self._auth_headers(),
             json=payload
         ) as resp:
             resp.raise_for_status()
@@ -187,11 +205,13 @@ class OpenAIClient:
                 finish_reason=finish_reason
             )
         except (json.JSONDecodeError, KeyError, IndexError, TypeError):
-            return None
-        else:
             if data_str:
                 from codeflow import debug
-                debug.log_error(ValueError(data_str), "Dropped malformed SSE chunk")
+                debug.log_error(
+                    ValueError(data_str),
+                    "Dropped malformed SSE chunk",
+                )
+            return None
     
     async def complete(
         self,
@@ -204,16 +224,20 @@ class OpenAIClient:
         if not model:
             raise ValueError("No model selected")
         
-        payload = {
+        payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
         }
+        for key, value in self.request_params.items():
+            if key in {"model", "messages", "stream", "tools"}:
+                continue
+            payload[key] = value
         if tools:
             payload["tools"] = tools
         
         resp = await self.client.post(
             f"{self.base_url}/v1/chat/completions",
-            headers={"Authorization": f"Bearer {self.api_key}"},
+            headers=self._auth_headers(),
             json=payload
         )
         resp.raise_for_status()
@@ -231,6 +255,7 @@ def _should_retry(exception: Exception, settings: RetrySettings) -> bool:
         httpx.ConnectError,
         httpx.ReadError,
         httpx.WriteError,
+        httpx.RemoteProtocolError,
     )):
         return True
     if isinstance(exception, httpx.HTTPStatusError):

@@ -216,6 +216,10 @@ class ModelSettings(BaseModel):
     base_url: str = "https://api.openai.com/v1"
     api_key: str = Field(default_factory=lambda: os.environ.get("OPENAI_API_KEY", ""))
     current_model: str = ""
+    # Extra request parameters forwarded to /chat/completions (e.g. temperature,
+    # top_p, max_tokens, stop, presence_penalty). Reserved core fields
+    # (model, messages, stream, tools) are ignored.
+    request_params: dict = Field(default_factory=dict)
 
 
 class AgentSettings(BaseModel):
@@ -233,7 +237,7 @@ class AgentSettings(BaseModel):
 
 class RetrySettings(BaseModel):
     """Retry configuration for API calls"""
-    max_attempts: int = 10
+    max_attempts: int = 5
     initial_wait: float = 1.0
     max_wait: float = 60.0
     jitter: float = 5.0
@@ -290,6 +294,10 @@ model:
   base_url: https://api.openai.com/v1
   api_key: ${OPENAI_API_KEY}
   current_model: ""
+  # Extra parameters forwarded to /chat/completions (optional)
+  # request_params:
+  #   temperature: 0
+  #   max_tokens: 8192
 
 agent:
   # Fallback max context tokens when model is not in built-in mapping
@@ -314,7 +322,7 @@ subagent:
   default_timeout: 300
 
 retry:
-  max_attempts: 10
+  max_attempts: 5
   initial_wait: 1.0
   max_wait: 60.0
   jitter: 5.0

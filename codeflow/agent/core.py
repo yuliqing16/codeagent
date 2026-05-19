@@ -2,6 +2,7 @@
 
 import json
 import time
+import asyncio
 from typing import AsyncIterator, Optional, Callable
 from codeflow.agent.context import ContextManager
 from codeflow.model.client import OpenAIClient, StreamChunk
@@ -9,7 +10,11 @@ from codeflow.tools.registry import ToolRegistry
 from codeflow.skills.base import Skill
 from codeflow.skills.loader import SkillLoader
 from codeflow.agent.subagent import SubAgent, SubAgentConfig
-from codeflow.agent.tool_execution import aggregate_tool_call_chunks, parse_tool_arguments
+from codeflow.agent.tool_execution import (
+    aggregate_tool_call_chunks,
+    parse_tool_arguments,
+    run_tool,
+)
 from codeflow.collaboration import (
     CollaborationMode,
     get_mode_allowed_tools,
@@ -21,7 +26,7 @@ from codeflow import debug
 class Agent:
     """Main agent orchestrating LLM, tools, and context"""
 
-    MAX_TOOL_TURNS = 200
+    MAX_TOOL_TURNS = 50
 
     def __init__(
         self,
@@ -151,24 +156,32 @@ class Agent:
             )
             
             chunk_tool_calls_collected: list[dict] = []
-            
+            ordered_tool_calls: list[dict] = []
+
             full_content = ""
             full_reasoning = ""
             is_tool_turn = False
-            
+            cancelled_mid_stream = False
+
             async for chunk in self.model_client.stream(messages, tools=tool_specs):
+                # Honor cancellation as soon as the user requests it so long
+                # streaming responses stop immediately.
+                if self._cancelled:
+                    cancelled_mid_stream = True
+                    break
+
                 # Stream reasoning content (thinking)
                 if chunk.reasoning_content:
                     full_reasoning += chunk.reasoning_content
                     yield chunk
-                
+
                 # Stream content
                 if chunk.content:
                     full_content += chunk.content
                     if self.on_stream:
                         self.on_stream(chunk.content)
                     yield chunk
-                
+
                 # Handle tool calls in chunks
                 chunk_tool_calls = chunk.tool_calls or ([chunk.tool_call] if chunk.tool_call else [])
                 if chunk_tool_calls:
@@ -178,7 +191,15 @@ class Agent:
                 if chunk.finish_reason == "tool_calls":
                     is_tool_turn = True
 
-                ordered_tool_calls = aggregate_tool_call_chunks(chunk_tool_calls_collected)
+            ordered_tool_calls = aggregate_tool_call_chunks(chunk_tool_calls_collected)
+
+            if cancelled_mid_stream:
+                # Persist any partial assistant content so context stays consistent.
+                if full_content:
+                    self.context.add_message("assistant", full_content)
+                yield StreamChunk(content="\n[Operation cancelled]", finish_reason="cancelled")
+                self._cancelled = False
+                return
 
             if is_tool_turn:
                 if not ordered_tool_calls:
@@ -203,16 +224,21 @@ class Agent:
                     tool_calls=tool_call_objs
                 )
 
-                # 2. Execute all tool calls
-                for tc in ordered_tool_calls:
-                    result = await self._execute_tool(tc, allowed_tools=allowed_tool_names)
+                # 2. Execute all tool calls concurrently while preserving the
+                # ordering of the resulting tool messages so that tool_call_ids
+                # line up with the assistant message.
+                results = await asyncio.gather(
+                    *(
+                        self._execute_tool(tc, allowed_tools=allowed_tool_names)
+                        for tc in ordered_tool_calls
+                    )
+                )
+                for tc, result in zip(ordered_tool_calls, results):
                     self.context.add_message(
                         role="tool",
                         content=result,
-                        tool_call_id=tc["id"]
+                        tool_call_id=tc["id"],
                     )
-                    if self._cancelled:
-                        break
 
                 # Auto-prune after tool execution if context is getting full
                 if self._auto_compress and self.context.should_warn_compression():
@@ -237,65 +263,15 @@ class Agent:
         tool_call: dict,
         allowed_tools: Optional[set[str]] = None,
     ) -> str:
-        """Execute a tool call and return result"""
-        name = tool_call.get("name")
-        args_str = tool_call.get("arguments", "{}")
-        call_id = tool_call.get("id", f"{name}-{time.time()}")
-
-        if allowed_tools is not None and name not in allowed_tools:
-            return f"Error: Tool '{name}' is not allowed for this request"
-        
-        args, parse_error = parse_tool_arguments(name, args_str)
-        if parse_error:
-            debug.log_error(ValueError(parse_error), f"Failed to parse tool arguments for {name}")
-            return parse_error
-        
-        tool = self.tools.get(name)
-        if not tool:
-            return f"Error: Unknown tool: {name}"
-        
-        # Log tool call
-        debug.log_tool_call(name, args, call_id)
-        
-        # Call on_tool_start callback
-        if self.on_tool_start:
-            try:
-                self.on_tool_start(name, args, call_id)
-            except Exception as e:
-                debug.log_error(e, f"Error in on_tool_start callback for {name}")
-        
-        # Keep legacy callback for backward compatibility
-        if self.on_tool_call:
-            try:
-                self.on_tool_call(name, args)
-            except Exception as e:
-                debug.log_error(e, f"Error in on_tool_call callback for {name}")
-        
-        if not isinstance(args, dict):
-            return f"Error: Tool arguments must be a JSON object, got {type(args).__name__}"
-
-        # Measure execution time
-        start_time = time.perf_counter()
-        try:
-            result = await tool.execute(**args)
-            if result is None:
-                result = ""
-        except Exception as e:
-            debug.log_error(e, f"Error executing tool {name}")
-            result = f"Error: {type(e).__name__}: {str(e)}"
-        elapsed_ms = (time.perf_counter() - start_time) * 1000
-        
-        # Log tool result
-        debug.log_tool_result(name, result, elapsed_ms, call_id)
-        
-        # Call on_tool_end callback
-        if self.on_tool_end:
-            try:
-                self.on_tool_end(name, result, elapsed_ms, call_id)
-            except Exception as e:
-                debug.log_error(e, f"Error in on_tool_end callback for {name}")
-        
-        return result
+        """Execute a tool call and return result via the shared helper."""
+        return await run_tool(
+            tool_call=tool_call,
+            tool_registry=self.tools,
+            allowed_tools=allowed_tools,
+            on_tool_start=self.on_tool_start,
+            on_tool_end=self.on_tool_end,
+            on_tool_call=self.on_tool_call,
+        )
     
     async def run_task(
         self,
@@ -344,25 +320,34 @@ class Agent:
                 on_tool_end=self.on_tool_end,
             )
             
-            # Record stats for subagent execution
+            result = await subagent.run(input_text)
+
+            # Record stats using the subagent's own context counts so the
+            # numbers reflect what the subagent actually sent / received.
             stats = get_stats()
             stats.start_api_call()
-            input_tokens = self.context.count_tokens()
-            
-            result = await subagent.run(input_text)
-            
-            # Record completion stats
-            output_tokens = len(self.context.system_layer._encoder.encode(result.content)) if result.content else 0
+            input_tokens = subagent.context.count_tokens()
+            output_tokens = (
+                len(subagent.context.system_layer._encoder.encode(result.content))
+                if result.content
+                else 0
+            )
             stats.end_api_call(
                 model_name=self.model_client.current_model or "unknown",
                 input_tokens=input_tokens,
-                output_tokens=output_tokens
+                output_tokens=output_tokens,
             )
             
             return result.content if result.success else f"Error: {result.error}"
         else:
-            # Inject prompt directly
-            self.context.add_system_overlay(skill.get_system_prompt(input=input_text))
+            # Inject prompt directly. We tag the overlay by skill name so a
+            # subsequent activation of the same skill replaces the previous
+            # injection rather than stacking up another copy in the system
+            # prompt block.
+            self.context.add_system_overlay(
+                skill.get_system_prompt(input=input_text),
+                tag=f"skill:{skill_name}",
+            )
             return "Skill prompt injected into context"
     
     def list_skills(self) -> list[str]:

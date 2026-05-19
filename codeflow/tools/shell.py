@@ -28,7 +28,11 @@ Important notes:
  - Commands run in a fresh shell invocation, not a persistent shell session.
  - NEVER update the git config.
  - DO NOT push to the remote repository unless the user explicitly asks.
- - If there are no changes to commit, do not create an empty commit."""
+ - If there are no changes to commit, do not create an empty commit.
+
+Output format:
+ - stdout, then optionally an "--- stderr ---" section, then a final "--- exit code: <N> ---" line.
+ - Treat any non-zero exit code as failure even if stdout looks normal."""
 
     parameters = {
         "type": "object",
@@ -39,7 +43,7 @@ Important notes:
             },
             "timeout": {
                 "type": "number",
-                "description": "Optional timeout in milliseconds (max 600000)"
+                "description": "Optional timeout in MILLISECONDS (capped at 600000 = 10min). Pass 30000 for 30s."
             },
             "description": {
                 "type": "string",
@@ -137,16 +141,17 @@ Important notes:
                 await proc.wait()
                 return f"Error: Command timed out after {timeout_seconds}s"
 
-            output = []
-            if stdout:
-                output.append(stdout.decode("utf-8", errors="replace"))
-            if stderr:
-                output.append(stderr.decode("utf-8", errors="replace"))
+            stdout_text = stdout.decode("utf-8", errors="replace") if stdout else ""
+            stderr_text = stderr.decode("utf-8", errors="replace") if stderr else ""
+            return_code = proc.returncode if proc.returncode is not None else -1
 
-            result = "\n".join(output).strip()
-            if not result:
-                result = f"(exit code: {proc.returncode})"
-            return result
+            sections = []
+            if stdout_text.strip():
+                sections.append(stdout_text.rstrip())
+            if stderr_text.strip():
+                sections.append(f"--- stderr ---\n{stderr_text.rstrip()}")
+            sections.append(f"--- exit code: {return_code} ---")
+            return "\n".join(sections)
         except Exception as exc:
             return f"Error executing command: {exc}"
 

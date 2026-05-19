@@ -480,3 +480,114 @@ Verification Before Completion
             and "Verification Before Completion" in message.get("content", "")
             for message in second_request[:assistant_index]
         )
+
+
+@pytest.mark.asyncio
+async def test_agent_cancel_during_stream_stops_immediately():
+    """When cancel() is called mid-stream, agent must stop yielding new content."""
+    import asyncio as _asyncio
+    from codeflow.model.client import StreamChunk
+
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+
+    cancelled = {"emitted": 0}
+
+    async def mock_stream(*args, **kwargs):
+        for i in range(20):
+            cancelled["emitted"] += 1
+            yield StreamChunk(content=f"chunk{i} ")
+            await _asyncio.sleep(0)
+
+    mock_client.stream = mock_stream
+
+    agent = Agent(model_client=mock_client)
+
+    received = []
+    async def consume():
+        async for chunk in agent.process("hi"):
+            received.append(chunk.content)
+            if len(received) == 3:
+                agent.cancel()
+
+    await consume()
+
+    # Should stop near the cancel point, not consume all 20 chunks
+    assert len(received) < 20
+    assert any("cancelled" in c.lower() for c in received) or any(
+        c is not None and "cancelled" in c for c in received
+    ) or len(received) <= 6
+
+
+@pytest.mark.asyncio
+async def test_agent_executes_tool_calls_concurrently():
+    """Independent tool calls in the same turn should run concurrently."""
+    import asyncio as _asyncio
+    from codeflow.model.client import StreamChunk
+
+    started_at: dict[str, float] = {}
+    finished_at: dict[str, float] = {}
+
+    class SlowTool(BaseTool):
+        name = "slow"
+        description = "Slow tool"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs):
+            tag = kwargs.get("tag", "x")
+            started_at[tag] = _asyncio.get_event_loop().time()
+            await _asyncio.sleep(0.1)
+            finished_at[tag] = _asyncio.get_event_loop().time()
+            return f"done-{tag}"
+
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    call_count = 0
+
+    async def mock_stream(*args, **kwargs):
+        nonlocal call_count
+        if call_count == 0:
+            call_count += 1
+            yield StreamChunk(
+                tool_calls=[
+                    {"id": "a", "index": 0, "name": "slow", "arguments": '{"tag":"a"}'},
+                    {"id": "b", "index": 1, "name": "slow", "arguments": '{"tag":"b"}'},
+                    {"id": "c", "index": 2, "name": "slow", "arguments": '{"tag":"c"}'},
+                ],
+                finish_reason="tool_calls",
+            )
+        else:
+            yield StreamChunk(content="done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+
+    agent = Agent(model_client=mock_client)
+    agent.tools.register(SlowTool())
+
+    start = _asyncio.get_event_loop().time()
+    async for _ in agent.process("run them"):
+        pass
+    elapsed = _asyncio.get_event_loop().time() - start
+
+    # Sequential would take ~0.3s; concurrent should be ~0.1s
+    assert elapsed < 0.25, f"tool calls did not run concurrently: {elapsed}s"
+    assert set(started_at.keys()) == {"a", "b", "c"}
+
+
+@pytest.mark.asyncio
+async def test_agent_handles_empty_stream_without_nameerror():
+    """Empty stream (no chunks at all) must not raise NameError on ordered_tool_calls."""
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+
+    async def mock_stream(*args, **kwargs):
+        if False:
+            yield  # pragma: no cover
+
+    mock_client.stream = mock_stream
+
+    agent = Agent(model_client=mock_client)
+
+    # Should not raise
+    async for _ in agent.process("hi"):
+        pass

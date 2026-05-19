@@ -335,3 +335,104 @@ def test_create_bridge_summary():
     bridge = subagent.create_bridge_summary()
     assert "test-task" in bridge
     assert "Read" in bridge
+
+
+# ──────────────────────────────────────────────────────────
+# Newly added invariants
+# ──────────────────────────────────────────────────────────
+
+import pytest as _pytest
+
+
+def test_system_overlay_dedup_by_tag_replaces_previous():
+    from codeflow.agent.context import ContextManager
+
+    ctx = ContextManager()
+    ctx.add_system_overlay("first", tag="skill:test")
+    ctx.add_system_overlay("second", tag="skill:test")
+
+    assert "second" in ctx.system_overlays
+    assert "first" not in ctx.system_overlays
+
+
+def test_system_overlay_clear_by_tag():
+    from codeflow.agent.context import ContextManager
+
+    ctx = ContextManager()
+    ctx.add_system_overlay("a", tag="skill:foo")
+    ctx.add_system_overlay("b", tag="skill:bar")
+    ctx.clear_system_overlay("skill:foo")
+
+    assert "b" in ctx.system_overlays
+    assert "a" not in ctx.system_overlays
+
+
+def test_prune_tool_outputs_invalidates_render_cache():
+    from codeflow.agent.context import ContextManager, ToolCall
+
+    ctx = ContextManager(max_tokens=10000)
+    # Old tool output that should be eligible for pruning. Use varied bytes
+    # so that the BPE tokenizer doesn't compress them into a few tokens.
+    big = " ".join(f"word{i}" for i in range(2000))
+    ctx.add_message("assistant", tool_calls=[ToolCall(id="1", name="t", arguments="{}")])
+    ctx.add_message("tool", content=big, tool_call_id="1")
+    # Recent messages forming the protected tail
+    for i in range(5):
+        ctx.add_message("user", f"q{i}")
+        ctx.add_message("assistant", f"a{i}")
+
+    # Warm the rendered-tokens cache so we can assert it gets invalidated.
+    cache_before = ctx.count_rendered_tokens()
+    assert ctx._rendered_tokens_cache == cache_before
+
+    raw_before = ctx.count_tokens()
+    # Force the protected tail to be tiny so the big tool message is pruned.
+    pruned = ctx.prune_tool_outputs(protect_tokens=20, min_prune_tokens=100)
+    raw_after = ctx.count_tokens()
+
+    assert pruned > 0
+    assert raw_after < raw_before
+    # Cache must have been invalidated by prune_tool_outputs.
+    assert ctx._rendered_tokens_cache is None
+
+
+@_pytest.mark.asyncio
+async def test_auto_compress_invalidates_render_cache():
+    from codeflow.agent.context import ContextManager
+
+    ctx = ContextManager()
+    for i in range(20):
+        ctx.add_message("user", f"msg-{i}")
+        ctx.add_message("assistant", f"resp-{i}")
+
+    class FakeClient:
+        async def complete(self, messages):
+            return "summary text"
+
+    before = ctx.count_rendered_tokens()
+    summary = await ctx.auto_compress(FakeClient(), add_continue_prompt=False)
+    assert summary
+    after = ctx.count_rendered_tokens()
+    # cache must reflect new state, not the pre-compress total
+    assert after != before
+
+
+def test_pruned_backups_field_removed_or_unused():
+    """We do not want a dead in-memory dict that grows forever."""
+    from codeflow.agent.context import ContextManager
+
+    ctx = ContextManager()
+    # Either the field doesn't exist anymore, or it must be ALWAYS empty
+    # because we don't restore from it anywhere.
+    backups = getattr(ctx, "_pruned_backups", None)
+    assert backups is None or backups == {}
+
+
+def test_system_var_substitution_does_not_eat_dollar_brace_in_values():
+    """A value containing '${' must survive substitution intact."""
+    from codeflow.agent.context import SystemLayer
+
+    layer = SystemLayer("hello ${path}")
+    layer.update_vars({"path": "/tmp/${KEEP}/end"})
+    rendered = layer.render()[0]["content"]
+    assert rendered == "hello /tmp/${KEEP}/end"

@@ -48,7 +48,7 @@ def test_retry_settings_defaults():
     from codeflow.config.settings import RetrySettings
     
     settings = RetrySettings()
-    assert settings.max_attempts == 10
+    assert settings.max_attempts == 5
     assert settings.initial_wait == 1.0
     assert settings.max_wait == 60.0
     assert settings.jitter == 5.0
@@ -64,7 +64,7 @@ def test_settings_includes_retry():
     
     settings = Settings()
     assert hasattr(settings, 'retry')
-    assert settings.retry.max_attempts == 10
+    assert settings.retry.max_attempts == 5
 
 
 def test_save_settings():

@@ -6,7 +6,11 @@ from typing import Optional, Callable, Any
 from codeflow.model.client import OpenAIClient, StreamChunk
 from codeflow.tools.registry import ToolRegistry
 from codeflow.agent.context import ContextManager
-from codeflow.agent.tool_execution import aggregate_tool_call_chunks, parse_tool_arguments
+from codeflow.agent.tool_execution import (
+    aggregate_tool_call_chunks,
+    parse_tool_arguments,
+    run_tool,
+)
 
 
 @dataclass
@@ -131,6 +135,14 @@ class SubAgent:
         self.context.add_message("user", input_text)
 
         for _turn in range(self.config.max_turns):
+            # Auto-compress so long subagent runs don't blow the context window.
+            try:
+                if self.context.should_compress():
+                    await self.context.auto_compress(self.model_client)
+            except Exception as exc:  # pragma: no cover
+                from codeflow import debug
+                debug.log_error(exc, "SubAgent auto-compress failed")
+
             messages = self.context.build_messages()
             tools = self._get_tools()
 
@@ -168,11 +180,25 @@ class SubAgent:
                 ]
                 self.context.add_message(role="assistant", content=full_content or None, tool_calls=tool_call_objs)
 
-                for tc in ordered_tool_calls:
+                allowed = (
+                    set(self.config.tools)
+                    if self.config.tools is not None
+                    else None
+                )
+
+                async def _run_one(tc):
                     if self.on_progress:
                         self.on_progress(self.task_id, f"tool: {tc['name']}")
+                    return await run_tool(
+                        tool_call=tc,
+                        tool_registry=self.tool_registry,
+                        allowed_tools=allowed,
+                        on_tool_start=self.on_tool_start,
+                        on_tool_end=self.on_tool_end,
+                    )
 
-                    result = await self._execute_tool(tc)
+                results = await asyncio.gather(*[_run_one(tc) for tc in ordered_tool_calls])
+                for tc, result in zip(ordered_tool_calls, results):
                     self.context.add_message(role="tool", content=result, tool_call_id=tc["id"])
                 continue
 
@@ -186,56 +212,19 @@ class SubAgent:
         return SubAgentResult(task_id=self.task_id, content="", success=False, error="Max turns reached")
     
     async def _execute_tool(self, tool_call: dict) -> str:
-        """Execute a tool call"""
-        import json
-        import time
-        from codeflow import debug
-        
-        name = tool_call.get("name")
-        args_str = tool_call.get("arguments", "{}")
-        call_id = tool_call.get("id", f"{name}-{time.time()}")
-
-        if self.config.tools is not None and name not in set(self.config.tools):
-            return f"Error: Tool '{name}' is not allowed for this subagent"
-         
-        args, parse_error = parse_tool_arguments(name, args_str)
-        if parse_error:
-            debug.log_error(ValueError(parse_error), f"Failed to parse tool arguments for {name}")
-            return parse_error
-
-        if not isinstance(args, dict):
-            return f"Error: Tool arguments must be a JSON object, got {type(args).__name__}"
-
-        tool = self.tool_registry.get(name)
-        if not tool:
-            return f"Error: Unknown tool: {name}"
-        
-        # Call on_tool_start callback
-        if self.on_tool_start:
-            try:
-                self.on_tool_start(name, args, call_id)
-            except Exception as e:
-                debug.log_error(e, f"Error in on_tool_start callback for {name}")
-        
-        # Measure execution time
-        start_time = time.perf_counter()
-        try:
-            result = await tool.execute(**args)
-            if result is None:
-                result = ""
-        except Exception as e:
-            debug.log_error(e, f"Error executing tool {name}")
-            result = f"Error: {type(e).__name__}: {str(e)}"
-        elapsed_ms = (time.perf_counter() - start_time) * 1000
-        
-        # Call on_tool_end callback
-        if self.on_tool_end:
-            try:
-                self.on_tool_end(name, result, elapsed_ms, call_id)
-            except Exception as e:
-                debug.log_error(e, f"Error in on_tool_end callback for {name}")
-        
-        return result
+        """Execute a tool call via the shared helper (kept for back-compat)."""
+        allowed = (
+            set(self.config.tools)
+            if self.config.tools is not None
+            else None
+        )
+        return await run_tool(
+            tool_call=tool_call,
+            tool_registry=self.tool_registry,
+            allowed_tools=allowed,
+            on_tool_start=self.on_tool_start,
+            on_tool_end=self.on_tool_end,
+        )
 
 
 class SubAgentManager:

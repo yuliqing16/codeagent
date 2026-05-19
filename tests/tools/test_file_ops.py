@@ -118,3 +118,238 @@ async def test_ls_lists_without_emoji_and_respects_ignore(tmp_path: Path):
     result = await tool.execute(path=str(tmp_path), ignore=["*.log"])
 
     assert result.splitlines() == ["folder/", "keep.txt"]
+
+
+# ──────────────────────────────────────────────────────────
+# EditTool tests
+# ──────────────────────────────────────────────────────────
+
+import pytest as _pytest
+
+
+@_pytest.mark.asyncio
+async def test_edit_replaces_unique_string(tmp_path: Path):
+    from codeflow.tools.file_ops import EditTool, FileReadTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("def foo():\n    return 1\n")
+
+    read = FileReadTool(workspace_root=tmp_path)
+    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
+    await read.execute(file_path=str(file_path))
+
+    result = await edit.execute(
+        file_path=str(file_path),
+        old_string="return 1",
+        new_string="return 2",
+    )
+    assert "Success" in result or "Edited" in result
+    assert file_path.read_text() == "def foo():\n    return 2\n"
+
+
+@_pytest.mark.asyncio
+async def test_edit_requires_prior_read(tmp_path: Path):
+    from codeflow.tools.file_ops import EditTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("hello")
+
+    edit = EditTool(workspace_root=tmp_path)
+    result = await edit.execute(
+        file_path=str(file_path),
+        old_string="hello",
+        new_string="hi",
+    )
+    assert "Read tool first" in result
+    assert file_path.read_text() == "hello"
+
+
+@_pytest.mark.asyncio
+async def test_edit_rejects_ambiguous_match(tmp_path: Path):
+    from codeflow.tools.file_ops import EditTool, FileReadTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("x = 1\nx = 1\n")
+
+    read = FileReadTool(workspace_root=tmp_path)
+    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
+    await read.execute(file_path=str(file_path))
+
+    result = await edit.execute(
+        file_path=str(file_path),
+        old_string="x = 1",
+        new_string="x = 2",
+    )
+    assert "appears" in result or "multiple" in result.lower()
+    assert file_path.read_text() == "x = 1\nx = 1\n"
+
+
+@_pytest.mark.asyncio
+async def test_edit_replace_all(tmp_path: Path):
+    from codeflow.tools.file_ops import EditTool, FileReadTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("x = 1\nx = 1\n")
+
+    read = FileReadTool(workspace_root=tmp_path)
+    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
+    await read.execute(file_path=str(file_path))
+
+    result = await edit.execute(
+        file_path=str(file_path),
+        old_string="x = 1",
+        new_string="x = 2",
+        replace_all=True,
+    )
+    assert "Success" in result or "Edited" in result
+    assert file_path.read_text() == "x = 2\nx = 2\n"
+
+
+@_pytest.mark.asyncio
+async def test_edit_old_string_not_found(tmp_path: Path):
+    from codeflow.tools.file_ops import EditTool, FileReadTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("hello\n")
+
+    read = FileReadTool(workspace_root=tmp_path)
+    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
+    await read.execute(file_path=str(file_path))
+
+    result = await edit.execute(
+        file_path=str(file_path),
+        old_string="not there",
+        new_string="x",
+    )
+    assert "not found" in result.lower()
+
+
+@_pytest.mark.asyncio
+async def test_edit_no_op_rejected(tmp_path: Path):
+    from codeflow.tools.file_ops import EditTool, FileReadTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("hello\n")
+
+    read = FileReadTool(workspace_root=tmp_path)
+    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
+    await read.execute(file_path=str(file_path))
+
+    result = await edit.execute(
+        file_path=str(file_path),
+        old_string="hello",
+        new_string="hello",
+    )
+    assert "must differ" in result.lower() or "no-op" in result.lower()
+
+
+@_pytest.mark.asyncio
+async def test_multi_edit_applies_in_order(tmp_path: Path):
+    from codeflow.tools.file_ops import MultiEditTool, FileReadTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("a\nb\nc\n")
+
+    read = FileReadTool(workspace_root=tmp_path)
+    multi = MultiEditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
+    await read.execute(file_path=str(file_path))
+
+    result = await multi.execute(
+        file_path=str(file_path),
+        edits=[
+            {"old_string": "a", "new_string": "A"},
+            {"old_string": "b", "new_string": "B"},
+        ],
+    )
+    assert "Success" in result or "Edited" in result
+    assert file_path.read_text() == "A\nB\nc\n"
+
+
+@_pytest.mark.asyncio
+async def test_multi_edit_atomic_on_failure(tmp_path: Path):
+    from codeflow.tools.file_ops import MultiEditTool, FileReadTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("a\nb\nc\n")
+
+    read = FileReadTool(workspace_root=tmp_path)
+    multi = MultiEditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
+    await read.execute(file_path=str(file_path))
+
+    result = await multi.execute(
+        file_path=str(file_path),
+        edits=[
+            {"old_string": "a", "new_string": "A"},
+            {"old_string": "missing", "new_string": "X"},
+        ],
+    )
+    assert "Error" in result or "not found" in result.lower()
+    assert file_path.read_text() == "a\nb\nc\n"  # unchanged
+
+
+# ──────────────────────────────────────────────────────────
+# Read large-file safety
+# ──────────────────────────────────────────────────────────
+
+
+@_pytest.mark.asyncio
+async def test_read_default_limit_2000_lines(tmp_path: Path):
+    from codeflow.tools.file_ops import FileReadTool
+
+    file_path = tmp_path / "big.txt"
+    file_path.write_text("\n".join(str(i) for i in range(5000)) + "\n")
+
+    tool = FileReadTool(workspace_root=tmp_path)
+    result = await tool.execute(file_path=str(file_path))
+    lines = result.splitlines()
+    # 2000 numbered lines + a trailing "... (X more lines ...)" hint
+    numbered = [ln for ln in lines if ln[:5].split(":", 1)[0].isdigit()]
+    assert len(numbered) == 2000
+    assert numbered[0] == "1: 0"
+    assert numbered[-1] == "2000: 1999"
+    assert any("more lines" in ln for ln in lines)
+
+
+@_pytest.mark.asyncio
+async def test_read_detects_binary_file(tmp_path: Path):
+    from codeflow.tools.file_ops import FileReadTool
+
+    file_path = tmp_path / "data.bin"
+    file_path.write_bytes(b"\x00\x01\x02\x03binary\x00\xff")
+
+    tool = FileReadTool(workspace_root=tmp_path)
+    result = await tool.execute(file_path=str(file_path))
+    assert "binary" in result.lower()
+
+
+# ──────────────────────────────────────────────────────────
+# Write mtime guard
+# ──────────────────────────────────────────────────────────
+
+
+@_pytest.mark.asyncio
+async def test_write_detects_external_modification(tmp_path: Path):
+    from codeflow.tools.file_ops import FileReadTool, FileWriteTool
+    import os
+    import time
+
+    file_path = tmp_path / "f.txt"
+    file_path.write_text("v1")
+
+    read = FileReadTool(workspace_root=tmp_path)
+    write = FileWriteTool(
+        workspace_root=tmp_path,
+        read_tracker=read.read_tracker,
+        read_mtimes=read.read_mtimes,
+    )
+    await read.execute(file_path=str(file_path))
+
+    # external modification with newer mtime
+    time.sleep(0.01)
+    file_path.write_text("v2 external")
+    new_time = time.time() + 5
+    os.utime(file_path, (new_time, new_time))
+
+    result = await write.execute(file_path=str(file_path), content="v3 from agent")
+    assert "modified" in result.lower() or "external" in result.lower()
+    assert file_path.read_text() == "v2 external"

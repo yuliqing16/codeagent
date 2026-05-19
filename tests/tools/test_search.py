@@ -74,3 +74,165 @@ async def test_grep_count_mode_reports_match_counts(tmp_path: Path):
     result = await tool.execute(pattern="token", path=str(tmp_path), output_mode="count")
 
     assert result.splitlines() == [f"{file_path}:2"]
+
+
+# ──────────────────────────────────────────────────────────
+# WebFetchTool cache + WebSearchTool domain filtering
+# ──────────────────────────────────────────────────────────
+
+import pytest as _pytest
+
+
+@_pytest.mark.asyncio
+async def test_web_fetch_cache_returns_cached_on_second_call():
+    from codeflow.tools.web import WebFetchTool
+    import unittest.mock as _mock
+
+    call_count = {"n": 0}
+
+    class _Resp:
+        status = 200
+        async def text(self): return "<html><body>hello world</body></html>"
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    class _Session:
+        def get(self, *a, **kw):
+            call_count["n"] += 1
+            return _Resp()
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    tool = WebFetchTool(cache_ttl_seconds=60)
+    fake_aiohttp = _mock.MagicMock()
+    fake_aiohttp.ClientSession.return_value = _Session()
+    fake_aiohttp.ClientTimeout = type("T", (), {"__init__": lambda s, **kw: None})
+    with _mock.patch("codeflow.tools.web._aiohttp", fake_aiohttp), \
+         _mock.patch("codeflow.tools.web._WEB_DEPS_AVAILABLE", True), \
+         _mock.patch("codeflow.tools.web._html2text", lambda c: c):
+        r1 = await tool.execute(url="https://example.com/page")
+        r2 = await tool.execute(url="https://example.com/page")
+
+    assert "hello world" in r1
+    assert r1 == r2
+    assert call_count["n"] == 1
+
+
+@_pytest.mark.asyncio
+async def test_web_fetch_cache_expired_refetches():
+    from codeflow.tools.web import WebFetchTool
+    import unittest.mock as _mock
+    import time
+
+    call_count = {"n": 0}
+
+    class _Resp:
+        status = 200
+        async def text(self): return "<p>content</p>"
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    class _Session:
+        def get(self, *a, **kw):
+            call_count["n"] += 1
+            return _Resp()
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    tool = WebFetchTool(cache_ttl_seconds=0)
+    fake_aiohttp = _mock.MagicMock()
+    fake_aiohttp.ClientSession.return_value = _Session()
+    fake_aiohttp.ClientTimeout = type("T", (), {"__init__": lambda s, **kw: None})
+    with _mock.patch("codeflow.tools.web._aiohttp", fake_aiohttp), \
+         _mock.patch("codeflow.tools.web._WEB_DEPS_AVAILABLE", True), \
+         _mock.patch("codeflow.tools.web._html2text", lambda c: c):
+        await tool.execute(url="https://example.com/p2")
+        time.sleep(0.01)
+        await tool.execute(url="https://example.com/p2")
+
+    assert call_count["n"] == 2
+
+
+@_pytest.mark.asyncio
+async def test_web_search_filters_allowed_domains():
+    from codeflow.tools.web import WebSearchTool
+    import os
+
+    os.environ["GOOGLE_SEARCH_API_KEY"] = "fake"
+    os.environ["GOOGLE_SEARCH_ENGINE_ID"] = "fake"
+
+    import aiohttp
+
+    class MockResponse:
+        status = 200
+        async def json(self):
+            return {
+                "items": [
+                    {"title": "Good", "link": "https://allowed.com/a", "snippet": "ok"},
+                    {"title": "Bad",  "link": "https://other.com/b",   "snippet": "no"},
+                ]
+            }
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    class MockSession:
+        def get(self, *a, **kw): return MockResponse()
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    import unittest.mock as _mock
+    tool = WebSearchTool()
+    fake_aiohttp = _mock.MagicMock()
+    fake_aiohttp.ClientSession.return_value = MockSession()
+    fake_aiohttp.ClientTimeout = type("T", (), {"__init__": lambda s, **kw: None})
+    with _mock.patch("codeflow.tools.web._aiohttp", fake_aiohttp), \
+         _mock.patch("codeflow.tools.web._WEB_DEPS_AVAILABLE", True):
+        result = await tool.execute(query="test", allowed_domains=["allowed.com"])
+
+    assert "allowed.com" in result
+    assert "other.com" not in result
+
+    del os.environ["GOOGLE_SEARCH_API_KEY"]
+    del os.environ["GOOGLE_SEARCH_ENGINE_ID"]
+
+
+@_pytest.mark.asyncio
+async def test_web_search_filters_blocked_domains():
+    from codeflow.tools.web import WebSearchTool
+    import os
+
+    os.environ["GOOGLE_SEARCH_API_KEY"] = "fake"
+    os.environ["GOOGLE_SEARCH_ENGINE_ID"] = "fake"
+
+    import unittest.mock as _mock
+
+    class MockResponse:
+        status = 200
+        async def json(self):
+            return {
+                "items": [
+                    {"title": "A", "link": "https://good.com/x", "snippet": "fine"},
+                    {"title": "B", "link": "https://bad.com/y",  "snippet": "nope"},
+                ]
+            }
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    class MockSession:
+        def get(self, *a, **kw): return MockResponse()
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    tool = WebSearchTool()
+    fake_aiohttp = _mock.MagicMock()
+    fake_aiohttp.ClientSession.return_value = MockSession()
+    fake_aiohttp.ClientTimeout = type("T", (), {"__init__": lambda s, **kw: None})
+    with _mock.patch("codeflow.tools.web._aiohttp", fake_aiohttp), \
+         _mock.patch("codeflow.tools.web._WEB_DEPS_AVAILABLE", True):
+        result = await tool.execute(query="test", blocked_domains=["bad.com"])
+
+    assert "good.com" in result
+    assert "bad.com" not in result
+
+    del os.environ["GOOGLE_SEARCH_API_KEY"]
+    del os.environ["GOOGLE_SEARCH_ENGINE_ID"]

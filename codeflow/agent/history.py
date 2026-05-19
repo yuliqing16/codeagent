@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional
 from dataclasses import dataclass, asdict
 from codeflow.config.paths import get_global_config_dir
+import threading
 
 
 @dataclass
@@ -49,6 +50,7 @@ class SessionManager:
         self.history_dir.mkdir(parents=True, exist_ok=True)
         self.max_sessions = max_sessions
         self._current_session: Optional[Session] = None
+        self._lock = threading.Lock()
     
     def _validate_session_id(self, session_id: str) -> bool:
         if not session_id:
@@ -103,8 +105,9 @@ class SessionManager:
                     break
         
         filepath = self.history_dir / f"{session.id}.json"
-        with open(filepath, "w") as f:
-            json.dump(asdict(session), f, indent=2)
+        with self._lock:
+            with open(filepath, "w") as f:
+                json.dump(asdict(session), f, indent=2)
     
     def load_session(self, session_id: str) -> Optional[Session]:
         """Load a session by ID"""

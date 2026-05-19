@@ -91,8 +91,10 @@ class SystemLayer(ContextLayer):
     def _get_rendered_prompt(self) -> str:
         text = self.prompt
         for k, v in self.dynamic_vars.items():
-            safe_v = v.replace("${", "")
-            text = text.replace(f"${{{k}}}", safe_v)
+            # Preserve any literal "${...}" sequences inside the value so that
+            # data such as paths or examples are not silently corrupted. We
+            # achieve this by doing a single in-place substitution per key.
+            text = text.replace(f"${{{k}}}", v)
         return text
 
     def count_tokens(self) -> int:
@@ -601,17 +603,19 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         self.project_layer = ProjectLayer()
         self.project_docs_layer = ProjectDocsLayer()
         self.conversation_layer = ConversationLayer()
-        self.system_overlays: list[str] = []
-        
+        # system_overlays maps an optional tag -> overlay content. Untagged
+        # overlays are tracked under the key None and accumulate as a list so
+        # ad-hoc additions still work, while tagged overlays (e.g. "skill:foo")
+        # replace any existing entry for the same tag and can be cleared.
+        self._system_overlays: list[tuple[Optional[str], str]] = []
+
         # Load default system prompt
         self.system_layer.set_prompt(self.SYSTEM_PROMPT)
 
-        self._pruned_backups: dict[int, str] = {}
         self._rendered_tokens_cache: Optional[int] = None
         self._recent_response_lengths: list[int] = []
         self._output_reserve_min = 2048
         self._output_reserve_max = 8192
-        self.last_overflow: Optional[str] = None
         self.last_overflow: Optional[str] = None
     
     def add_message(
@@ -654,11 +658,41 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         self._rendered_tokens_cache = None
         self.project_docs_layer.add_doc(name, content)
 
-    def add_system_overlay(self, content: str):
-        """Add a persistent system overlay outside conversation history."""
-        if content and content not in self.system_overlays:
+    def add_system_overlay(self, content: str, tag: Optional[str] = None):
+        """Add a persistent system overlay outside conversation history.
+
+        When `tag` is provided, any previous overlay with the same tag is
+        replaced. Untagged overlays are deduplicated by content.
+        """
+        if not content:
+            return
+        self._rendered_tokens_cache = None
+        if tag is not None:
+            # replace previous tagged entry, if any
+            self._system_overlays = [
+                (t, c) for (t, c) in self._system_overlays if t != tag
+            ]
+            self._system_overlays.append((tag, content))
+            return
+        if any(t is None and c == content for (t, c) in self._system_overlays):
+            return
+        self._system_overlays.append((None, content))
+
+    def clear_system_overlay(self, tag: str) -> bool:
+        """Remove the overlay associated with `tag` if present."""
+        before = len(self._system_overlays)
+        self._system_overlays = [
+            (t, c) for (t, c) in self._system_overlays if t != tag
+        ]
+        removed = len(self._system_overlays) != before
+        if removed:
             self._rendered_tokens_cache = None
-            self.system_overlays.append(content)
+        return removed
+
+    @property
+    def system_overlays(self) -> list[str]:
+        """Read-only view of the active overlay contents."""
+        return [c for (_, c) in self._system_overlays]
     
     def remove_file(self, path: str):
         """Remove a file from context"""
@@ -670,7 +704,7 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         self._rendered_tokens_cache = None
         self.conversation_layer.clear()
         self.project_layer.clear()
-        self.system_overlays.clear()
+        self._system_overlays.clear()
     
     def count_tokens(self) -> int:
         """Count total tokens in context"""
@@ -845,13 +879,17 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         if prunable_tokens < min_prune_tokens:
             return 0
         
-        # Replace tool result content with placeholder to save tokens
+        # Replace tool result content with placeholder to save tokens.
+        # We deliberately do NOT keep an in-memory backup: nothing in the
+        # codebase consumes one, and storing the original payload would defeat
+        # the purpose of pruning by holding the same bytes in another dict.
         for idx in prune_indices:
             msg = messages[idx]
             if msg.content and msg.content != "[Tool output pruned to save context]":
-                self._pruned_backups[idx] = msg.content
                 msg.content = "[Tool output pruned to save context]"
-        
+
+        # Force re-render so callers observe the smaller payload immediately.
+        self._rendered_tokens_cache = None
         return prunable_tokens
 
     def should_compress(self) -> bool:
@@ -1007,14 +1045,18 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
             self.conversation_layer.summary = f"{existing}\n\n{summary}"
         else:
             self.conversation_layer.summary = summary
-        
+
         # Prune old messages
         self.conversation_layer.prune_older_messages(len(to_summarize))
-        
+
+        # Render token cache must be invalidated so subsequent
+        # should_compress() / count_rendered_tokens() observe the new state.
+        self._rendered_tokens_cache = None
+
         # Add continue prompt (OpenCode style)
         if add_continue_prompt:
             self.add_message("user", CONTINUE_PROMPT)
-        
+
         return summary
 
     def compress(self, summary: str):
@@ -1026,6 +1068,7 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         self.conversation_layer.set_summary(summary)
         if len(self.conversation_layer.messages) > COMPRESS_RETAIN_COUNT:
             self.conversation_layer.messages = self.conversation_layer.messages[-COMPRESS_RETAIN_COUNT:]
+        self._rendered_tokens_cache = None
     
     # Delegate messages property for compatibility with tests
     @property
