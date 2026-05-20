@@ -148,9 +148,13 @@ class SubAgent:
 
             chunk_tool_calls_collected: list[dict] = []
             full_content = ""
+            full_reasoning = ""
             is_tool_turn = False
 
             async for chunk in self.model_client.stream(messages, tools=tools):
+                if chunk.reasoning_content:
+                    full_reasoning += chunk.reasoning_content
+
                 if chunk.content:
                     full_content += chunk.content
                     if self.on_stream:
@@ -178,7 +182,7 @@ class SubAgent:
                     )
                     for tc in ordered_tool_calls
                 ]
-                self.context.add_message(role="assistant", content=full_content or None, tool_calls=tool_call_objs)
+                self.context.add_message(role="assistant", content=full_content or None, tool_calls=tool_call_objs, reasoning_content=full_reasoning or None)
 
                 allowed = (
                     set(self.config.tools)

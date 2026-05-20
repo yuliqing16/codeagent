@@ -18,6 +18,7 @@ class SessionMessage:
     kind: str = "chat"
     tool_calls: Optional[list[dict]] = None
     tool_call_id: Optional[str] = None
+    reasoning_content: Optional[str] = None
 
 
 @dataclass
@@ -133,6 +134,7 @@ class SessionManager:
                         kind=m.get("kind", "chat"),
                         tool_calls=m.get("tool_calls"),
                         tool_call_id=m.get("tool_call_id"),
+                        reasoning_content=m.get("reasoning_content"),
                     )
                     for m in data.get("messages", [])
                 ],
@@ -195,6 +197,7 @@ class SessionManager:
         kind: str = "chat",
         tool_calls: Optional[list] = None,
         tool_call_id: Optional[str] = None,
+        reasoning_content: Optional[str] = None,
     ):
         """Add a message to current session"""
         if not self._current_session:
@@ -216,6 +219,7 @@ class SessionManager:
             kind=kind,
             tool_calls=serialized_tool_calls,
             tool_call_id=tool_call_id,
+            reasoning_content=reasoning_content,
         ))
 
     def set_summary(self, summary: str, detailed_summary: str = ""):
@@ -269,6 +273,7 @@ class SessionManager:
                     msg.content,
                     tool_calls=tool_calls,
                     tool_call_id=msg.tool_call_id,
+                    reasoning_content=getattr(msg, "reasoning_content", None),
                 )
             except TypeError as e:
                 if "unexpected keyword argument" not in str(e):

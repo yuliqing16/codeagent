@@ -221,7 +221,8 @@ class Agent:
                 self.context.add_message(
                     role="assistant",
                     content=full_content or None,
-                    tool_calls=tool_call_objs
+                    tool_calls=tool_call_objs,
+                    reasoning_content=full_reasoning or None,
                 )
 
                 # 2. Execute all tool calls concurrently while preserving the

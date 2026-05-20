@@ -41,6 +41,7 @@ class Message:
     content: Optional[str] = None
     tool_calls: Optional[list[ToolCall]] = None
     tool_call_id: Optional[str] = None  # For tool role messages
+    reasoning_content: Optional[str] = None  # For thinking/reasoning models
 
 
 @dataclass
@@ -340,9 +341,8 @@ class ConversationLayer(ContextLayer):
 
     def _msg_to_dict(self, msg: Message) -> Dict:
         if msg.role == "assistant" and msg.tool_calls:
-            return {
+            d: Dict = {
                 "role": "assistant",
-                "content": msg.content,
                 "tool_calls": [
                     {
                         "id": tc.id,
@@ -351,6 +351,15 @@ class ConversationLayer(ContextLayer):
                     } for tc in msg.tool_calls
                 ]
             }
+            # Only include content when non-empty — many OpenAI-compatible
+            # providers reject `content: null` on assistant+tool_calls messages.
+            if msg.content:
+                d["content"] = msg.content
+            # Some thinking-model API providers (e.g. DeepSeek proxies) require
+            # reasoning_content to be passed back verbatim on subsequent calls.
+            if msg.reasoning_content:
+                d["reasoning_content"] = msg.reasoning_content
+            return d
         elif msg.role == "tool":
             return {
                 "role": "tool",
@@ -623,7 +632,8 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
         role: str,
         content: Optional[str] = None,
         tool_calls: Optional[list[ToolCall]] = None,
-        tool_call_id: Optional[str] = None
+        tool_call_id: Optional[str] = None,
+        reasoning_content: Optional[str] = None,
     ):
         """Add a message to the conversation"""
         self._rendered_tokens_cache = None
@@ -631,7 +641,8 @@ assistant: Clients are marked as failed in the `connectToServer` function in src
             role=role,
             content=content,
             tool_calls=tool_calls,
-            tool_call_id=tool_call_id
+            tool_call_id=tool_call_id,
+            reasoning_content=reasoning_content,
         ))
 
     def record_response_length(self, token_count: int):

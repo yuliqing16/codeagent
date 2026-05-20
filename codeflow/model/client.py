@@ -124,7 +124,18 @@ class OpenAIClient:
             headers=self._auth_headers(),
             json=payload
         ) as resp:
-            resp.raise_for_status()
+            if resp.status_code >= 400:
+                error_body = (await resp.aread()).decode("utf-8", errors="replace")
+                from codeflow import debug
+                debug.log_error(
+                    httpx.HTTPStatusError(
+                        f"HTTP {resp.status_code}: {error_body}",
+                        request=resp.request,
+                        response=resp,
+                    ),
+                    f"API error {resp.status_code} on {self.base_url}/v1/chat/completions",
+                )
+                resp.raise_for_status()
             async for line in resp.aiter_lines():
                 if line.startswith("data: "):
                     data_str = line[6:]
