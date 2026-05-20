@@ -18,6 +18,10 @@ from codeflow.tools.search import GlobTool, GrepTool
 from codeflow.tools.shell import BashTool
 from codeflow.tools.todo import TodoWriteTool
 from codeflow.tools.web import WebFetchTool, WebSearchTool
+from codeflow.tools.monitor import BackgroundTaskManager, MonitorTool
+from codeflow.tools.agent_tool import AgentTool
+from codeflow.tools.question import AskUserQuestionTool
+from codeflow.tools.plan_mode import EnterPlanModeTool, ExitPlanModeTool
 
 
 @dataclass
@@ -70,6 +74,7 @@ def build_runtime(
     on_tool_end=None,
     on_subagent=None,
     on_context_compressed=None,
+    on_user_question=None,
 ) -> RuntimeComponents:
     model_client = OpenAIClient(
         base_url=settings.model.base_url,
@@ -83,6 +88,7 @@ def build_runtime(
     read_tracker: set[str] = set()
     read_mtimes: dict[str, float] = {}
     workspace_root = Path(cwd).resolve() if cwd else Path.cwd().resolve()
+    bg_manager = BackgroundTaskManager()
 
     tools.register(
         ReadTool(
@@ -118,6 +124,7 @@ def build_runtime(
             timeout_ms=settings.tools.shell.timeout * 1000,
             blocked_commands=settings.tools.shell.blocked_commands,
             workspace_root=workspace_root,
+            bg_manager=bg_manager,
         )
     )
     tools.register(GlobTool(workspace_root=workspace_root))
@@ -125,6 +132,7 @@ def build_runtime(
     tools.register(WebFetchTool())
     tools.register(WebSearchTool())
     tools.register(TodoWriteTool())
+    tools.register(MonitorTool(bg_manager=bg_manager))
 
     skills = SkillLoader()
     context = _configure_context(context or ContextManager(), settings)
@@ -139,7 +147,13 @@ def build_runtime(
         on_subagent=on_subagent,
         auto_compress=_bool(getattr(settings.agent, "auto_compress", None), True),
         on_context_compressed=on_context_compressed,
+        on_user_question=on_user_question,
     )
+
+    tools.register(AgentTool(agent))
+    tools.register(AskUserQuestionTool(on_user_question=on_user_question))
+    tools.register(EnterPlanModeTool(agent))
+    tools.register(ExitPlanModeTool(agent))
     load_project_docs_into_context(agent.context, cwd=str(workspace_root))
 
     return RuntimeComponents(model_client=model_client, tools=tools, skills=skills, agent=agent)

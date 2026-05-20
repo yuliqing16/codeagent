@@ -41,6 +41,7 @@ class Agent:
         on_subagent: Optional[Callable[[str, str], None]] = None,
         auto_compress: bool = True,
         on_context_compressed: Optional[Callable[[str], None]] = None,
+        on_user_question: Optional[Callable] = None,
     ):
         self.model_client = model_client
         self.context = context or ContextManager()
@@ -54,7 +55,9 @@ class Agent:
         self.on_subagent = on_subagent
         self._auto_compress = auto_compress
         self.on_context_compressed = on_context_compressed
+        self.on_user_question = on_user_question
         self._cancelled = False
+        self._pending_mode: Optional[CollaborationMode] = None
         
         # Update available skills in context
         skill_list = []
@@ -76,6 +79,10 @@ class Agent:
     def reset_cancel(self):
         """Reset cancellation state for new request"""
         self._cancelled = False
+
+    def set_collaboration_mode(self, mode: CollaborationMode) -> None:
+        """Set the collaboration mode for the next turn."""
+        self._pending_mode = mode
     
     async def process(
         self,
@@ -86,8 +93,11 @@ class Agent:
     ) -> AsyncIterator[StreamChunk]:
         """Process a user message with optional per-request overlays."""
         self._cancelled = False
-        
-        # Log user input
+
+        if self._pending_mode is not None:
+            collaboration_mode = self._pending_mode
+            self._pending_mode = None
+
         debug.log_user_input(user_input)
         
         self.context.add_message("user", user_input)

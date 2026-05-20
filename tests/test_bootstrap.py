@@ -27,10 +27,15 @@ def test_build_runtime_registers_expected_tools_and_shared_tracker(tmp_path: Pat
     runtime = build_runtime(settings=settings, cwd=str(tmp_path))
 
     assert set(_tool_names(runtime.tools)) >= {
+        "Agent",
+        "AskUserQuestion",
         "Bash",
+        "EnterPlanMode",
+        "ExitPlanMode",
         "Glob",
         "Grep",
         "LS",
+        "Monitor",
         "Read",
         "Skill",
         "TodoWrite",

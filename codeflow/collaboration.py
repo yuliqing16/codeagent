@@ -55,6 +55,9 @@ PLAN_MODE_ALLOWED_TOOLS = frozenset(
         "WebFetch",
         "WebSearch",
         "TodoWrite",
+        "AskUserQuestion",
+        "Monitor",
+        "ExitPlanMode",
     }
 )
 
