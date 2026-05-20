@@ -6,9 +6,12 @@ import asyncio
 import os
 import re
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from codeflow.tools.base import BaseTool
+
+if TYPE_CHECKING:
+    from codeflow.tools.monitor import BackgroundTaskManager
 
 
 class BashTool(BaseTool):
@@ -53,6 +56,10 @@ Output format:
                 "type": "string",
                 "description": "Optional absolute working directory for the command"
             },
+            "run_in_background": {
+                "type": "boolean",
+                "description": "Run the command in the background and return a task ID"
+            },
         },
         "required": ["command"],
         "additionalProperties": False,
@@ -64,12 +71,14 @@ Output format:
         blocked_commands: Optional[list[str]] = None,
         workspace_root: Optional[Path | str] = None,
         timeout: Optional[float] = None,
+        bg_manager: Optional["BackgroundTaskManager"] = None,
     ):
         if timeout_ms is None:
             timeout_ms = int(timeout * 1000) if timeout is not None else 30_000
         self.timeout_ms = timeout_ms
         self.blocked_commands = blocked_commands or []
         self.workspace_root = Path(workspace_root).resolve() if workspace_root is not None else Path(os.getcwd()).resolve()
+        self.bg_manager = bg_manager
 
     def _is_blocked(self, command: str) -> bool:
         normalized = re.sub(r"\s+", " ", command.strip().lower())
@@ -112,8 +121,22 @@ Output format:
         timeout: Optional[float] = None,
         description: Optional[str] = None,
         workdir: Optional[str] = None,
+        **kwargs,
     ) -> str:
         del description
+
+        run_in_background = kwargs.pop("run_in_background", False)
+
+        if run_in_background:
+            if self.bg_manager is None:
+                return "Error: Background task manager not configured"
+            if self._is_blocked(command):
+                return f"Error: Command blocked for safety: {command}"
+            resolved_workdir, workdir_error = self._resolve_workdir(workdir)
+            if workdir_error:
+                return workdir_error
+            task_id = await self.bg_manager.start(command, workdir=resolved_workdir)
+            return f"Background task started: {task_id}"
 
         if self._is_blocked(command):
             return f"Error: Command blocked for safety: {command}"

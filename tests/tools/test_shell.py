@@ -1,6 +1,9 @@
+import asyncio
+
 import pytest
 from pathlib import Path
 
+from codeflow.tools.monitor import BackgroundTaskManager
 from codeflow.tools.shell import ShellExecTool
 
 
@@ -94,3 +97,31 @@ async def test_shell_timeout_param_clamped_with_warning():
     result = await tool.execute(command="true", timeout=999_999_999)
     # We don't expect an error here, just normal completion.
     assert "exit" in result.lower()
+
+
+@pytest.mark.asyncio
+async def test_shell_run_in_background():
+    mgr = BackgroundTaskManager()
+    tool = ShellExecTool(blocked_commands=[], bg_manager=mgr)
+    result = await tool.execute(command="echo bg_test", run_in_background=True)
+    assert "bg:" in result
+    await mgr.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_shell_background_task_readable_via_manager():
+    mgr = BackgroundTaskManager()
+    tool = ShellExecTool(blocked_commands=[], bg_manager=mgr)
+    result = await tool.execute(command="echo bg_content", run_in_background=True)
+    task_id = result.split(": ", 1)[1].strip()
+    await asyncio.sleep(0.5)
+    read_result = await mgr.read(task_id)
+    assert "bg_content" in read_result
+    await mgr.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_shell_background_without_manager_returns_error():
+    tool = ShellExecTool(blocked_commands=[])
+    result = await tool.execute(command="echo fail", run_in_background=True)
+    assert "error" in result.lower()
