@@ -75,6 +75,7 @@ def build_runtime(
     on_subagent=None,
     on_context_compressed=None,
     on_user_question=None,
+    on_collaboration_mode_change=None,
 ) -> RuntimeComponents:
     model_client = OpenAIClient(
         base_url=settings.model.base_url,
@@ -148,6 +149,7 @@ def build_runtime(
         auto_compress=_bool(getattr(settings.agent, "auto_compress", None), True),
         on_context_compressed=on_context_compressed,
         on_user_question=on_user_question,
+        on_collaboration_mode_change=on_collaboration_mode_change,
     )
 
     tools.register(AgentTool(agent))

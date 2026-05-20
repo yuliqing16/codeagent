@@ -38,12 +38,13 @@ Current TUI layout is chat-first:
 Current collaboration behavior:
 - **Build**: default execution-oriented mode
 - **Plan**: planning-oriented mode that keeps `prompt` / `command` / `shell` available, but restricts agent tool exposure and renders plan/decision cards in chat
-- **shortcut**: `Shift+Tab` toggles `Build` / `Plan`
+- **switching**: `Shift+Tab` toggles `Build` / `Plan`; `EnterPlanMode` / `ExitPlanMode` can also switch modes from model tool calls, and the TUI mode hint stays synchronized
 - **plan UI**: latest plan replaces prior plan card; `TodoWrite` shows a Codex-style `Updated Plan` tree (`✔`/`□`); decision cards support `↑` / `↓` / `Enter` and custom input
+- **user questions**: `AskUserQuestion` renders a decision card in TUI, prompts for terminal input in REPL, and reports non-interactive inability to answer in headless mode
 
 Runtime consistency notes:
 - `TUI`、`REPL` 和 `headless` 启动时都会加载当前项目目录下的 `AGENTS.md`
-- `Bash` 工具是单次 shell 调用，不提供持久 shell session；支持显式 `workdir`
+- `Bash` 工具是单次 shell 调用，不提供持久 shell session；支持显式 `workdir`，后台任务通过 `Monitor` 读取 stdout/stderr、列出和停止
 - 会话历史会保存 tool call 元数据、tool message 关联以及上下文摘要状态，恢复时尽量重建等价上下文
 
 Entry point: `codeflow/__main__.py`

@@ -1,4 +1,7 @@
 import asyncio
+import os
+import signal
+import tempfile
 
 import pytest
 
@@ -56,6 +59,49 @@ async def test_bg_manager_read_completed_task():
     assert "done" in result
     assert "exit" in result.lower()
     await mgr.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_bg_manager_read_includes_stderr():
+    mgr = BackgroundTaskManager()
+    task_id = await mgr.start(
+        "python3 -c 'import sys; print(\"out\"); print(\"err\", file=sys.stderr)'"
+    )
+    await asyncio.sleep(0.5)
+    result = await mgr.read(task_id)
+    assert "out" in result
+    assert "err" in result
+    await mgr.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_bg_manager_stop_terminates_child_process_group():
+    mgr = BackgroundTaskManager()
+    fd, marker_path = tempfile.mkstemp()
+    os.close(fd)
+    command = (
+        "python3 -c 'import os,time; "
+        f"open(\"{marker_path}\", \"w\").write(str(os.getpid())); "
+        "time.sleep(60)'"
+    )
+    task_id = await mgr.start(command)
+    await asyncio.sleep(0.5)
+
+    with open(marker_path, encoding="utf-8") as marker:
+        child_pid = int(marker.read())
+
+    try:
+        await mgr.stop(task_id)
+        await asyncio.sleep(0.5)
+
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
+    finally:
+        try:
+            os.kill(child_pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        os.unlink(marker_path)
 
 
 @pytest.mark.asyncio

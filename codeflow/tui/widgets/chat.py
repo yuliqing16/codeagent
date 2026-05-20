@@ -21,6 +21,7 @@ class DecisionPrompt:
     title: str
     options: list[str]
     custom_option_label: str | None = None
+    multiple: bool = False
 
     def all_options(self) -> list[str]:
         if self.custom_option_label:
@@ -228,7 +229,7 @@ class DecisionSelectorWidget(Static):
     class Submitted(Message):
         """Posted when the user chooses a decision option."""
 
-        def __init__(self, answer: str):
+        def __init__(self, answer: str | list[str]):
             super().__init__()
             self.answer = answer
 
@@ -236,6 +237,7 @@ class DecisionSelectorWidget(Static):
         super().__init__(**kwargs)
         self.prompt = prompt
         self.selected_index = 0
+        self.selected_indices: set[int] = set()
         self._options_widget: Static | None = None
         self._custom_input: Input | None = None
 
@@ -273,11 +275,44 @@ class DecisionSelectorWidget(Static):
     def _refresh_options(self):
         if self._options_widget is None:
             return
-        lines = ["Up/Down to select, Enter to confirm"]
+        if self.prompt.multiple:
+            lines = ["Up/Down to move, Space to select, Enter to confirm"]
+        else:
+            lines = ["Up/Down to select, Enter to confirm"]
         for index, option in enumerate(self.all_options()):
             prefix = "›" if index == self.selected_index else " "
-            lines.append(f"{prefix} {option}")
+            if self.prompt.multiple:
+                marker = "x" if index in self.selected_indices else " "
+                lines.append(f"{prefix} [{marker}] {option}")
+            else:
+                lines.append(f"{prefix} {option}")
         self._options_widget.update("\n".join(lines))
+
+    def _toggle_selected(self):
+        if self.is_custom_option_selected():
+            self._show_custom_input()
+            return
+        if self.selected_index in self.selected_indices:
+            self.selected_indices.remove(self.selected_index)
+        else:
+            self.selected_indices.add(self.selected_index)
+        self._refresh_options()
+
+    def _submit_multiple(self):
+        answers = [
+            option
+            for index, option in enumerate(self.all_options())
+            if index in self.selected_indices
+            and not (
+                self.prompt.custom_option_label is not None
+                and index == len(self.all_options()) - 1
+            )
+        ]
+        if self.is_custom_option_selected():
+            self._show_custom_input()
+            return
+        if answers:
+            self.post_message(self.Submitted(answers))
 
     def _show_custom_input(self):
         if self._custom_input is None:
@@ -300,7 +335,16 @@ class DecisionSelectorWidget(Static):
             event.prevent_default()
             return
 
+        if event.key == "space" and self.prompt.multiple:
+            self._toggle_selected()
+            event.prevent_default()
+            return
+
         if event.key == "enter":
+            if self.prompt.multiple:
+                self._submit_multiple()
+                event.prevent_default()
+                return
             if self.is_custom_option_selected():
                 self._show_custom_input()
             else:
@@ -314,7 +358,16 @@ class DecisionSelectorWidget(Static):
         answer = event.value.strip()
         if not answer:
             return
-        self.post_message(self.Submitted(answer))
+        if self.prompt.multiple:
+            selected = [
+                option
+                for index, option in enumerate(self.all_options())
+                if index in self.selected_indices
+                and option != self.prompt.custom_option_label
+            ]
+            self.post_message(self.Submitted([*selected, answer]))
+        else:
+            self.post_message(self.Submitted(answer))
 
 
 class StreamingMessageWidget(Static):
@@ -484,6 +537,14 @@ class ChatWidget(ScrollableContainer):
             self._decision_widget = DecisionSelectorWidget(decision_prompt)
             self.mount(self._decision_widget)
             self._decision_widget.focus()
+
+    def show_decision_prompt(self, prompt: DecisionPrompt):
+        """Render a decision prompt without adding an assistant transcript message."""
+        self.dismiss_decision_prompt()
+        self._decision_widget = DecisionSelectorWidget(prompt)
+        self.mount(self._decision_widget)
+        self._decision_widget.focus()
+        self.scroll_end(animate=False)
 
     def add_message(self, role: str, content: str):
         self._messages.append((role, content))

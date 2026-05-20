@@ -20,7 +20,7 @@ from codeflow.config import load_settings
 from codeflow.config.settings import save_settings
 from codeflow.agent.context import ContextManager, Message
 from codeflow.agent.history import SessionManager
-from codeflow.tui.widgets.chat import ChatWidget, DecisionSelectorWidget
+from codeflow.tui.widgets.chat import ChatWidget, DecisionPrompt, DecisionSelectorWidget
 from codeflow.tui.widgets.input import UserInput, CommandCompleter, InputContainer, InputMode
 from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.sidebar import AgentSidebarWidget, build_sidebar_state
@@ -171,6 +171,8 @@ class CodeFlowApp(App):
         self.settings = load_settings()
         self.session_manager = SessionManager()
         self._tool_call_widgets: dict[str, ToolCallWidget] = {}
+        self._pending_user_question_future: asyncio.Future[str | list[str]] | None = None
+        self._on_user_question = self._handle_user_question
         runtime = build_runtime(
             settings=self.settings,
             cwd=str(Path.cwd()),
@@ -180,6 +182,8 @@ class CodeFlowApp(App):
             on_tool_end=self._on_tool_end,
             on_subagent=self._on_subagent,
             on_context_compressed=self._on_context_compressed,
+            on_user_question=self._on_user_question,
+            on_collaboration_mode_change=self._on_agent_collaboration_mode_change,
         )
         self.model_client = runtime.model_client
         self.tools = runtime.tools
@@ -296,6 +300,50 @@ class CodeFlowApp(App):
         self.session_manager.set_summary(summary, detailed_summary)
         self.session_manager.save_session()
         self._refresh_sidebar()
+
+    def _on_agent_collaboration_mode_change(self, mode: CollaborationMode):
+        """Synchronize model-initiated mode changes into the visible TUI state."""
+        self.collaboration_mode = mode
+        if not self.is_mounted:
+            return
+        try:
+            input_container = self.query_one("#input-container", InputContainer)
+            input_container.set_collaboration_mode(mode)
+            self._refresh_sidebar()
+        except Exception:
+            return
+
+    async def _handle_user_question(self, questions: list[dict]) -> list[dict]:
+        """Render tool-driven questions and wait for user choices."""
+        chat = self.query_one("#chat-panel", ChatWidget)
+        answers: list[dict] = []
+
+        for question in questions:
+            options = [
+                str(option.get("label", ""))
+                for option in question.get("options", [])
+                if option.get("label")
+            ]
+            prompt = DecisionPrompt(
+                title=str(question.get("question") or question.get("header") or "Question"),
+                options=options or ["Continue"],
+                custom_option_label="Other...",
+                multiple=bool(question.get("multiple", False)),
+            )
+            future: asyncio.Future[str | list[str]] = asyncio.get_running_loop().create_future()
+            self._pending_user_question_future = future
+            chat.show_decision_prompt(prompt)
+            try:
+                answer = await future
+            finally:
+                if self._pending_user_question_future is future:
+                    self._pending_user_question_future = None
+            answers.append({
+                "header": question.get("header", ""),
+                "answers": answer if isinstance(answer, list) else [answer],
+            })
+
+        return answers
     
     def compose(self):
         yield Header()
@@ -442,7 +490,8 @@ class CodeFlowApp(App):
 
     def action_cycle_collaboration_mode(self):
         """Cycle between build and plan collaboration modes."""
-        self.collaboration_mode = self.collaboration_mode.next_mode()
+        self.agent.set_collaboration_mode(self.collaboration_mode.next_mode())
+        self.collaboration_mode = self.agent.collaboration_mode
         input_container = self.query_one("#input-container", InputContainer)
         input_container.set_collaboration_mode(self.collaboration_mode)
         self._refresh_sidebar()
@@ -902,6 +951,11 @@ class CodeFlowApp(App):
         """Handle a plan-mode decision chosen from the selector widget."""
         chat = self.query_one("#chat-panel", ChatWidget)
         chat.dismiss_decision_prompt()
+        if self._pending_user_question_future is not None:
+            if not self._pending_user_question_future.done():
+                self._pending_user_question_future.set_result(event.answer)
+            self._focus_input()
+            return
         self._start_prompt_request(event.answer)
 
     def exit(self, result=None):

@@ -296,6 +296,21 @@ def test_decision_selector_widget_navigation_reaches_custom_option():
     assert widget.is_custom_option_selected() is True
 
 
+def test_decision_selector_widget_tracks_multiple_selection():
+    prompt = DecisionPrompt(
+        title="选择范围",
+        options=["A", "B", "C"],
+        multiple=True,
+    )
+    widget = DecisionSelectorWidget(prompt)
+
+    widget._toggle_selected()
+    widget.select_next()
+    widget._toggle_selected()
+
+    assert widget.selected_indices == {0, 1}
+
+
 def test_plan_card_widget_stores_plan_markdown():
     widget = PlanCardWidget("# Title\n1. Step")
 

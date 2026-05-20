@@ -12,27 +12,30 @@ from codeflow.tools.plan_mode import EnterPlanModeTool, ExitPlanModeTool
 async def test_enter_plan_mode():
     agent = MagicMock()
     agent._pending_mode = None
+    agent.set_collaboration_mode = MagicMock()
     tool = EnterPlanModeTool(agent)
     result = await tool.execute()
     assert "plan mode" in result.lower()
-    assert agent._pending_mode is CollaborationMode.PLAN
+    agent.set_collaboration_mode.assert_called_once_with(CollaborationMode.PLAN)
 
 
 @pytest.mark.asyncio
 async def test_exit_plan_mode():
     agent = MagicMock()
     agent._pending_mode = None
+    agent.set_collaboration_mode = MagicMock()
     agent.context = MagicMock()
     tool = ExitPlanModeTool(agent)
     result = await tool.execute(plan="Step 1: analyze\nStep 2: implement")
     assert "build mode" in result.lower()
-    assert agent._pending_mode is CollaborationMode.BUILD
+    agent.set_collaboration_mode.assert_called_once_with(CollaborationMode.BUILD)
 
 
 @pytest.mark.asyncio
 async def test_exit_plan_mode_context_overlay():
     agent = MagicMock()
     agent._pending_mode = None
+    agent.set_collaboration_mode = MagicMock()
     agent.context = MagicMock()
     tool = ExitPlanModeTool(agent)
     await tool.execute(plan="my plan")
@@ -45,12 +48,13 @@ async def test_exit_plan_mode_context_overlay():
 async def test_exit_plan_mode_context_overlay_graceful():
     agent = MagicMock()
     agent._pending_mode = None
+    agent.set_collaboration_mode = MagicMock()
     agent.context = MagicMock()
     agent.context.add_system_overlay.side_effect = AttributeError("nope")
     tool = ExitPlanModeTool(agent)
     result = await tool.execute(plan="my plan")
     assert "build mode" in result.lower()
-    assert agent._pending_mode is CollaborationMode.BUILD
+    agent.set_collaboration_mode.assert_called_once_with(CollaborationMode.BUILD)
 
 
 def test_enter_plan_mode_spec():

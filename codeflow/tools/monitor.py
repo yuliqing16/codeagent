@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import signal
 import time
 from collections import deque
@@ -36,6 +37,7 @@ class BackgroundTaskManager:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=workdir,
+            start_new_session=True,
         )
         task = BackgroundTask(task_id=task_id, process=proc, command=command)
         self._tasks[task_id] = task
@@ -63,17 +65,22 @@ class BackgroundTaskManager:
         if task is None:
             return f"Error: Background task {task_id} not found"
         stdout_lines = list(task.stdout_buffer)
-        tail = stdout_lines[-lines:] if len(stdout_lines) > lines else stdout_lines
-        output = "\n".join(tail)
+        stderr_lines = list(task.stderr_buffer)
+        stdout_tail = stdout_lines[-lines:] if len(stdout_lines) > lines else stdout_lines
+        stderr_tail = stderr_lines[-lines:] if len(stderr_lines) > lines else stderr_lines
         if task.process.returncode is not None:
             status = f"exit code {task.process.returncode}"
         else:
             status = "running"
         elapsed = time.time() - task.started_at
         header = f"[{task_id}] {status} (elapsed {elapsed:.1f}s)"
-        if output:
-            return f"{header}\n{output}"
-        return header
+        sections = [header]
+        if stdout_tail:
+            sections.append("\n".join(stdout_tail))
+        if stderr_tail:
+            sections.append("--- stderr ---")
+            sections.append("\n".join(stderr_tail))
+        return "\n".join(sections)
 
     async def stop(self, task_id: str, sig: str = "SIGTERM") -> str:
         task = self._tasks.get(task_id)
@@ -86,14 +93,17 @@ class BackgroundTaskManager:
         }
         sig_value = sig_map.get(sig, signal.SIGTERM)
         try:
-            task.process.send_signal(sig_value)
+            os.killpg(task.process.pid, sig_value)
         except ProcessLookupError:
             return f"{task_id}: process already exited"
         try:
             await asyncio.wait_for(task.process.wait(), timeout=5)
             return f"{task_id}: stopped with exit code {task.process.returncode}"
         except asyncio.TimeoutError:
-            task.process.kill()
+            try:
+                os.killpg(task.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             await task.process.wait()
             return f"{task_id}: killed (SIGKILL after timeout)"
 

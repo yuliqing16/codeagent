@@ -42,6 +42,7 @@ class Agent:
         auto_compress: bool = True,
         on_context_compressed: Optional[Callable[[str], None]] = None,
         on_user_question: Optional[Callable] = None,
+        on_collaboration_mode_change: Optional[Callable[[CollaborationMode], None]] = None,
     ):
         self.model_client = model_client
         self.context = context or ContextManager()
@@ -56,8 +57,9 @@ class Agent:
         self._auto_compress = auto_compress
         self.on_context_compressed = on_context_compressed
         self.on_user_question = on_user_question
+        self.on_collaboration_mode_change = on_collaboration_mode_change
+        self.collaboration_mode = CollaborationMode.BUILD
         self._cancelled = False
-        self._pending_mode: Optional[CollaborationMode] = None
         
         # Update available skills in context
         skill_list = []
@@ -81,8 +83,15 @@ class Agent:
         self._cancelled = False
 
     def set_collaboration_mode(self, mode: CollaborationMode) -> None:
-        """Set the collaboration mode for the next turn."""
-        self._pending_mode = mode
+        """Set the active collaboration mode."""
+        if self.collaboration_mode is mode:
+            return
+        self.collaboration_mode = mode
+        if self.on_collaboration_mode_change:
+            try:
+                self.on_collaboration_mode_change(mode)
+            except Exception as e:
+                debug.log_error(e, "Error in on_collaboration_mode_change callback")
     
     async def process(
         self,
@@ -94,33 +103,13 @@ class Agent:
         """Process a user message with optional per-request overlays."""
         self._cancelled = False
 
-        if self._pending_mode is not None:
-            collaboration_mode = self._pending_mode
-            self._pending_mode = None
+        if collaboration_mode is not None:
+            self.set_collaboration_mode(collaboration_mode)
 
         debug.log_user_input(user_input)
         
         self.context.add_message("user", user_input)
 
-        extra_system_prompts = list(system_prompts or [])
-        allowed_tool_names = None if allowed_tools is None else set(allowed_tools)
-
-        if collaboration_mode is not None:
-            extra_system_prompts = [
-                *get_mode_system_prompts(collaboration_mode),
-                *extra_system_prompts,
-            ]
-            mode_allowed_tools = get_mode_allowed_tools(
-                collaboration_mode,
-                self.tools.list_names(),
-            )
-            if mode_allowed_tools is None:
-                allowed_tool_names = allowed_tool_names
-            elif allowed_tool_names is None:
-                allowed_tool_names = set(mode_allowed_tools)
-            else:
-                allowed_tool_names &= set(mode_allowed_tools)
-        
         turn_count = 0
         while True:
             turn_count += 1
@@ -153,6 +142,22 @@ class Agent:
                 self._cancelled = False
                 return
             
+            extra_system_prompts = [
+                *get_mode_system_prompts(self.collaboration_mode),
+                *(system_prompts or []),
+            ]
+            allowed_tool_names = None if allowed_tools is None else set(allowed_tools)
+            mode_allowed_tools = get_mode_allowed_tools(
+                self.collaboration_mode,
+                self.tools.list_names(),
+            )
+            if mode_allowed_tools is None:
+                allowed_tool_names = allowed_tool_names
+            elif allowed_tool_names is None:
+                allowed_tool_names = set(mode_allowed_tools)
+            else:
+                allowed_tool_names &= set(mode_allowed_tools)
+
             messages = self.context.build_messages(extra_system_prompts=extra_system_prompts)
             tool_specs = self.tools.to_openai_tools(allowed_names=allowed_tool_names)
             if not tool_specs:

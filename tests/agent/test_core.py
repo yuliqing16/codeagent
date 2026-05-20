@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 from codeflow.agent.core import Agent
 from codeflow.agent.tool_execution import aggregate_tool_call_chunks, parse_tool_arguments
+from codeflow.collaboration import CollaborationMode
 from codeflow.skills.loader import SkillLoader
 from codeflow.tools.base import BaseTool
 
@@ -335,6 +336,90 @@ async def test_agent_rejects_tool_call_blocked_by_request_filter():
     tool_messages = [message for message in agent.context.messages if message.role == "tool"]
     assert len(tool_messages) == 1
     assert "not allowed" in (tool_messages[0].content or "").lower()
+
+
+@pytest.mark.asyncio
+async def test_agent_mode_change_persists_and_filters_subsequent_turns():
+    class EnterPlanModeTool(BaseTool):
+        name = "EnterPlanMode"
+        description = "Enter plan mode"
+        parameters = {"type": "object", "properties": {}}
+
+        def __init__(self, agent):
+            self.agent = agent
+
+        async def execute(self, **kwargs):
+            self.agent.set_collaboration_mode(CollaborationMode.PLAN)
+            return "entered plan"
+
+    class ReadTool(BaseTool):
+        name = "Read"
+        description = "Read"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs):
+            return "read"
+
+    class WriteTool(BaseTool):
+        name = "Write"
+        description = "Write"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self, **kwargs):
+            return "write"
+
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    captured_tool_names = []
+    call_count = 0
+
+    async def mock_stream(messages, tools=None, model=None):
+        from codeflow.model.client import StreamChunk
+
+        nonlocal call_count
+        captured_tool_names.append([tool["function"]["name"] for tool in tools or []])
+        if call_count == 0:
+            call_count += 1
+            yield StreamChunk(
+                tool_call={"id": "call-plan", "name": "EnterPlanMode", "arguments": "{}"},
+                finish_reason="tool_calls",
+            )
+        else:
+            yield StreamChunk(content="Done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+
+    agent = Agent(model_client=mock_client)
+    agent.tools.register(EnterPlanModeTool(agent))
+    agent.tools.register(ReadTool())
+    agent.tools.register(WriteTool())
+
+    async for _ in agent.process("switch to plan"):
+        pass
+    async for _ in agent.process("stay in plan"):
+        pass
+
+    assert "EnterPlanMode" in captured_tool_names[0]
+    assert "Write" in captured_tool_names[0]
+    assert "Read" in captured_tool_names[1]
+    assert "Write" not in captured_tool_names[1]
+    assert "Write" not in captured_tool_names[2]
+
+
+def test_agent_mode_change_invokes_callback():
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    changes = []
+
+    agent = Agent(
+        model_client=mock_client,
+        on_collaboration_mode_change=changes.append,
+    )
+
+    agent.set_collaboration_mode(CollaborationMode.PLAN)
+
+    assert agent.collaboration_mode is CollaborationMode.PLAN
+    assert changes == [CollaborationMode.PLAN]
 
 
 @pytest.mark.asyncio

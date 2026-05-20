@@ -49,6 +49,7 @@ class ReplRunner:
             on_stream=self._on_stream,
             on_tool_start=self._on_tool_start,
             on_tool_end=self._on_tool_end,
+            on_user_question=self._on_user_question,
         )
         self.model_client = runtime.model_client
         self.tools = runtime.tools
@@ -91,6 +92,33 @@ class ReplRunner:
                 readline.read_history_file(hist_path)
         except (ImportError, OSError):
             pass
+
+    async def _on_user_question(self, questions: list[dict]) -> list[dict]:
+        """Ask tool-driven clarification questions in the terminal."""
+        answers: list[dict] = []
+        for question in questions:
+            header = question.get("header", "Question")
+            text = question.get("question", "")
+            print(f"\n  {C.YELLOW}? {header}:{C.RESET} {text}")
+            options = question.get("options", [])
+            for index, option in enumerate(options, 1):
+                label = option.get("label", "")
+                description = option.get("description", "")
+                suffix = f" - {description}" if description else ""
+                print(f"    {index}. {label}{suffix}")
+
+            raw_answer = await asyncio.to_thread(input, "  Answer: ")
+            raw_answer = raw_answer.strip()
+            answer = raw_answer
+            if raw_answer.isdigit():
+                option_index = int(raw_answer) - 1
+                if 0 <= option_index < len(options):
+                    answer = str(options[option_index].get("label", raw_answer))
+            answers.append({
+                "header": header,
+                "answers": [answer] if answer else [],
+            })
+        return answers
 
     def _save_history(self):
         """Save readline history to file."""

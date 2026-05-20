@@ -1676,6 +1676,59 @@ class TestCollaborationModes:
         assert captured[0][0] == "plan"
         assert captured[0][1] == CollaborationMode.PLAN
 
+    def test_runtime_registers_tui_user_question_callback(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+
+        tool = app.tools.get("AskUserQuestion")
+
+        assert tool is not None
+        assert getattr(tool, "_on_user_question") is app._on_user_question
+
+    @pytest.mark.asyncio
+    async def test_agent_mode_callback_updates_tui_mode_hint(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+
+            async with app.run_test() as pilot:
+                input_container = app.query_one("#input-container", InputContainer)
+
+                app.agent.set_collaboration_mode(CollaborationMode.PLAN)
+                await pilot.pause(delay=0.1)
+
+                assert app.collaboration_mode is CollaborationMode.PLAN
+                assert "Plan" in input_container.get_mode_hint_text()
+
+    @pytest.mark.asyncio
+    async def test_tui_user_question_callback_returns_selected_option(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+
+            async with app.run_test() as pilot:
+                callback_task = asyncio.create_task(
+                    app._on_user_question([
+                        {
+                            "header": "Choice",
+                            "question": "Which option?",
+                            "options": [
+                                {"label": "Option A"},
+                                {"label": "Option B"},
+                            ],
+                        }
+                    ])
+                )
+                await pilot.pause(delay=0.2)
+
+                decision_widget = app.query_one(DecisionSelectorWidget)
+                assert decision_widget is not None
+
+                await pilot.press("down")
+                await pilot.pause(delay=0.1)
+                await pilot.press("enter")
+                await pilot.pause(delay=0.2)
+
+                assert await callback_task == [{"header": "Choice", "answers": ["Option B"]}]
+
 
 class TestPlanWidgets:
     """Integration tests for plan-mode widgets"""

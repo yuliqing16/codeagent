@@ -24,7 +24,7 @@ class EnterPlanModeTool(BaseTool):
         self._agent = agent
 
     async def execute(self, **kwargs) -> str:
-        self._agent._pending_mode = CollaborationMode.PLAN
+        self._agent.set_collaboration_mode(CollaborationMode.PLAN)
         return (
             "Switched to Plan mode. Only read-only tools are now available. "
             "Use ExitPlanMode when you have a plan ready."
@@ -55,7 +55,7 @@ class ExitPlanModeTool(BaseTool):
         self._agent = agent
 
     async def execute(self, plan: str, **kwargs) -> str:
-        self._agent._pending_mode = CollaborationMode.BUILD
+        self._agent.set_collaboration_mode(CollaborationMode.BUILD)
         try:
             self._agent.context.add_system_overlay(
                 f"Plan (approved):\n{plan}", tag="plan:exit"

@@ -24,7 +24,11 @@ class HeadlessRunner:
     def __init__(self, debug: bool = False):
         self.debug = debug
         self.settings = load_settings()
-        runtime = build_runtime(settings=self.settings, cwd=os.getcwd())
+        runtime = build_runtime(
+            settings=self.settings,
+            cwd=os.getcwd(),
+            on_user_question=self._on_user_question,
+        )
         self.model_client = runtime.model_client
         self.tools = runtime.tools
         self.agent = runtime.agent
@@ -63,6 +67,16 @@ class HeadlessRunner:
             return s
         except Exception:
             return str(args)
+
+    async def _on_user_question(self, questions: list[dict]) -> list[dict]:
+        """Report questions in non-interactive mode without blocking on stdin."""
+        print("\n\033[33m? User input requested but headless mode is non-interactive.\033[0m")
+        for question in questions:
+            header = question.get("header", "Question")
+            text = question.get("question", "")
+            print(f"  [{header}] {text}")
+        sys.stdout.flush()
+        return []
     
     async def run(self, message: str) -> HeadlessResult:
         """Run a message and return the final response"""
