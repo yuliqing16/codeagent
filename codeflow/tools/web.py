@@ -121,7 +121,7 @@ Usage notes:
 
             async with _aiohttp.ClientSession() as session:
                 async with session.get(url, timeout=_aiohttp.ClientTimeout(total=30)) as response:
-                    if response.status != 200:
+                    if not (200 <= response.status < 300):
                         return f"Error: Failed to fetch URL. Status code: {response.status}"
 
                     content = await response.text()
@@ -215,7 +215,7 @@ Usage notes:
 
                 async with _aiohttp.ClientSession() as session:
                     async with session.get(url, timeout=_aiohttp.ClientTimeout(total=15)) as response:
-                        if response.status != 200:
+                        if not (200 <= response.status < 300):
                             return f"Error: Google Search API failed with status {response.status}"
 
                         data = await response.json()
@@ -258,23 +258,82 @@ Usage notes:
                         return "\n".join(output)
 
             else:
-                return f"""WebSearch is not configured. To enable web search:
+                results = await _search_duckduckgo(
+                    query, num_results, allowed_domains, blocked_domains
+                )
 
-Option 1: Google Custom Search API (Recommended)
-1. Get an API key from https://developers.google.com/custom-search/v1/overview
-2. Create a Custom Search Engine at https://programmablesearchengine.google.com/
-3. Set environment variables:
- export GOOGLE_SEARCH_API_KEY="your-api-key"
- export GOOGLE_SEARCH_ENGINE_ID="your-engine-id"
+                if not results:
+                    return f"No search results found for: {query}"
 
-Option 2: Use WebFetch tool instead
-You can use the WebFetch tool to fetch specific URLs directly.
+                output = []
+                for i, result in enumerate(results, 1):
+                    output.append(f"{i}. {result['title']}")
+                    output.append(f" URL: {result['url']}")
+                    output.append(f" {result['snippet']}")
+                    output.append("")
 
-Query: {query}"""
+                return "\n".join(output)
 
         except Exception as e:
             return f"Error performing web search: {str(e)}"
-import urllib.parse as _urllib_parse
+
+
+async def _search_duckduckgo(
+    query: str,
+    num_results: int = 8,
+    allowed_domains: Optional[list[str]] = None,
+    blocked_domains: Optional[list[str]] = None,
+) -> list[dict[str, str]]:
+    """Search DuckDuckGo HTML endpoint and return parsed organic results."""
+    import re
+    import html as _html
+
+    if not _WEB_DEPS_AVAILABLE:
+        raise RuntimeError("aiohttp is required for DuckDuckGo search")
+
+    encoded_query = _urllib_parse.quote_plus(query)
+
+    async with _aiohttp.ClientSession() as session:
+        async with session.post(
+            "https://html.duckduckgo.com/html/",
+            data=f"q={encoded_query}",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=_aiohttp.ClientTimeout(total=15),
+        ) as response:
+            if not (200 <= response.status < 300):
+                raise RuntimeError(f"DuckDuckGo returned status {response.status}")
+            content = await response.text()
+
+    # Parse organic results (skip ads which point to duckduckgo.com/y.js)
+    links = re.findall(
+        r'<a rel="nofollow" class="result__a" href="(https?://(?!duckduckgo\.com/y\.js)[^"]+)">(.*?)</a>',
+        content,
+    )
+    snippets = re.findall(
+        r'class="result__snippet"[^>]*>(.*?)</(?:a|td|div|span)',
+        content,
+        re.DOTALL,
+    )
+
+    results: list[dict[str, str]] = []
+    for (url, raw_title), raw_snippet in zip(links, snippets):
+        title = _html.unescape(re.sub(r"<[^>]+>", "", raw_title)).strip()
+        snippet = _html.unescape(re.sub(r"<[^>]+>", "", raw_snippet)).strip()
+
+        if allowed_domains and not any(
+            _url_matches_domain(url, d) for d in allowed_domains
+        ):
+            continue
+        if blocked_domains and any(
+            _url_matches_domain(url, d) for d in blocked_domains
+        ):
+            continue
+
+        results.append({"title": title, "url": url, "snippet": snippet})
+        if len(results) >= num_results:
+            break
+
+    return results
 
 
 def _url_matches_domain(url: str, domain: str) -> bool:
