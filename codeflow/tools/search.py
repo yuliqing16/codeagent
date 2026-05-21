@@ -6,9 +6,11 @@ import glob
 import os
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from codeflow.tools.base import BaseTool
+
+ProjectContextLoader = Callable[[Path], None]
 
 
 def _default_workspace_root() -> Path:
@@ -31,6 +33,15 @@ def _resolve_search_path(path: Optional[str], workspace_root: Path) -> tuple[Opt
         return None, f"Error: Path is outside the workspace: {resolved}"
 
     return resolved, None
+
+
+def _load_project_context(loader: Optional[ProjectContextLoader], path: Path) -> None:
+    if loader is None:
+        return
+    try:
+        loader(path)
+    except Exception:
+        return
 
 
 class GlobTool(BaseTool):
@@ -59,8 +70,13 @@ class GlobTool(BaseTool):
         "additionalProperties": False
     }
 
-    def __init__(self, workspace_root: Optional[Path] = None):
+    def __init__(
+        self,
+        workspace_root: Optional[Path] = None,
+        project_context_loader: Optional[ProjectContextLoader] = None,
+    ):
         self.workspace_root = (workspace_root or _default_workspace_root()).resolve()
+        self.project_context_loader = project_context_loader
 
     async def execute(self, pattern: str, path: Optional[str] = None) -> str:
         search_path, error = _resolve_search_path(path, self.workspace_root)
@@ -68,6 +84,7 @@ class GlobTool(BaseTool):
             return error
         if search_path is None:
             return f"Error: Invalid path: {path}"
+        _load_project_context(self.project_context_loader, search_path)
 
         try:
             full_pattern = str(search_path / pattern)
@@ -122,8 +139,13 @@ Usage:
         "additionalProperties": False
     }
 
-    def __init__(self, workspace_root: Optional[Path] = None):
+    def __init__(
+        self,
+        workspace_root: Optional[Path] = None,
+        project_context_loader: Optional[ProjectContextLoader] = None,
+    ):
         self.workspace_root = (workspace_root or _default_workspace_root()).resolve()
+        self.project_context_loader = project_context_loader
 
     def _iter_files(self, search_path: Path, glob_pattern: Optional[str]) -> list[Path]:
         if search_path.is_file():
@@ -175,6 +197,7 @@ Usage:
             return error
         if search_path is None:
             return f"Error: Invalid path: {path}"
+        _load_project_context(self.project_context_loader, search_path)
 
         flags = re.IGNORECASE if case_insensitive else 0
         try:

@@ -15,6 +15,7 @@ codeflow/
 │   ├── context.py        # Context management
 │   ├── core.py           # Main Agent class
 │   ├── history.py        # Session history persistence
+│   ├── prompt_builder.py # Composable system prompt sections
 │   └── subagent.py       # Parallel subagent execution
 │
 ├── config/               # Configuration management
@@ -65,6 +66,9 @@ The main `Agent` class that orchestrates LLM interaction, tool execution, and co
 ### agent/context.py
 Manages conversation context, including message history, loaded files, and token tracking. Automatically compresses context when needed.
 
+### agent/prompt_builder.py
+Builds the base system prompt from named sections such as identity, safety, tone, engineering workflow, task management, skills, tool policy, project instructions, environment, and code-reference rules. Collaboration mode prompts remain transient overlays from `collaboration.py` so Build/Plan switching does not rewrite the base prompt.
+
 ### agent/history.py
 `SessionManager` for persisting and restoring conversation sessions. Saves to `~/.codeflow/history/`, including tool-call metadata, summary state, and file metadata needed for semantic session restore.
 
@@ -101,7 +105,7 @@ The main `CodeFlowApp` class extending `textual.app.App`. Manages layout, screen
 5. **Response Handling** → Format and display results
 6. **History Update** → `SessionManager` persists messages, tool-call links, summaries, and file context metadata
 
-All three entry points load stable project docs such as `AGENTS.md` into the permanent project-docs layer before user interaction begins.
+All three entry points load applicable project docs such as `AGENTS.md` into the permanent project-docs layer before user interaction begins. File, search, and shell tools can load deeper `AGENTS.md` files for paths they access during the session.
 
 For SubAgents:
 1. Parent Agent delegates to `SubAgent.execute()`

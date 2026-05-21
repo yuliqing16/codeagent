@@ -43,7 +43,7 @@ Current collaboration behavior:
 - **user questions**: `AskUserQuestion` renders a decision card in TUI, prompts for terminal input in REPL, and reports non-interactive inability to answer in headless mode
 
 Runtime consistency notes:
-- `TUI`、`REPL` 和 `headless` 启动时都会加载当前项目目录下的 `AGENTS.md`
+- `TUI`、`REPL` 和 `headless` 启动时会按项目路径加载适用的 `AGENTS.md`；文件、搜索和 shell 工具访问子目录时会补充加载更深层规则
 - `Bash` 工具是单次 shell 调用，不提供持久 shell session；支持显式 `workdir`，后台任务通过 `Monitor` 读取 stdout/stderr、列出和停止
 - 会话历史会保存 tool call 元数据、tool message 关联以及上下文摘要状态，恢复时尽量重建等价上下文
 

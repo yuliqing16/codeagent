@@ -73,6 +73,23 @@ async def test_file_read_uses_one_based_offset_and_original_line_numbers(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_file_read_triggers_project_context_loader(tmp_path: Path):
+    file_path = tmp_path / "src" / "feature" / "module.py"
+    file_path.parent.mkdir(parents=True)
+    file_path.write_text("print('x')\n")
+    loaded_paths: list[Path] = []
+
+    tool = FileReadTool(
+        workspace_root=tmp_path,
+        project_context_loader=loaded_paths.append,
+    )
+    result = await tool.execute(file_path=str(file_path))
+
+    assert "print" in result
+    assert loaded_paths == [file_path.resolve()]
+
+
+@pytest.mark.asyncio
 async def test_file_write_rejects_unread_existing_file(tmp_path: Path):
     file_path = tmp_path / "existing.txt"
     file_path.write_text("old")
@@ -97,6 +114,21 @@ async def test_file_write_allows_existing_file_after_read(tmp_path: Path):
 
     assert "Success" in result
     assert file_path.read_text() == "new"
+
+
+@pytest.mark.asyncio
+async def test_file_write_triggers_project_context_loader(tmp_path: Path):
+    file_path = tmp_path / "src" / "feature" / "created.py"
+    loaded_paths: list[Path] = []
+
+    tool = FileWriteTool(
+        workspace_root=tmp_path,
+        project_context_loader=loaded_paths.append,
+    )
+    result = await tool.execute(file_path=str(file_path), content="x = 1\n")
+
+    assert "Success" in result
+    assert loaded_paths == [file_path.resolve()]
 
 
 @pytest.mark.asyncio

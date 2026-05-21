@@ -1,5 +1,6 @@
 import pytest
 from codeflow.agent.context import ContextManager, ConversationLayer, Message, ToolCall
+from codeflow.agent.prompt_builder import DEFAULT_SYSTEM_PROMPT
 
 def test_add_message():
     ctx = ContextManager()
@@ -18,6 +19,21 @@ def test_build_messages():
     messages = ctx.build_messages()
     assert len(messages) == 2  # system + user
     assert messages[0]["role"] == "system"
+
+
+def test_default_system_prompt_matches_available_tools_and_policy():
+    ctx = ContextManager()
+
+    prompt = ctx.build_messages()[0]["content"]
+
+    assert ContextManager.SYSTEM_PROMPT == DEFAULT_SYSTEM_PROMPT
+    assert "Task tool" not in prompt
+    assert "Agent tool" in prompt
+    assert "VERY frequently" not in prompt
+    assert "1% chance" not in prompt
+    assert "DO NOT ADD ***ANY*** COMMENTS" not in prompt
+    assert "Use TodoWrite for complex" in prompt
+    assert "Use the Skill tool when a task clearly matches" in prompt
 
 
 def test_add_file():
@@ -195,9 +211,25 @@ def test_build_messages_includes_extra_system_prompts():
     assert any("SECOND OVERLAY" in content for content in system_contents)
 
 
+def test_project_docs_render_explains_instruction_priority():
+    ctx = ContextManager()
+    ctx.add_project_doc("AGENTS.md", "root instructions")
+
+    messages = ctx.build_messages()
+    docs_message = next(
+        message for message in messages
+        if message["role"] == "system" and "## Project Documentation" in message["content"]
+    )
+
+    assert "lower priority than system, developer, and user instructions" in docs_message["content"]
+    assert "deeper AGENTS.md files override broader AGENTS.md files" in docs_message["content"]
+
+
 def test_should_compress_uses_rendered_tokens():
     ctx = ContextManager(max_tokens=10000)
-    for i in range(50):
+    for i in range(20):
+        ctx.add_file(f"large_{i}.txt", f"content {i} " * 1000)
+    for i in range(20):
         ctx.add_message("user", f"msg_{i} " * 20)
     assert ctx.count_tokens() > ctx.count_rendered_tokens()
     assert not ctx.should_compress()

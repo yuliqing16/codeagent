@@ -10,7 +10,7 @@ from codeflow.agent.context import ContextManager
 from codeflow.agent.core import Agent
 from codeflow.config.settings import Settings
 from codeflow.model.client import OpenAIClient
-from codeflow.project_context import load_project_docs_into_context
+from codeflow.project_context import load_project_docs_for_path, load_project_docs_into_context
 from codeflow.skills.loader import SkillLoader
 from codeflow.tools.file_ops import EditTool, LSTool, MultiEditTool, ReadTool, WriteTool
 from codeflow.tools.registry import ToolRegistry
@@ -85,10 +85,19 @@ def build_runtime(
     )
     model_client.current_model = settings.model.current_model
 
+    context = _configure_context(context or ContextManager(), settings)
+    workspace_root = Path(cwd).resolve() if cwd else Path.cwd().resolve()
+
+    def load_project_context_for_path(path: Path) -> None:
+        load_project_docs_for_path(
+            context,
+            path,
+            workspace_root=workspace_root,
+        )
+
     tools = ToolRegistry()
     read_tracker: set[str] = set()
     read_mtimes: dict[str, float] = {}
-    workspace_root = Path(cwd).resolve() if cwd else Path.cwd().resolve()
     bg_manager = BackgroundTaskManager()
 
     tools.register(
@@ -96,6 +105,7 @@ def build_runtime(
             workspace_root=workspace_root,
             read_tracker=read_tracker,
             read_mtimes=read_mtimes,
+            project_context_loader=load_project_context_for_path,
         )
     )
     tools.register(
@@ -103,6 +113,7 @@ def build_runtime(
             workspace_root=workspace_root,
             read_tracker=read_tracker,
             read_mtimes=read_mtimes,
+            project_context_loader=load_project_context_for_path,
         )
     )
     tools.register(
@@ -110,6 +121,7 @@ def build_runtime(
             workspace_root=workspace_root,
             read_tracker=read_tracker,
             read_mtimes=read_mtimes,
+            project_context_loader=load_project_context_for_path,
         )
     )
     tools.register(
@@ -117,26 +129,42 @@ def build_runtime(
             workspace_root=workspace_root,
             read_tracker=read_tracker,
             read_mtimes=read_mtimes,
+            project_context_loader=load_project_context_for_path,
         )
     )
-    tools.register(LSTool(workspace_root=workspace_root))
+    tools.register(
+        LSTool(
+            workspace_root=workspace_root,
+            project_context_loader=load_project_context_for_path,
+        )
+    )
     tools.register(
         BashTool(
             timeout_ms=settings.tools.shell.timeout * 1000,
             blocked_commands=settings.tools.shell.blocked_commands,
             workspace_root=workspace_root,
             bg_manager=bg_manager,
+            project_context_loader=load_project_context_for_path,
         )
     )
-    tools.register(GlobTool(workspace_root=workspace_root))
-    tools.register(GrepTool(workspace_root=workspace_root))
+    tools.register(
+        GlobTool(
+            workspace_root=workspace_root,
+            project_context_loader=load_project_context_for_path,
+        )
+    )
+    tools.register(
+        GrepTool(
+            workspace_root=workspace_root,
+            project_context_loader=load_project_context_for_path,
+        )
+    )
     tools.register(WebFetchTool())
     tools.register(WebSearchTool())
     tools.register(TodoWriteTool())
     tools.register(MonitorTool(bg_manager=bg_manager))
 
     skills = SkillLoader()
-    context = _configure_context(context or ContextManager(), settings)
     agent = Agent(
         model_client=model_client,
         context=context,

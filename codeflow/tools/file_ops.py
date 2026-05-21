@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from codeflow.tools.base import BaseTool
 
@@ -12,6 +12,7 @@ from codeflow.tools.base import BaseTool
 DEFAULT_READ_LIMIT = 2000
 MAX_LINE_LENGTH = 2000
 BINARY_SNIFF_BYTES = 8192
+ProjectContextLoader = Callable[[Path], None]
 
 
 def _looks_binary(path: Path) -> bool:
@@ -46,6 +47,15 @@ def _resolve_workspace_path(path_str: str, workspace_root: Optional[Path]) -> tu
             return None, f"Error: Path is outside the workspace: {path_str}"
 
     return resolved, None
+
+
+def _load_project_context(loader: Optional[ProjectContextLoader], path: Path) -> None:
+    if loader is None:
+        return
+    try:
+        loader(path)
+    except Exception:
+        return
 
 
 class ReadTool(BaseTool):
@@ -87,6 +97,7 @@ Usage:
         workspace_root: Optional[Path | str] = None,
         read_tracker: Optional[set[str]] = None,
         read_mtimes: Optional[dict[str, float]] = None,
+        project_context_loader: Optional[ProjectContextLoader] = None,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
@@ -94,6 +105,7 @@ Usage:
         # downstream Write/Edit tools can detect external modifications
         # before overwriting user changes.
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
+        self.project_context_loader = project_context_loader
 
     async def execute(
         self,
@@ -106,6 +118,7 @@ Usage:
             return error
         if resolved_path is None:
             return f"Error: Invalid path: {file_path}"
+        _load_project_context(self.project_context_loader, resolved_path)
 
         try:
             if not resolved_path.exists():
@@ -204,10 +217,12 @@ Usage:
         workspace_root: Optional[Path | str] = None,
         read_tracker: Optional[set[str]] = None,
         read_mtimes: Optional[dict[str, float]] = None,
+        project_context_loader: Optional[ProjectContextLoader] = None,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
+        self.project_context_loader = project_context_loader
 
     async def execute(self, file_path: str, content: str) -> str:
         resolved_path, error = _resolve_workspace_path(file_path, self.workspace_root)
@@ -215,6 +230,7 @@ Usage:
             return error
         if resolved_path is None:
             return f"Error: Invalid path: {file_path}"
+        _load_project_context(self.project_context_loader, resolved_path)
 
         try:
             resolved_str = str(resolved_path.resolve())
@@ -271,8 +287,13 @@ class LSTool(BaseTool):
         "additionalProperties": False
     }
 
-    def __init__(self, workspace_root: Optional[Path | str] = None):
+    def __init__(
+        self,
+        workspace_root: Optional[Path | str] = None,
+        project_context_loader: Optional[ProjectContextLoader] = None,
+    ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
+        self.project_context_loader = project_context_loader
 
     async def execute(self, path: str, ignore: Optional[list[str]] = None) -> str:
         resolved_path, error = _resolve_workspace_path(path, self.workspace_root)
@@ -280,6 +301,7 @@ class LSTool(BaseTool):
             return error
         if resolved_path is None:
             return f"Error: Invalid path: {path}"
+        _load_project_context(self.project_context_loader, resolved_path)
 
         try:
             if not resolved_path.exists():
@@ -341,10 +363,12 @@ Usage:
         workspace_root: Optional[Path | str] = None,
         read_tracker: Optional[set[str]] = None,
         read_mtimes: Optional[dict[str, float]] = None,
+        project_context_loader: Optional[ProjectContextLoader] = None,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
+        self.project_context_loader = project_context_loader
 
     async def execute(
         self,
@@ -358,6 +382,7 @@ Usage:
             return error
         if resolved_path is None:
             return f"Error: Invalid path: {file_path}"
+        _load_project_context(self.project_context_loader, resolved_path)
 
         try:
             if not resolved_path.exists():
@@ -461,10 +486,12 @@ Usage:
         workspace_root: Optional[Path | str] = None,
         read_tracker: Optional[set[str]] = None,
         read_mtimes: Optional[dict[str, float]] = None,
+        project_context_loader: Optional[ProjectContextLoader] = None,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
+        self.project_context_loader = project_context_loader
 
     async def execute(self, file_path: str, edits: list[dict]) -> str:
         resolved_path, error = _resolve_workspace_path(file_path, self.workspace_root)
@@ -472,6 +499,7 @@ Usage:
             return error
         if resolved_path is None:
             return f"Error: Invalid path: {file_path}"
+        _load_project_context(self.project_context_loader, resolved_path)
 
         if not edits:
             return "Error: edits must be a non-empty list"

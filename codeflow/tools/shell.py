@@ -6,12 +6,23 @@ import asyncio
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from codeflow.tools.base import BaseTool
 
 if TYPE_CHECKING:
     from codeflow.tools.monitor import BackgroundTaskManager
+
+ProjectContextLoader = Callable[[Path], None]
+
+
+def _load_project_context(loader: Optional[ProjectContextLoader], path: Path) -> None:
+    if loader is None:
+        return
+    try:
+        loader(path)
+    except Exception:
+        return
 
 
 class BashTool(BaseTool):
@@ -72,6 +83,7 @@ Output format:
         workspace_root: Optional[Path | str] = None,
         timeout: Optional[float] = None,
         bg_manager: Optional["BackgroundTaskManager"] = None,
+        project_context_loader: Optional[ProjectContextLoader] = None,
     ):
         if timeout_ms is None:
             timeout_ms = int(timeout * 1000) if timeout is not None else 30_000
@@ -79,6 +91,7 @@ Output format:
         self.blocked_commands = blocked_commands or []
         self.workspace_root = Path(workspace_root).resolve() if workspace_root is not None else Path(os.getcwd()).resolve()
         self.bg_manager = bg_manager
+        self.project_context_loader = project_context_loader
 
     def _is_blocked(self, command: str) -> bool:
         normalized = re.sub(r"\s+", " ", command.strip().lower())
@@ -95,7 +108,7 @@ Output format:
             blocked.lower() in normalized for blocked in self.blocked_commands
         )
 
-    def _resolve_workdir(self, workdir: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    def _resolve_workdir(self, workdir: Optional[str]) -> tuple[Optional[Path], Optional[str]]:
         if workdir is None:
             return None, None
         path = Path(workdir)
@@ -113,7 +126,7 @@ Output format:
             return None, f"Error: Working directory not found: {workdir}"
         if not path.is_dir():
             return None, f"Error: Working directory is not a directory: {workdir}"
-        return str(resolved), None
+        return resolved, None
 
     async def execute(
         self,
@@ -135,7 +148,14 @@ Output format:
             resolved_workdir, workdir_error = self._resolve_workdir(workdir)
             if workdir_error:
                 return workdir_error
-            task_id = await self.bg_manager.start(command, workdir=resolved_workdir)
+            _load_project_context(
+                self.project_context_loader,
+                resolved_workdir or self.workspace_root,
+            )
+            task_id = await self.bg_manager.start(
+                command,
+                workdir=str(resolved_workdir) if resolved_workdir else None,
+            )
             return f"Background task started: {task_id}"
 
         if self._is_blocked(command):
@@ -144,6 +164,10 @@ Output format:
         resolved_workdir, workdir_error = self._resolve_workdir(workdir)
         if workdir_error:
             return workdir_error
+        _load_project_context(
+            self.project_context_loader,
+            resolved_workdir or self.workspace_root,
+        )
 
         timeout_ms = self.timeout_ms if timeout is None else int(timeout)
         timeout_ms = max(1, min(timeout_ms, 600_000))
@@ -154,7 +178,7 @@ Output format:
                 command,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                cwd=resolved_workdir,
+                cwd=str(resolved_workdir) if resolved_workdir else None,
             )
 
             try:

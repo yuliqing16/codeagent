@@ -159,7 +159,7 @@ python3 -m codeflow -d -m "你的消息"
 python3 -m codeflow -t
 ```
 
-- `TUI`、`REPL` 和 `headless` 都会在启动时加载当前项目根目录下的 `AGENTS.md`
+- `TUI`、`REPL` 和 `headless` 启动时会按项目路径加载适用的 `AGENTS.md`；文件、搜索和 shell 工具访问子目录时会补充加载更深层规则
 - `Build` / `Plan` 协作模式可由 TUI 快捷键或模型工具切换；TUI 会同步更新模式提示
 - `AskUserQuestion` 在 TUI 中显示决策卡片，在 REPL 中提示输入；headless 模式会报告当前无法交互回答
 
