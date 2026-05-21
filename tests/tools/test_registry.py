@@ -33,3 +33,11 @@ def test_registry_to_openai_tools():
     assert len(tools) == 1
     assert tools[0]["type"] == "function"
     assert tools[0]["function"]["name"] == "mock_tool"
+
+
+def test_tool_metadata_defaults_to_read_only_false_and_timeout():
+    tool = MockTool()
+
+    assert tool.read_only is False
+    assert tool.mutates_files is False
+    assert tool.default_timeout_ms is None

@@ -6,15 +6,21 @@ from codeflow.commands.builtin import (
     ChatCommand,
     ClearCommand,
     CompressCommand,
+    DiffCommand,
+    EvalCommand,
     ExportCommand,
+    FormatCommand,
     HelpCommand,
     InitCommand,
     ModelCommand,
+    MonitorCommand,
     QuitCommand,
+    RevertCommand,
     SkillCommand,
     SkillsCommand,
     StatsCommand,
     ToolsCommand,
+    VerifyCommand,
 )
 from codeflow.commands.registry import CommandRegistry
 
@@ -25,6 +31,12 @@ def build_builtin_command_registry() -> CommandRegistry:
     registry.register(ClearCommand())
     registry.register(AboutCommand())
     registry.register(ToolsCommand())
+    registry.register(VerifyCommand())
+    registry.register(DiffCommand())
+    registry.register(FormatCommand())
+    registry.register(RevertCommand())
+    registry.register(EvalCommand())
+    registry.register(MonitorCommand())
     registry.register(SkillsCommand())
     registry.register(SkillCommand())
     registry.register(QuitCommand())

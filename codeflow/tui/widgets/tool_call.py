@@ -1,6 +1,7 @@
 """Compact tool call display widget."""
 
 from textual.widgets import Static
+from textual.events import Click
 from rich.text import Text
 from rich.style import Style
 
@@ -60,9 +61,12 @@ class ToolCallWidget(Static):
         self._elapsed_ms = 0.0
         self._truncated = False
         self._summary_text = ""
+        self._expanded = False
+        self._detail_text = ""
         self.add_class("tool-event")
         
         self._summary_widget: Static | None = None
+        self._detail_widget: Static | None = None
         self._refresh_summary()
     
     @property
@@ -96,6 +100,14 @@ class ToolCallWidget(Static):
     @property
     def summary_text(self) -> str:
         return self._summary_text
+
+    @property
+    def expanded(self) -> bool:
+        return self._expanded
+
+    @property
+    def detail_text(self) -> str:
+        return self._detail_text
     
     def compose(self):
         self._summary_widget = Static(self._build_summary_line(), classes="summary")
@@ -196,5 +208,22 @@ class ToolCallWidget(Static):
         self._refresh_summary()
 
     def expand(self):
-        """Keep compatibility with older key handling; compact rows do not expand."""
+        """Toggle full result visibility for the selected tool call."""
+        self._expanded = not self._expanded
+        self._detail_text = self._result if self._expanded else ""
+        if self._expanded:
+            if self._detail_widget is None and self.is_mounted:
+                self._detail_widget = Static(self._detail_text, classes="detail")
+                self.mount(self._detail_widget)
+            elif self._detail_widget is not None:
+                self._detail_widget.display = True
+                self._detail_widget.update(self._detail_text)
+        elif self._detail_widget is not None:
+            self._detail_widget.remove()
+            self._detail_widget = None
         self._refresh_summary()
+
+    def on_click(self, event: Click):
+        event.stop()
+        if self._status != "running":
+            self.expand()

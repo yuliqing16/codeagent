@@ -6,6 +6,7 @@ from codeflow.collaboration import CollaborationMode
 from codeflow.config.settings import Settings, ModelSettings
 from codeflow.model.client import OpenAIClient
 from codeflow.stats import SessionStats
+from codeflow.tools.verify import VerificationStatus
 from codeflow.tui.widgets.preview import PreviewWidget
 from codeflow.tui.widgets.sidebar import (
     AgentSidebarWidget,
@@ -43,8 +44,15 @@ def test_sidebar_state_summarizes_model_skills_and_activity():
     client = OpenAIClient("https://api.test.com/v1", "key")
     client.current_model = "test-model"
     stats = SessionStats()
-    stats.record_tool_call("Read", "call-1", 12.5)
-    stats.record_tool_call("Bash", "call-2", 30.0, is_error=True)
+    stats.record_tool_call("Read", "call-1", 12.5, args={"file_path": "/tmp/a.py"}, result="ok")
+    stats.record_tool_call(
+        "Bash",
+        "call-2",
+        30.0,
+        is_error=True,
+        args={"command": "pytest tests/ -q"},
+        result="failed output",
+    )
     stats.end_api_call("test-model", input_tokens=1000, output_tokens=250)
 
     class SkillStub:
@@ -71,10 +79,61 @@ def test_sidebar_state_summarizes_model_skills_and_activity():
     assert state.skill_count == 1
     assert state.skills[0].name == "code-review"
     assert state.recent_tools[0].name == "Bash"
+    assert state.recent_tools[0].target == "pytest tests/ -q"
+    assert state.recent_tools[0].result_preview == "failed output"
     assert state.failed_tool_calls == 1
     assert state.api_request_count == 1
     assert state.api_input_tokens == 1000
     assert state.api_output_tokens == 250
+
+
+def test_sidebar_state_includes_verification_status():
+    context = ContextManager(max_tokens=100000)
+    verification = VerificationStatus(
+        last_status="failed",
+        last_command="pytest tests/ -q",
+        last_output="failed output",
+    )
+
+    state = build_sidebar_state(
+        context=context,
+        model_client=OpenAIClient("https://api.test.com/v1", "key"),
+        settings=Settings(model=ModelSettings(current_model="gpt-4")),
+        skills={},
+        stats=SessionStats(),
+        collaboration_mode=CollaborationMode.BUILD,
+        verification_status=verification,
+    )
+
+    assert state.verification_status == "failed"
+    assert state.verification_command == "pytest tests/ -q"
+
+
+def test_sidebar_files_mark_changed_files(tmp_path):
+    from codeflow.tools.file_ops import DiffTool, EditTool, FileReadTool
+
+    file_path = tmp_path / "changed.py"
+    file_path.write_text("x = 1\n")
+    read = FileReadTool(workspace_root=tmp_path)
+    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
+
+    import asyncio
+
+    asyncio.run(read.execute(file_path=str(file_path)))
+    asyncio.run(edit.execute(file_path=str(file_path), old_string="x = 1", new_string="x = 2"))
+
+    context = ContextManager(max_tokens=100000)
+    context.add_file(str(file_path), file_path.read_text())
+    state = build_sidebar_state(
+        context=context,
+        model_client=OpenAIClient("https://api.test.com/v1", "key"),
+        settings=Settings(model=ModelSettings(current_model="gpt-4")),
+        skills={},
+        stats=SessionStats(),
+        collaboration_mode=CollaborationMode.BUILD,
+    )
+
+    assert state.loaded_files[0].status == "changed"
 
 
 @pytest.mark.asyncio

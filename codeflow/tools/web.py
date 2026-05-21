@@ -48,6 +48,7 @@ class WebFetchTool(BaseTool):
     """Fetches content from a specified URL"""
 
     name = "WebFetch"
+    read_only = True
     description = """\
 - Fetches content from a specified URL and processes it
 - Takes a URL and returns the content as markdown
@@ -149,6 +150,7 @@ class WebSearchTool(BaseTool):
     """Search the web for information"""
 
     name = "WebSearch"
+    read_only = True
     description = """\
 - Allows searching the web and use the results to inform responses
 - Provides up-to-date information for current events and recent data

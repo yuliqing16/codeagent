@@ -41,6 +41,10 @@ class AgentTool(BaseTool):
                 "type": "number",
                 "description": "Timeout in seconds for the subagent",
             },
+            "allow_writes": {
+                "type": "boolean",
+                "description": "Allow the subagent to use file-mutating tools. Defaults to false; read/search/verification tools remain available.",
+            },
         },
         "required": ["task"],
         "additionalProperties": False,
@@ -56,6 +60,7 @@ class AgentTool(BaseTool):
         tools: Optional[list[str]] = None,
         max_turns: int = 10,
         timeout: int = 300,
+        allow_writes: bool = False,
     ) -> str:
         default_prompt = (
             "You are a focused coding assistant. "
@@ -65,7 +70,7 @@ class AgentTool(BaseTool):
         )
         config = SubAgentConfig(
             system_prompt=system_prompt or default_prompt,
-            tools=tools,
+            tools=tools if tools is not None else self._default_allowed_tools(allow_writes),
             max_turns=max_turns,
             timeout=timeout,
         )
@@ -87,3 +92,20 @@ class AgentTool(BaseTool):
             content = content[:2000] + "... [truncated]"
 
         return f"{bridge_summary}\n\n{content}"
+
+    def _default_allowed_tools(self, allow_writes: bool) -> list[str]:
+        allowed: list[str] = []
+        for name in self._agent.tools.list_names():
+            tool = self._agent.tools.get(name)
+            if tool is None:
+                continue
+            if allow_writes:
+                allowed.append(name)
+                continue
+            if getattr(tool, "mutates_files", False):
+                continue
+            if name == "Bash":
+                continue
+            if getattr(tool, "read_only", False) or name == "Verify":
+                allowed.append(name)
+        return allowed

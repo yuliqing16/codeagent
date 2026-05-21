@@ -19,6 +19,8 @@ from codeflow.collaboration import CollaborationMode
 from codeflow.config.settings import Settings
 from codeflow.model.client import OpenAIClient
 from codeflow.stats import SessionStats
+from codeflow.tools.file_ops import get_file_change_status
+from codeflow.tools.verify import VerificationStatus
 from codeflow.tui.widgets.preview import PreviewWidget
 
 
@@ -39,13 +41,17 @@ class FileSummary:
     line_count: int
     token_count: int
     last_accessed: float = 0.0
+    status: str = "untracked"
 
 
 @dataclass(slots=True)
 class ToolSummary:
+    call_id: str
     name: str
     elapsed_ms: float
     is_error: bool = False
+    target: str = ""
+    result_preview: str = ""
 
 
 @dataclass(slots=True)
@@ -85,6 +91,9 @@ class SidebarState:
     api_request_count: int = 0
     api_input_tokens: int = 0
     api_output_tokens: int = 0
+    verification_status: str = "not_run"
+    verification_command: str = ""
+    verification_elapsed_ms: float = 0.0
     skill_count: int = 0
     skills: list[SkillSummary] = field(default_factory=list)
 
@@ -131,6 +140,7 @@ def build_sidebar_state(
     stats: SessionStats,
     collaboration_mode: CollaborationMode,
     running_tools: list[str] | None = None,
+    verification_status: VerificationStatus | None = None,
 ) -> SidebarState:
     """Build a pure sidebar state snapshot from app runtime objects."""
     current_tokens = context.count_rendered_tokens()
@@ -151,6 +161,7 @@ def build_sidebar_state(
             line_count=len(file_context.content.splitlines()),
             token_count=len(context.system_layer.encode(file_context.to_context_string())),
             last_accessed=file_context.last_accessed,
+            status=get_file_change_status(file_context.path),
         )
         for file_context in sorted(
             context.project_layer.files.values(),
@@ -191,9 +202,12 @@ def build_sidebar_state(
         loaded_files=loaded_files,
         recent_tools=[
             ToolSummary(
+                call_id=tool.call_id,
                 name=tool.name,
                 elapsed_ms=tool.elapsed_ms,
                 is_error=tool.is_error,
+                target=tool.target,
+                result_preview=tool.result.strip().splitlines()[0] if tool.result.strip() else "",
             )
             for tool in stats.tool_calls[-8:][::-1]
         ],
@@ -204,6 +218,15 @@ def build_sidebar_state(
         api_request_count=api_request_count,
         api_input_tokens=api_input_tokens,
         api_output_tokens=api_output_tokens,
+        verification_status=(
+            verification_status.last_status if verification_status else "not_run"
+        ),
+        verification_command=(
+            verification_status.last_command if verification_status else ""
+        ),
+        verification_elapsed_ms=(
+            verification_status.last_elapsed_ms if verification_status else 0.0
+        ),
         skill_count=len(skill_summaries),
         skills=skill_summaries,
     )
@@ -386,6 +409,19 @@ class AgentSidebarWidget(VerticalScroll):
             text.append("\nHealth      normal\n", style="#8bd5a0")
         if state.overflow_message:
             text.append(f"{state.overflow_message}\n", style="#f3c37a")
+
+        text.append("\nVerification\n", style="bold #d7e8ff")
+        verification_style = {
+            "passed": "#8bd5a0",
+            "failed": "#f87171",
+            "timeout": "#f87171",
+            "error": "#f87171",
+            "not_run": "#8b9bb0",
+        }.get(state.verification_status, "#f3c37a")
+        text.append(f"Status      {state.verification_status}\n", style=verification_style)
+        if state.verification_command:
+            text.append("Command     ", style="#8b9bb0")
+            text.append(f"{state.verification_command[:42]}\n", style="#c9d6e6")
         return text
 
     def _render_files(self) -> Text:
@@ -399,7 +435,7 @@ class AgentSidebarWidget(VerticalScroll):
         for file_summary in self.state.loaded_files[:8]:
             text.append(_short_path(file_summary.path), style="#c9d6e6")
             text.append(
-                f"  {file_summary.line_count} lines  {_format_tokens(file_summary.token_count)}\n",
+                f"  {file_summary.status}  {file_summary.line_count} lines  {_format_tokens(file_summary.token_count)}\n",
                 style="#8b9bb0",
             )
         return text
@@ -422,12 +458,17 @@ class AgentSidebarWidget(VerticalScroll):
             text.append(f"{tool.name:<12}", style="#c9d6e6")
             text.append(f"{tool.elapsed_ms:.1f}ms  ", style="#8b9bb0")
             text.append(f"{status}\n", style=style)
+            if tool.target:
+                text.append(f"  {_short_path(tool.target, 36)}\n", style="#8b9bb0")
+            if tool.result_preview:
+                text.append(f"  {tool.result_preview[:48]}\n", style="#8b9bb0")
 
         text.append("\nTotals\n", style="bold #d7e8ff")
         text.append(f"Tool calls  {self.state.tool_call_count}\n", style="#c9d6e6")
         text.append(f"Failures    {self.state.failed_tool_calls}\n", style="#c9d6e6")
         text.append(f"Success     {self.state.tool_success_rate:.0f}%\n", style="#c9d6e6")
         text.append(f"API calls   {self.state.api_request_count}\n", style="#c9d6e6")
+        text.append(f"Verify      {self.state.verification_status}\n", style="#c9d6e6")
         text.append(
             f"Tokens      {_format_tokens(self.state.api_input_tokens)} in / "
             f"{_format_tokens(self.state.api_output_tokens)} out\n",

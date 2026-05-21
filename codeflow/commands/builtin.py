@@ -2,9 +2,16 @@
 
 import sys
 import platform
+from pathlib import Path
 
 from codeflow import __version__
 from codeflow.commands.base import BaseCommand, CommandContext, CommandResult
+from codeflow.eval.runner import (
+    format_eval_report,
+    load_eval_tasks,
+    run_eval_tasks,
+    write_eval_report,
+)
 from codeflow.stats import get_stats
 from codeflow.stats_context import collect_stats_data
 from codeflow.tools.skills import ActivateSkillTool
@@ -65,6 +72,131 @@ class ToolsCommand(BaseCommand):
                 lines.append(f"  - {tool}")
             return CommandResult(success=True, message="\n".join(lines))
         return CommandResult(success=True, message="No tools available")
+
+
+class VerifyCommand(BaseCommand):
+    """Run project verification."""
+
+    name = "verify"
+    description = "Run verification command or auto-detected tests"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        tool = ctx.app.tools.get("Verify")
+        if tool is None:
+            return CommandResult(success=False, message="Verify tool is not available")
+        command = " ".join(ctx.args).strip() or None
+        result = await tool.execute(command=command)
+        return CommandResult(success=not result.startswith("Verification: error"), message=result)
+
+
+class DiffCommand(BaseCommand):
+    """Show CodeFlow-tracked changes."""
+
+    name = "diff"
+    description = "Show tracked file changes"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        tool = ctx.app.tools.get("Diff")
+        if tool is None:
+            return CommandResult(success=False, message="Diff tool is not available")
+        file_path = ctx.args[0] if ctx.args else None
+        result = await tool.execute(file_path=file_path)
+        return CommandResult(success=not result.startswith("Error:"), message=result)
+
+
+class FormatCommand(BaseCommand):
+    """Format a source file."""
+
+    name = "format"
+    description = "Format a source file"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        if not ctx.args:
+            return CommandResult(success=True, message="Usage: /format <absolute-file-path>")
+        tool = ctx.app.tools.get("Format")
+        if tool is None:
+            return CommandResult(success=False, message="Format tool is not available")
+        result = await tool.execute(file_path=ctx.args[0])
+        return CommandResult(success=not result.startswith("Error:"), message=result)
+
+
+class RevertCommand(BaseCommand):
+    """Revert CodeFlow-tracked changes."""
+
+    name = "revert"
+    description = "Revert a file to CodeFlow's session snapshot"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        if not ctx.args:
+            return CommandResult(success=True, message="Usage: /revert <absolute-file-path>")
+        tool = ctx.app.tools.get("RevertOwnChanges")
+        if tool is None:
+            return CommandResult(success=False, message="RevertOwnChanges tool is not available")
+        result = await tool.execute(file_path=ctx.args[0])
+        return CommandResult(success=not result.startswith("Error:"), message=result)
+
+
+class EvalCommand(BaseCommand):
+    """Run a CodeFlow eval task file."""
+
+    name = "eval"
+    description = "Run eval tasks from a JSON or JSONL file"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        if not ctx.args:
+            return CommandResult(success=True, message="Usage: /eval <tasks.jsonl|tasks.json>")
+        args = list(ctx.args)
+        report_path: Path | None = None
+        if "--report" in args:
+            index = args.index("--report")
+            if index + 1 >= len(args):
+                return CommandResult(success=False, message="Usage: /eval <tasks-file> --report <report.md>")
+            report_path = Path(args[index + 1])
+            del args[index : index + 2]
+        task_path = Path(args[0])
+        try:
+            tasks = load_eval_tasks(task_path)
+            results = await run_eval_tasks(tasks, agent_factory=lambda task: ctx.app.agent)
+            report = format_eval_report(results)
+            if report_path is not None:
+                write_eval_report(report_path, results)
+                report = f"{report}\n\nReport: {report_path}"
+            return CommandResult(success=all(result.success for result in results), message=report)
+        except Exception as exc:
+            return CommandResult(success=False, message=f"Eval failed: {exc}")
+
+
+class MonitorCommand(BaseCommand):
+    """Control background shell tasks."""
+
+    name = "monitor"
+    description = "List, read, or stop background tasks"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        tool = ctx.app.tools.get("Monitor")
+        if tool is None:
+            return CommandResult(success=False, message="Monitor tool is not available")
+        if not ctx.args:
+            return CommandResult(
+                success=True,
+                message="Usage: /monitor <list|read|stop> [task_id] [lines|signal]",
+            )
+        action = ctx.args[0]
+        if action == "list":
+            result = await tool.execute(action="list")
+        elif action == "read":
+            if len(ctx.args) < 2:
+                return CommandResult(success=True, message="Usage: /monitor read <task_id> [lines]")
+            lines = int(ctx.args[2]) if len(ctx.args) >= 3 and ctx.args[2].isdigit() else 50
+            result = await tool.execute(action="read", task_id=ctx.args[1], lines=lines)
+        elif action == "stop":
+            if len(ctx.args) < 2:
+                return CommandResult(success=True, message="Usage: /monitor stop <task_id> [SIGTERM|SIGINT|SIGKILL]")
+            signal = ctx.args[2] if len(ctx.args) >= 3 else "SIGTERM"
+            result = await tool.execute(action="stop", task_id=ctx.args[1], signal=signal)
+        else:
+            return CommandResult(success=True, message=f"Unknown monitor action: {action}")
+        return CommandResult(success=not result.startswith("Error:"), message=result)
 
 
 class SkillsCommand(BaseCommand):

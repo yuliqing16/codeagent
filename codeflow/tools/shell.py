@@ -29,6 +29,7 @@ class BashTool(BaseTool):
     """Execute bash commands"""
 
     name = "Bash"
+    runs_process = True
     description = """Executes a given bash command as a single shell invocation with optional timeout and working directory.
 
 Usage notes:
@@ -88,6 +89,7 @@ Output format:
         if timeout_ms is None:
             timeout_ms = int(timeout * 1000) if timeout is not None else 30_000
         self.timeout_ms = timeout_ms
+        self.default_timeout_ms = max(1, min(timeout_ms + 1_000, 601_000))
         self.blocked_commands = blocked_commands or []
         self.workspace_root = Path(workspace_root).resolve() if workspace_root is not None else Path(os.getcwd()).resolve()
         self.bg_manager = bg_manager

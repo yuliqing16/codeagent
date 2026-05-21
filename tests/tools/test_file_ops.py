@@ -385,3 +385,61 @@ async def test_write_detects_external_modification(tmp_path: Path):
     result = await write.execute(file_path=str(file_path), content="v3 from agent")
     assert "modified" in result.lower() or "external" in result.lower()
     assert file_path.read_text() == "v2 external"
+
+
+@_pytest.mark.asyncio
+async def test_diff_shows_workspace_changes(tmp_path: Path):
+    from codeflow.tools.file_ops import DiffTool, FileReadTool, EditTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("x = 1\n")
+    read = FileReadTool(workspace_root=tmp_path)
+    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
+    diff = DiffTool(workspace_root=tmp_path)
+
+    await read.execute(file_path=str(file_path))
+    await edit.execute(file_path=str(file_path), old_string="x = 1", new_string="x = 2")
+    result = await diff.execute(file_path=str(file_path))
+
+    assert "--- baseline/code.py" in result
+    assert "+++ current/code.py" in result
+    assert "-x = 1" in result
+    assert "+x = 2" in result
+
+
+@_pytest.mark.asyncio
+async def test_revert_own_changes_restores_snapshot(tmp_path: Path):
+    from codeflow.tools.file_ops import EditTool, FileReadTool, RevertTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("x = 1\n")
+    read = FileReadTool(workspace_root=tmp_path)
+    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
+    revert = RevertTool(workspace_root=tmp_path)
+
+    await read.execute(file_path=str(file_path))
+    await edit.execute(file_path=str(file_path), old_string="x = 1", new_string="x = 2")
+    result = await revert.execute(file_path=str(file_path))
+
+    assert "Reverted" in result
+    assert file_path.read_text() == "x = 1\n"
+
+
+@_pytest.mark.asyncio
+async def test_patch_apply_applies_unified_diff(tmp_path: Path):
+    from codeflow.tools.file_ops import PatchApplyTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("x = 1\n")
+    patch = """--- a/code.py
++++ b/code.py
+@@ -1 +1 @@
+-x = 1
++x = 2
+"""
+    tool = PatchApplyTool(workspace_root=tmp_path)
+
+    result = await tool.execute(patch=patch)
+
+    assert "Applied patch" in result
+    assert file_path.read_text() == "x = 2\n"

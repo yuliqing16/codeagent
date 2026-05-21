@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import time
 from typing import Awaitable, Callable, Optional
 
@@ -46,6 +47,7 @@ async def run_tool(
     on_tool_start: Optional[Callable[[str, dict, str], None]] = None,
     on_tool_end: Optional[Callable[[str, str, float, str], None]] = None,
     on_tool_call: Optional[Callable[[str, dict], None]] = None,
+    default_timeout_ms: Optional[int] = None,
 ) -> str:
     """Execute a single tool call with consistent error handling and callbacks.
 
@@ -86,9 +88,27 @@ async def run_tool(
 
     start_time = time.perf_counter()
     try:
-        result = await tool.execute(**args)
+        timeout_ms = (
+            getattr(tool, "default_timeout_ms", None)
+            if getattr(tool, "default_timeout_ms", None) is not None
+            else default_timeout_ms
+        )
+        if timeout_ms is not None and timeout_ms > 0:
+            result = await asyncio.wait_for(
+                tool.execute(**args),
+                timeout=timeout_ms / 1000,
+            )
+        else:
+            result = await tool.execute(**args)
         if result is None:
             result = ""
+    except asyncio.TimeoutError:
+        timeout_ms = (
+            getattr(tool, "default_timeout_ms", None)
+            if getattr(tool, "default_timeout_ms", None) is not None
+            else default_timeout_ms
+        )
+        result = f"Error: Tool '{name}' timed out after {int(timeout_ms or 0)}ms"
     except Exception as exc:
         debug.log_error(exc, f"Error executing tool {name}")
         result = f"Error: {type(exc).__name__}: {exc}"

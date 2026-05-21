@@ -16,7 +16,8 @@ codeflow/
 │   ├── core.py           # Main Agent class
 │   ├── history.py        # Session history persistence
 │   ├── prompt_builder.py # Composable system prompt sections
-│   └── subagent.py       # Parallel subagent execution
+│   ├── subagent.py       # Parallel subagent execution
+│   └── tool_execution.py # Shared tool argument parsing, timeout, and callbacks
 │
 ├── config/               # Configuration management
 │   ├── paths.py          # Path constants
@@ -31,13 +32,22 @@ codeflow/
 │
 ├── tools/                # Tool layer
 │   ├── base.py           # Tool base classes
-│   ├── file_ops.py       # file_read, file_write
+│   ├── file_ops.py       # Read, Write, Edit, MultiEdit, Diff, PatchApply
 │   ├── registry.py       # Tool registry
-│   ├── shell.py          # shell_exec
+│   ├── shell.py          # Bash shell execution
 │   ├── search.py         # Search tools (ripgrep, ag)
 │   ├── todo.py           # Todo management
+│   ├── verify.py         # Verification command runner and status tracking
+│   ├── repo_map.py       # Python AST symbol map
+│   ├── format.py         # Lightweight source formatter
+│   ├── monitor.py        # Background shell task control
 │   ├── web.py            # Web fetching
-│   └── skills.py         # Skill invocation tool
+│   ├── skills.py         # Skill invocation tool
+│   └── agent_tool.py     # SubAgent invocation tool
+│
+├── eval/                 # Repeatable coding-agent eval runner
+│   ├── __init__.py
+│   └── runner.py         # JSON/JSONL task loading, execution, reports
 │
 ├── tui/                  # Textual UI
 │   ├── app.py            # Main TUI application
@@ -61,10 +71,10 @@ codeflow/
 ## Core Modules
 
 ### agent/core.py
-The main `Agent` class that orchestrates LLM interaction, tool execution, and context management. Handles the main conversation loop and decision-making.
+The main `Agent` class that orchestrates LLM interaction, tool execution, and context management. Handles the main conversation loop, Build/Plan tool exposure, same-turn tool scheduling, and verification status wiring.
 
 ### agent/context.py
-Manages conversation context, including message history, loaded files, and token tracking. Automatically compresses context when needed.
+Manages conversation context, including message history, loaded files, structured runtime facts, and token tracking. Automatically prunes old tool outputs and compresses context when needed.
 
 ### agent/prompt_builder.py
 Builds the base system prompt from named sections such as identity, safety, tone, engineering workflow, task management, skills, tool policy, project instructions, environment, and code-reference rules. Collaboration mode prompts remain transient overlays from `collaboration.py` so Build/Plan switching does not rewrite the base prompt.
@@ -73,7 +83,10 @@ Builds the base system prompt from named sections such as identity, safety, tone
 `SessionManager` for persisting and restoring conversation sessions. Saves to `~/.codeflow/history/`, including tool-call metadata, summary state, and file metadata needed for semantic session restore.
 
 ### agent/subagent.py
-`SubAgent` class for executing specialized subtasks in parallel. Supports concurrent execution with configurable limits.
+`SubAgent` class for executing specialized subtasks in parallel. Supports concurrent execution with configurable limits. SubAgents launched through the `Agent` tool default to read-only and verification tools unless write access is explicitly requested.
+
+### agent/tool_execution.py
+Shared tool-call helper used by Agent and SubAgent. It aggregates streamed tool-call chunks, parses JSON arguments, applies allow-list checks, enforces tool/default timeouts, and emits consistent start/end callbacks.
 
 ### model/client.py
 `LLMClient` providing a unified interface to OpenAI-compatible APIs. Handles authentication, retries, buffered streaming retries, and indexed tool-call fragment parsing.
@@ -81,11 +94,23 @@ Builds the base system prompt from named sections such as identity, safety, tone
 ### tools/registry.py
 `ToolRegistry` for discovering, registering, and executing tools. Tools are discovered via entry points or explicit registration.
 
+### tools/verify.py
+`VerifyTool` runs a supplied or auto-discovered verification command and records the latest `VerificationStatus`. Common auto-discovery covers pytest, npm, cargo, and go projects.
+
+### tools/file_ops.py
+File tools enforce absolute workspace paths, read-before-write/edit, mtime guards, session snapshots for diff/revert, binary-safe reads, and atomic multi-edit semantics. `Diff`, `PatchApply`, and `RevertOwnChanges` use the session snapshot captured when CodeFlow first observes a file.
+
+### eval/runner.py
+Minimal repeatable eval harness. Loads JSON/JSONL task files, runs each prompt through an agent factory, verifies each task with `VerifyTool`, and emits text/Markdown reports.
+
 ### skills/loader.py
 `SkillLoader` that discovers SKILL.md-configured skills from `~/.codeflow/skills/`, `~/.agent/skills/`, and `./.codeflow/skills/`. Supports keyword and manual triggers.
 
 ### tui/app.py
 The main `CodeFlowApp` class extending `textual.app.App`. Manages layout, screens, and the reactive UI state.
+
+### tui/widgets/sidebar.py
+Builds the tabbed Agent Sidebar state from context, model settings, stats, skills, running tools, file snapshots, and verification status. The UI keeps the preview in `Files`, operational telemetry in `Activity`, and verification/session health in `Overview`.
 
 ### commands/registry.py
 `CommandRegistry` for slash command discovery and execution. Commands can be registered via decorators or entry points.
@@ -101,15 +126,35 @@ The main `CodeFlowApp` class extending `textual.app.App`. Manages layout, screen
 1. **User Input** (TUI, REPL, or headless command line) → `Agent.process()`
 2. **Context Preparation** → `Context.add_message()`, token counting
 3. **LLM Call** → `LLMClient.chat_completion()` with tools
-4. **Tool Execution** (if requested) → `ToolRegistry.execute()`
+4. **Tool Execution** (if requested) → `Agent._execute_tool_batch()` → `run_tool()`
 5. **Response Handling** → Format and display results
 6. **History Update** → `SessionManager` persists messages, tool-call links, summaries, and file context metadata
 
 All three entry points load applicable project docs such as `AGENTS.md` into the permanent project-docs layer before user interaction begins. File, search, and shell tools can load deeper `AGENTS.md` files for paths they access during the session.
 
+Tool execution uses the tool metadata declared on `BaseTool`:
+- `read_only` tools can run concurrently within the same model-requested batch.
+- `mutates_files` and `runs_process` tools are serialized in model order so file and process side effects remain predictable.
+- `default_timeout_ms` on a tool overrides the runtime default; otherwise `tools.default_timeout_ms` is used.
+- Results are still appended to context in the original tool-call order so provider `tool_call_id` associations remain valid.
+
+The TUI receives `on_tool_start` / `on_tool_end` callbacks for compact one-line events. Completed tool events can be expanded in chat, while the sidebar stores target/result previews for recent tools.
+
+Verification data flow:
+1. `VerifyTool` executes a command or discovers one from project files.
+2. It updates the shared `VerificationStatus`.
+3. Status bar and Agent Sidebar render the latest status/command.
+4. `Agent._record_tool_fact()` also records a compact verification fact in context.
+
+Eval data flow:
+1. `/eval` loads tasks with `load_eval_tasks()`.
+2. `run_eval_tasks()` runs `agent.run_task(prompt)` for each task.
+3. Each task is checked with `VerifyTool` in the task workdir.
+4. `format_eval_report()` summarizes pass/fail counts and per-task status; `--report` writes the same report to disk.
+
 For SubAgents:
 1. Parent Agent delegates to `SubAgent.execute()`
-2. SubAgent runs its own LLM loop with restricted tools/context
+2. SubAgent runs its own LLM loop with restricted tools/context; write tools are excluded unless explicitly allowed
 3. Results returned to parent as tool call result
 
 For Skills:

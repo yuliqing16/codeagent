@@ -187,6 +187,48 @@ class ProgressDisplay(Static):
             self._content_widget.update(Text(""))
 
 
+class VerificationDisplay(Static):
+    """Compact verification status display."""
+
+    DEFAULT_CSS = """
+    VerificationDisplay {
+        width: auto;
+        content-align: left middle;
+        padding: 0 1;
+    }
+    """
+
+    STATUS_COLORS = {
+        "passed": "green",
+        "failed": "red",
+        "timeout": "red",
+        "error": "red",
+        "not_run": "dim",
+    }
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._status = "not_run"
+        self._refresh_display()
+
+    def set_status(self, status: str):
+        self._status = status or "not_run"
+        self._refresh_display()
+
+    def _refresh_display(self):
+        try:
+            self.update(self._format_display())
+        except NoActiveAppError:
+            pass
+
+    def _format_display(self) -> Text:
+        color = self.STATUS_COLORS.get(self._status, "yellow")
+        text = Text()
+        text.append("Verify: ", style="dim")
+        text.append(self._status, style=f"bold {color}")
+        return text
+
+
 class StatusBarWidget(Horizontal):
     """Status bar combining context usage and progress"""
     
@@ -208,10 +250,13 @@ class StatusBarWidget(Horizontal):
         super().__init__(**kwargs)
         self._context_display: ContextUsageDisplay | None = None
         self._progress_display: ProgressDisplay | None = None
+        self._verification_display: VerificationDisplay | None = None
     
     def compose(self):
         self._context_display = ContextUsageDisplay()
         yield self._context_display
+        self._verification_display = VerificationDisplay()
+        yield self._verification_display
         yield Static(" ", classes="spacer")
         self._progress_display = ProgressDisplay()
         yield self._progress_display
@@ -220,6 +265,11 @@ class StatusBarWidget(Horizontal):
         """Update context usage display"""
         if self._context_display:
             self._context_display.set_context(current_tokens, max_tokens)
+
+    def update_verification(self, status: str):
+        """Update verification status display."""
+        if self._verification_display:
+            self._verification_display.set_status(status)
     
     def start(self, status: str, operation: str = ""):
         """Start progress animation"""

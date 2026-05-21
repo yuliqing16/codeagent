@@ -43,6 +43,8 @@ class Agent:
         on_context_compressed: Optional[Callable[[str], None]] = None,
         on_user_question: Optional[Callable] = None,
         on_collaboration_mode_change: Optional[Callable[[CollaborationMode], None]] = None,
+        default_tool_timeout_ms: Optional[int] = 300_000,
+        verification_status=None,
     ):
         self.model_client = model_client
         self.context = context or ContextManager()
@@ -58,6 +60,8 @@ class Agent:
         self.on_context_compressed = on_context_compressed
         self.on_user_question = on_user_question
         self.on_collaboration_mode_change = on_collaboration_mode_change
+        self.default_tool_timeout_ms = default_tool_timeout_ms
+        self.verification_status = verification_status
         self.collaboration_mode = CollaborationMode.BUILD
         self._cancelled = False
         
@@ -240,16 +244,15 @@ class Agent:
                     reasoning_content=full_reasoning or None,
                 )
 
-                # 2. Execute all tool calls concurrently while preserving the
-                # ordering of the resulting tool messages so that tool_call_ids
-                # line up with the assistant message.
-                results = await asyncio.gather(
-                    *(
-                        self._execute_tool(tc, allowed_tools=allowed_tool_names)
-                        for tc in ordered_tool_calls
-                    )
+                # 2. Execute tool calls with the harness policy while
+                # preserving result order so tool_call_ids line up with the
+                # assistant message.
+                results = await self._execute_tool_batch(
+                    ordered_tool_calls,
+                    allowed_tools=allowed_tool_names,
                 )
                 for tc, result in zip(ordered_tool_calls, results):
+                    self._record_tool_fact(tc, result)
                     self.context.add_message(
                         role="tool",
                         content=result,
@@ -287,7 +290,69 @@ class Agent:
             on_tool_start=self.on_tool_start,
             on_tool_end=self.on_tool_end,
             on_tool_call=self.on_tool_call,
+            default_timeout_ms=self.default_tool_timeout_ms,
         )
+
+    async def _execute_tool_batch(
+        self,
+        tool_calls: list[dict],
+        allowed_tools: Optional[set[str]] = None,
+    ) -> list[str]:
+        """Execute a model tool-call batch.
+
+        Pure read-only calls can run together. Calls that mutate files or spawn
+        processes are executed in model order so stateful side effects remain
+        predictable.
+        """
+        results: list[str] = [""] * len(tool_calls)
+        read_only_group: list[tuple[int, dict]] = []
+
+        async def flush_read_only_group() -> None:
+            nonlocal read_only_group
+            if not read_only_group:
+                return
+            group = read_only_group
+            read_only_group = []
+            group_results = await asyncio.gather(
+                *(
+                    self._execute_tool(tc, allowed_tools=allowed_tools)
+                    for _, tc in group
+                )
+            )
+            for (index, _), result in zip(group, group_results):
+                results[index] = result
+
+        for index, tc in enumerate(tool_calls):
+            tool = self.tools.get(tc.get("name") or "")
+            is_parallel_safe = bool(tool and getattr(tool, "read_only", False))
+            if is_parallel_safe:
+                read_only_group.append((index, tc))
+                continue
+
+            await flush_read_only_group()
+            results[index] = await self._execute_tool(
+                tc,
+                allowed_tools=allowed_tools,
+            )
+
+        await flush_read_only_group()
+        return results
+
+    def _record_tool_fact(self, tool_call: dict, result: str) -> None:
+        """Keep compact state facts outside lossy chat summarization."""
+        args, _ = parse_tool_arguments(tool_call.get("name") or "", tool_call.get("arguments"))
+        if not isinstance(args, dict):
+            return
+        name = tool_call.get("name") or ""
+        file_path = args.get("file_path")
+        if name in {"Write", "Edit", "MultiEdit", "PatchApply", "RevertOwnChanges"}:
+            key = str(file_path or args.get("patch", "")[:40] or name)
+            status = "error" if result.lower().startswith("error") else "changed"
+            self.context.record_fact("file", key, f"{name} {status}")
+        if name == "Verify":
+            first = result.splitlines()[0] if result else "Verification: unknown"
+            command = args.get("command") or "auto"
+            self.context.record_fact("verification", str(command), first.replace("Verification: ", ""))
     
     async def run_task(
         self,

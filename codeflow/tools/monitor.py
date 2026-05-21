@@ -127,6 +127,7 @@ class BackgroundTaskManager:
 
 class MonitorTool(BaseTool):
     name = "Monitor"
+    read_only = True
     description = "Reads output from and controls background shell tasks. Actions: read, stop, list. Background tasks are started via Bash with run_in_background=true."
     parameters = {
         "type": "object",

@@ -12,11 +12,23 @@ from codeflow.config.settings import Settings
 from codeflow.model.client import OpenAIClient
 from codeflow.project_context import load_project_docs_for_path, load_project_docs_into_context
 from codeflow.skills.loader import SkillLoader
-from codeflow.tools.file_ops import EditTool, LSTool, MultiEditTool, ReadTool, WriteTool
+from codeflow.tools.file_ops import (
+    DiffTool,
+    EditTool,
+    LSTool,
+    MultiEditTool,
+    PatchApplyTool,
+    ReadTool,
+    RevertTool,
+    WriteTool,
+)
+from codeflow.tools.format import FormatTool
 from codeflow.tools.registry import ToolRegistry
+from codeflow.tools.repo_map import RepoMapTool
 from codeflow.tools.search import GlobTool, GrepTool
 from codeflow.tools.shell import BashTool
 from codeflow.tools.todo import TodoWriteTool
+from codeflow.tools.verify import VerificationStatus, VerifyTool
 from codeflow.tools.web import WebFetchTool, WebSearchTool
 from codeflow.tools.monitor import BackgroundTaskManager, MonitorTool
 from codeflow.tools.agent_tool import AgentTool
@@ -38,6 +50,11 @@ def _number(value, default):
 
 def _bool(value, default):
     return value if isinstance(value, bool) else default
+
+
+def _tool_timeout_ms(settings: Settings) -> int:
+    value = getattr(getattr(settings, "tools", None), "default_timeout_ms", 300000)
+    return int(_number(value, 300000))
 
 
 def _context_max_tokens(settings: Settings) -> int:
@@ -99,6 +116,7 @@ def build_runtime(
     read_tracker: set[str] = set()
     read_mtimes: dict[str, float] = {}
     bg_manager = BackgroundTaskManager()
+    verification_status = VerificationStatus()
 
     tools.register(
         ReadTool(
@@ -159,6 +177,18 @@ def build_runtime(
             project_context_loader=load_project_context_for_path,
         )
     )
+    tools.register(DiffTool(workspace_root=workspace_root))
+    tools.register(RevertTool(workspace_root=workspace_root))
+    tools.register(PatchApplyTool(workspace_root=workspace_root))
+    tools.register(FormatTool(workspace_root=workspace_root))
+    tools.register(RepoMapTool(workspace_root=workspace_root))
+    tools.register(
+        VerifyTool(
+            workspace_root=workspace_root,
+            tracker=verification_status,
+            default_timeout_ms=_tool_timeout_ms(settings),
+        )
+    )
     tools.register(WebFetchTool())
     tools.register(WebSearchTool())
     tools.register(TodoWriteTool())
@@ -178,6 +208,8 @@ def build_runtime(
         on_context_compressed=on_context_compressed,
         on_user_question=on_user_question,
         on_collaboration_mode_change=on_collaboration_mode_change,
+        default_tool_timeout_ms=_tool_timeout_ms(settings),
+        verification_status=verification_status,
     )
 
     tools.register(AgentTool(agent))

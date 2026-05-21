@@ -48,6 +48,7 @@ class GlobTool(BaseTool):
     """Fast file pattern matching tool"""
 
     name = "Glob"
+    read_only = True
     description = """- Fast file pattern matching tool that works with any codebase size
 - Supports glob patterns like "**/*.py" or "src/**/*.py"
 - Returns matching file paths sorted by modification time
@@ -111,6 +112,7 @@ class GrepTool(BaseTool):
     """Powerful search tool for finding patterns in file contents"""
 
     name = "Grep"
+    read_only = True
     description = """A powerful search tool for finding patterns in file contents
 
 Usage:

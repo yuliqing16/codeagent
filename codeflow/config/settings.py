@@ -254,6 +254,7 @@ class ShellToolSettings(BaseModel):
 
 class ToolSettings(BaseModel):
     shell: ShellToolSettings = Field(default_factory=ShellToolSettings)
+    default_timeout_ms: int = 300000
 
 
 class UISettings(BaseModel):
@@ -307,6 +308,8 @@ agent:
   require_tool_confirm: false
 
 tools:
+  # Default guard for individual tool calls, in milliseconds.
+  default_timeout_ms: 300000
   shell:
     timeout: 30
     blocked_commands:

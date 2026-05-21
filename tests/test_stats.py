@@ -23,13 +23,23 @@ class TestSessionStats:
     def test_record_tool_call(self):
         """Test recording tool calls"""
         stats = SessionStats()
-        stats.record_tool_call("read_file", "call_1", 150.5, is_error=False)
+        stats.record_tool_call(
+            "read_file",
+            "call_1",
+            150.5,
+            is_error=False,
+            args={"file_path": "/tmp/app.py"},
+            result="line 1\nline 2",
+        )
 
         assert stats.tool_call_count == 1
         assert stats.successful_tool_calls == 1
         assert stats.failed_tool_calls == 0
         assert stats.success_rate == 100.0
         assert stats.tool_time == 0.1505
+        assert stats.tool_calls[0].args == {"file_path": "/tmp/app.py"}
+        assert stats.tool_calls[0].result == "line 1\nline 2"
+        assert stats.tool_calls[0].target == "/tmp/app.py"
 
     def test_record_failed_tool_call(self):
         """Test recording failed tool calls"""
@@ -170,3 +180,13 @@ class TestToolCallStats:
         assert stats.call_id == "call_1"
         assert stats.elapsed_ms == 150.5
         assert stats.is_error is False
+
+    def test_tool_call_stats_target_prefers_command(self):
+        stats = ToolCallStats(
+            name="Bash",
+            call_id="call_2",
+            elapsed_ms=1.0,
+            args={"command": "pytest tests/ -q"},
+        )
+
+        assert stats.target == "pytest tests/ -q"

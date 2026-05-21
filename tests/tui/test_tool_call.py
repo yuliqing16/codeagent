@@ -50,6 +50,62 @@ def test_tool_call_widget_set_result_error():
     assert widget.summary_text == "✗ read_file /nonexistent.py 5.2ms · Error: File not found"
 
 
+def test_tool_call_widget_treats_timeout_as_error_summary():
+    widget = ToolCallWidget(
+        call_id="test-timeout",
+        tool_name="Slow",
+        args={},
+    )
+
+    widget.set_result("Error: Tool 'Slow' timed out after 25ms", 25.0, is_error=True)
+
+    assert widget.status == "error"
+    assert "timed out" in widget.summary_text
+
+
+def test_tool_call_widget_expand_exposes_full_result_text():
+    widget = ToolCallWidget(
+        call_id="test-expand",
+        tool_name="Bash",
+        args={"command": "pytest tests/ -q"},
+    )
+    widget.set_result("line 1\nline 2\nline 3", 20.0)
+
+    widget.expand()
+
+    assert widget.expanded is True
+    assert widget.detail_text == "line 1\nline 2\nline 3"
+
+
+def test_tool_call_widget_expand_toggles_closed():
+    widget = ToolCallWidget(call_id="test-expand", tool_name="Echo", args={})
+    widget.set_result("hello", 1.0)
+
+    widget.expand()
+    widget.expand()
+
+    assert widget.expanded is False
+    assert widget.detail_text == ""
+
+
+def test_tool_call_widget_click_toggles_expansion():
+    widget = ToolCallWidget(call_id="click", tool_name="Echo", args={})
+    widget.set_result("full result", 1.0)
+
+    class Event:
+        stopped = False
+
+        def stop(self):
+            self.stopped = True
+
+    event = Event()
+    widget.on_click(event)
+
+    assert event.stopped is True
+    assert widget.expanded is True
+    assert widget.detail_text == "full result"
+
+
 def test_tool_call_widget_truncate_long_result():
     """Test long results are truncated"""
     widget = ToolCallWidget(

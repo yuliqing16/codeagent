@@ -606,7 +606,7 @@ async def test_agent_cancel_during_stream_stops_immediately():
 
 @pytest.mark.asyncio
 async def test_agent_executes_tool_calls_concurrently():
-    """Independent tool calls in the same turn should run concurrently."""
+    """Independent read-only tool calls in the same turn should run concurrently."""
     import asyncio as _asyncio
     from codeflow.model.client import StreamChunk
 
@@ -615,6 +615,7 @@ async def test_agent_executes_tool_calls_concurrently():
 
     class SlowTool(BaseTool):
         name = "slow"
+        read_only = True
         description = "Slow tool"
         parameters = {"type": "object", "properties": {}}
 

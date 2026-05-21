@@ -44,6 +44,27 @@ def test_add_file():
     assert ctx.files["/path/to/file.py"].content == "print('hello')"
 
 
+def test_structured_facts_render_as_system_context():
+    ctx = ContextManager()
+    ctx.record_fact("modified_file", "/tmp/app.py", "Edited parser")
+    ctx.record_fact("verification", "pytest", "failed: test_parser")
+
+    messages = ctx.build_messages()
+    facts = [m for m in messages if "Session facts:" in m.get("content", "")]
+
+    assert facts
+    assert "modified_file:/tmp/app.py = Edited parser" in facts[0]["content"]
+    assert "verification:pytest = failed: test_parser" in facts[0]["content"]
+
+
+def test_structured_facts_replace_same_key():
+    ctx = ContextManager()
+    ctx.record_fact("verification", "pytest", "failed")
+    ctx.record_fact("verification", "pytest", "passed")
+
+    assert ctx.session_facts[("verification", "pytest")] == "passed"
+
+
 def test_token_counting():
     ctx = ContextManager()
     ctx.add_message("user", "Hello world")

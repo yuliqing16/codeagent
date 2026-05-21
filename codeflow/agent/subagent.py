@@ -199,6 +199,7 @@ class SubAgent:
                         allowed_tools=allowed,
                         on_tool_start=self.on_tool_start,
                         on_tool_end=self.on_tool_end,
+                        default_timeout_ms=300_000,
                     )
 
                 results = await asyncio.gather(*[_run_one(tc) for tc in ordered_tool_calls])
@@ -228,6 +229,7 @@ class SubAgent:
             allowed_tools=allowed,
             on_tool_start=self.on_tool_start,
             on_tool_end=self.on_tool_end,
+            default_timeout_ms=300_000,
         )
 
 

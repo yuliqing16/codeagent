@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import difflib
+import re
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -13,6 +15,47 @@ DEFAULT_READ_LIMIT = 2000
 MAX_LINE_LENGTH = 2000
 BINARY_SNIFF_BYTES = 8192
 ProjectContextLoader = Callable[[Path], None]
+_BASELINE_CONTENTS: dict[str, str | None] = {}
+
+
+def _capture_baseline(path: Path) -> None:
+    key = str(path.resolve())
+    if key in _BASELINE_CONTENTS:
+        return
+    try:
+        if path.exists() and path.is_file() and not _looks_binary(path):
+            _BASELINE_CONTENTS[key] = path.read_text(encoding="utf-8")
+        else:
+            _BASELINE_CONTENTS[key] = None
+    except (OSError, UnicodeDecodeError):
+        _BASELINE_CONTENTS[key] = None
+
+
+def get_file_change_status(path: str | Path) -> str:
+    """Return a simple change status relative to CodeFlow's baseline snapshot."""
+    resolved = Path(path).resolve(strict=False)
+    key = str(resolved)
+    if key not in _BASELINE_CONTENTS:
+        return "untracked"
+    baseline = _BASELINE_CONTENTS[key]
+    if baseline is None:
+        return "created" if resolved.exists() else "unchanged"
+    if not resolved.exists():
+        return "deleted"
+    try:
+        current = resolved.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "unknown"
+    return "changed" if current != baseline else "unchanged"
+
+
+def _short_workspace_path(path: Path, workspace_root: Optional[Path]) -> str:
+    if workspace_root is None:
+        return path.name
+    try:
+        return str(path.resolve().relative_to(workspace_root))
+    except ValueError:
+        return path.name
 
 
 def _looks_binary(path: Path) -> bool:
@@ -62,6 +105,7 @@ class ReadTool(BaseTool):
     """Reads a file from the local filesystem"""
 
     name = "Read"
+    read_only = True
     description = """Reads a file from the local filesystem.
 
 Usage:
@@ -155,6 +199,7 @@ Usage:
             selected_lines = selected_lines[:effective_limit]
 
             resolved_str = str(resolved_path.resolve())
+            _capture_baseline(resolved_path)
             self.read_tracker.add(resolved_str)
             try:
                 self.read_mtimes[resolved_str] = resolved_path.stat().st_mtime
@@ -187,6 +232,7 @@ class WriteTool(BaseTool):
     """Writes a file to the local filesystem"""
 
     name = "Write"
+    mutates_files = True
     description = """Writes a file to the local filesystem.
 
 Usage:
@@ -235,6 +281,7 @@ Usage:
         try:
             resolved_str = str(resolved_path.resolve())
             exists = resolved_path.exists()
+            _capture_baseline(resolved_path)
             if exists and resolved_str not in self.read_tracker:
                 return f"Error: Use the Read tool first before writing existing file: {file_path}"
 
@@ -268,6 +315,7 @@ class LSTool(BaseTool):
     """Lists files and directories in a given path"""
 
     name = "LS"
+    read_only = True
     description = """Lists files and directories in a given path. The path parameter must be an absolute path inside the workspace. You can optionally provide an array of glob patterns to ignore with the ignore parameter."""
 
     parameters = {
@@ -325,6 +373,7 @@ class EditTool(BaseTool):
     """Replace a unique string in a file."""
 
     name = "Edit"
+    mutates_files = True
     description = """Performs an exact string replacement in a file.
 
 Usage:
@@ -391,6 +440,7 @@ Usage:
                 return f"Error: Not a file: {file_path}"
 
             resolved_str = str(resolved_path.resolve())
+            _capture_baseline(resolved_path)
             if resolved_str not in self.read_tracker:
                 return f"Error: Use the Read tool first before editing: {file_path}"
 
@@ -445,6 +495,7 @@ class MultiEditTool(BaseTool):
     """Apply a sequence of Edit operations to a single file atomically."""
 
     name = "MultiEdit"
+    mutates_files = True
     description = """Applies multiple Edit operations to a single file in one call.
 
 Usage:
@@ -511,6 +562,7 @@ Usage:
                 return f"Error: Not a file: {file_path}"
 
             resolved_str = str(resolved_path.resolve())
+            _capture_baseline(resolved_path)
             if resolved_str not in self.read_tracker:
                 return f"Error: Use the Read tool first before editing: {file_path}"
 
@@ -569,3 +621,236 @@ Usage:
             return f"Success: Edited {file_path} ({applied} replacement{'s' if applied != 1 else ''} across {len(edits)} edit{'s' if len(edits) != 1 else ''})"
         except Exception as exc:
             return f"Error editing file: {exc}"
+
+
+class DiffTool(BaseTool):
+    """Show changes made to a file since CodeFlow first observed it."""
+
+    name = "Diff"
+    read_only = True
+    description = """Shows a unified diff for a file relative to the snapshot captured when CodeFlow first read or edited it. Use this before final responses or before reverting changes."""
+    parameters = {
+        "type": "object",
+        "properties": {
+            "file_path": {
+                "type": "string",
+                "description": "Absolute path to a file inside the workspace. If omitted, all tracked changed files are shown.",
+            }
+        },
+        "additionalProperties": False,
+    }
+
+    def __init__(self, workspace_root: Optional[Path | str] = None):
+        self.workspace_root = _normalize_workspace_root(workspace_root)
+
+    async def execute(self, file_path: Optional[str] = None) -> str:
+        paths: list[Path] = []
+        if file_path:
+            resolved_path, error = _resolve_workspace_path(file_path, self.workspace_root)
+            if error:
+                return error
+            if resolved_path is None:
+                return f"Error: Invalid path: {file_path}"
+            paths = [resolved_path]
+        else:
+            for key in _BASELINE_CONTENTS:
+                path = Path(key)
+                if self.workspace_root is not None:
+                    try:
+                        path.relative_to(self.workspace_root)
+                    except ValueError:
+                        continue
+                paths.append(path)
+
+        chunks: list[str] = []
+        for path in paths:
+            key = str(path.resolve())
+            if key not in _BASELINE_CONTENTS:
+                _capture_baseline(path)
+            baseline = _BASELINE_CONTENTS.get(key)
+            current = None
+            try:
+                if path.exists() and path.is_file():
+                    current = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                chunks.append(f"Error reading {path}: {exc}")
+                continue
+
+            if baseline == current:
+                continue
+            rel = _short_workspace_path(path, self.workspace_root)
+            before = [] if baseline is None else baseline.splitlines(keepends=True)
+            after = [] if current is None else current.splitlines(keepends=True)
+            chunks.extend(
+                difflib.unified_diff(
+                    before,
+                    after,
+                    fromfile=f"baseline/{rel}",
+                    tofile=f"current/{rel}",
+                    lineterm="",
+                )
+            )
+
+        return "\n".join(chunks) if chunks else "No changes tracked."
+
+
+class RevertTool(BaseTool):
+    """Restore a file to CodeFlow's first-observed snapshot."""
+
+    name = "RevertOwnChanges"
+    mutates_files = True
+    description = """Reverts a file to the snapshot captured when CodeFlow first read or edited it. Use only for changes made during this session."""
+    parameters = {
+        "type": "object",
+        "properties": {
+            "file_path": {
+                "type": "string",
+                "description": "Absolute path to the file to restore",
+            }
+        },
+        "required": ["file_path"],
+        "additionalProperties": False,
+    }
+
+    def __init__(self, workspace_root: Optional[Path | str] = None):
+        self.workspace_root = _normalize_workspace_root(workspace_root)
+
+    async def execute(self, file_path: str) -> str:
+        resolved_path, error = _resolve_workspace_path(file_path, self.workspace_root)
+        if error:
+            return error
+        if resolved_path is None:
+            return f"Error: Invalid path: {file_path}"
+        key = str(resolved_path.resolve())
+        if key not in _BASELINE_CONTENTS:
+            return f"Error: No CodeFlow snapshot recorded for {file_path}"
+        baseline = _BASELINE_CONTENTS[key]
+        try:
+            if baseline is None:
+                if resolved_path.exists():
+                    resolved_path.unlink()
+                return f"Reverted {resolved_path} by deleting file created during this session"
+            resolved_path.parent.mkdir(parents=True, exist_ok=True)
+            resolved_path.write_text(baseline, encoding="utf-8")
+            return f"Reverted {resolved_path}"
+        except OSError as exc:
+            return f"Error reverting file: {exc}"
+
+
+class PatchApplyTool(BaseTool):
+    """Apply a simple unified diff patch."""
+
+    name = "PatchApply"
+    mutates_files = True
+    description = """Applies a unified diff patch to files inside the workspace. Prefer Edit/MultiEdit for small changes and PatchApply for generated diffs that should be applied atomically."""
+    parameters = {
+        "type": "object",
+        "properties": {
+            "patch": {
+                "type": "string",
+                "description": "Unified diff content",
+            }
+        },
+        "required": ["patch"],
+        "additionalProperties": False,
+    }
+
+    def __init__(self, workspace_root: Optional[Path | str] = None):
+        self.workspace_root = _normalize_workspace_root(workspace_root)
+
+    async def execute(self, patch: str) -> str:
+        try:
+            file_patches = _parse_unified_patch(patch)
+            if not file_patches:
+                return "Error: No file hunks found in patch"
+            updated: dict[Path, str] = {}
+            for relative_path, hunks in file_patches:
+                if self.workspace_root is None:
+                    return "Error: workspace_root is required for PatchApply"
+                path = (self.workspace_root / relative_path).resolve(strict=False)
+                try:
+                    path.relative_to(self.workspace_root)
+                except ValueError:
+                    return f"Error: Patch path is outside the workspace: {relative_path}"
+                _capture_baseline(path)
+                original = path.read_text(encoding="utf-8") if path.exists() else ""
+                updated[path] = _apply_hunks(original, hunks)
+            for path, content in updated.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            return f"Applied patch to {len(updated)} file{'s' if len(updated) != 1 else ''}"
+        except Exception as exc:
+            return f"Error applying patch: {exc}"
+
+
+def _clean_patch_path(raw: str) -> str:
+    path = raw.strip().split("\t", 1)[0]
+    if path.startswith("a/") or path.startswith("b/"):
+        path = path[2:]
+    return path
+
+
+def _parse_unified_patch(patch: str) -> list[tuple[str, list[list[str]]]]:
+    lines = patch.splitlines()
+    result: list[tuple[str, list[list[str]]]] = []
+    index = 0
+    while index < len(lines):
+        if not lines[index].startswith("--- "):
+            index += 1
+            continue
+        index += 1
+        if index >= len(lines) or not lines[index].startswith("+++ "):
+            raise ValueError("Malformed patch: missing +++ file header")
+        relative_path = _clean_patch_path(lines[index][4:])
+        index += 1
+        hunks: list[list[str]] = []
+        while index < len(lines) and not lines[index].startswith("--- "):
+            if lines[index].startswith("@@ "):
+                hunk = [lines[index]]
+                index += 1
+                while index < len(lines) and not lines[index].startswith("@@ ") and not lines[index].startswith("--- "):
+                    hunk.append(lines[index])
+                    index += 1
+                hunks.append(hunk)
+            else:
+                index += 1
+        result.append((relative_path, hunks))
+    return result
+
+
+def _apply_hunks(original: str, hunks: list[list[str]]) -> str:
+    lines = original.splitlines()
+    output: list[str] = []
+    source_index = 0
+    hunk_re = re.compile(r"@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<new_start>\d+)(?:,\d+)? @@")
+    for hunk in hunks:
+        match = hunk_re.match(hunk[0])
+        if not match:
+            raise ValueError(f"Malformed hunk header: {hunk[0]}")
+        old_start = int(match.group("old_start")) - 1
+        if old_start < source_index:
+            raise ValueError("Overlapping hunks are not supported")
+        output.extend(lines[source_index:old_start])
+        source_index = old_start
+        for raw in hunk[1:]:
+            if not raw:
+                raise ValueError("Malformed empty patch line")
+            marker = raw[0]
+            value = raw[1:]
+            if marker == " ":
+                if source_index >= len(lines) or lines[source_index] != value:
+                    raise ValueError(f"Patch context mismatch: {value}")
+                output.append(lines[source_index])
+                source_index += 1
+            elif marker == "-":
+                if source_index >= len(lines) or lines[source_index] != value:
+                    raise ValueError(f"Patch removal mismatch: {value}")
+                source_index += 1
+            elif marker == "+":
+                output.append(value)
+            elif raw == r"\ No newline at end of file":
+                continue
+            else:
+                raise ValueError(f"Unknown patch marker: {marker}")
+    output.extend(lines[source_index:])
+    return "\n".join(output) + ("\n" if original.endswith("\n") or output else "")

@@ -5,11 +5,13 @@
 ## 功能特性
 
 - **OpenAI 兼容 API** - 支持任意 OpenAI 风格的 API 接口
-- **工具调用** - 文件读写、Shell 命令执行
+- **工具调用** - 文件读写、搜索、Shell、后台任务、验证、diff/patch/revert、轻量格式化
+- **Harness 运行策略** - 只读工具同轮并发，文件修改和进程工具按模型顺序串行，并统一受超时保护
+- **验证与 Eval** - 自动发现常见测试命令，记录最后一次验证状态，并支持 JSON/JSONL 任务评测
 - **Skill 插件系统** - YAML 驱动的可扩展技能
 - **SubAgent 并行执行** - 多任务并行处理
 - **会话历史持久化** - 自动保存对话记录
-- **语法高亮预览** - 支持 20+ 种编程语言
+- **可操作 TUI** - 语法高亮预览、可展开工具结果、验证状态、文件变更状态和活动侧栏
 
 ## 快速开始
 
@@ -43,6 +45,7 @@ agent:
   max_context_tokens: 100000
 
 tools:
+  default_timeout_ms: 300000
   shell:
     timeout: 30
     blocked_commands:
@@ -80,7 +83,7 @@ python3 -m codeflow
 └─────────────────────────────────────────────────────────────┘
 ```
 
-右侧 Agent Sidebar 在宽屏下显示，包含 `Overview` / `Files` / `Activity` / `Skills` 标签页：默认展示上下文占用、模型、模式和会话健康；`Files` 保留文件预览；`Activity` 汇总工具和 API 使用；`Skills` 展示当前加载的技能。
+右侧 Agent Sidebar 在宽屏下显示，包含 `Overview` / `Files` / `Activity` / `Skills` 标签页：默认展示上下文占用、模型、模式、验证状态和会话健康；`Files` 保留文件预览和变更状态；`Activity` 汇总工具目标、结果首行和 API 使用；`Skills` 展示当前加载的技能。
 
 ### 快捷键
 
@@ -90,6 +93,12 @@ python3 -m codeflow
 |--------|------|
 | 选择模型 | `/model` |
 | 查看 Skills | `/skills` |
+| 运行验证 | `/verify [command]` |
+| 查看变更 | `/diff [absolute-file-path]` |
+| 格式化文件 | `/format <absolute-file-path>` |
+| 回退会话内变更 | `/revert <absolute-file-path>` |
+| 运行 Eval | `/eval <tasks.jsonl|tasks.json> [--report report.md]` |
+| 管理后台任务 | `/monitor list|read|stop ...` |
 | 清空上下文 | `/clear` |
 | 退出应用 | `/quit` |
 | 切换协作模式 | `Shift+Tab` |
@@ -101,7 +110,9 @@ python3 -m codeflow
 2. **输入消息** - 在底部输入框输入你的问题或任务
 3. **查看响应** - Agent 会调用 LLM 并在对话面板显示响应
 4. **工具执行** - Agent 会自动调用工具（如读取文件、执行命令）
-   - 工具调用默认显示紧凑摘要；`TodoWrite` 会额外显示 `Updated Plan` 树形待办卡片
+   - 工具调用默认显示紧凑摘要；已完成工具调用可点击展开完整结果
+   - `TodoWrite` 会额外显示 `Updated Plan` 树形待办卡片
+   - 只读工具可同轮并发；文件修改和进程工具会按模型请求顺序串行执行
 
 ## 配置详解
 
@@ -131,6 +142,7 @@ agent:
 
 # 工具配置
 tools:
+  default_timeout_ms: 300000           # 单个工具调用默认超时（毫秒）
   shell:
     timeout: 30                        # Shell 命令超时时间（秒）
     blocked_commands:                  # 禁止执行的命令
@@ -217,8 +229,8 @@ trigger:
   keywords:
     - "my-keyword"
 allowed_tools:           # 可选：限制可用工具
-  - file_read
-  - shell_exec
+  - Read
+  - Bash
 as_subagent: true        # 作为 SubAgent 运行
 max_turns: 10
 timeout: 300
@@ -241,15 +253,28 @@ Skills 会在启动时自动加载。关键词触发的 Skill 会在用户输入
 
 | 工具 | 描述 |
 |------|------|
-| `file_read` | 读取文件内容 |
-| `file_write` | 写入文件内容 |
-| `list_directory` | 列出目录内容 |
-| `shell_exec` | 执行 Shell 命令 |
+| `Read` | 读取工作区内 UTF-8 文本文件，默认最多 2000 行 |
+| `Write` | 写入文件；已存在文件要求先 `Read` 并检查 mtime |
+| `Edit` / `MultiEdit` | 对文件做唯一字符串替换或原子多处替换 |
+| `LS` | 列出工作区内目录内容 |
+| `Glob` / `Grep` | 文件匹配和内容搜索 |
+| `RepoMap` | 生成 Python AST 符号索引 |
+| `Bash` | 执行单次 Shell 命令，支持超时、黑名单、后台任务 |
+| `Monitor` | 列出、读取或停止后台 Shell 任务 |
+| `Verify` | 运行测试/检查命令，或自动发现 pytest/npm/cargo/go 常见验证命令 |
+| `Diff` / `PatchApply` / `RevertOwnChanges` | 查看、应用或回退 CodeFlow 会话内变更 |
+| `Format` | 对 Python 文件做内置轻量格式化 |
+| `WebFetch` / `WebSearch` | 获取网页内容或搜索 Web |
+| `TodoWrite` | 更新任务计划，并在 TUI 中渲染 `Updated Plan` 卡片 |
 
 ### 安全机制
 
-- 危险命令黑名单（如 `rm -rf /`）
-- 命令执行超时保护
+- 文件工具要求绝对路径，并限制在当前工作区内
+- 已存在文件必须先通过 `Read` 读取后才能 `Write` / `Edit`
+- `Write` / `Edit` / `MultiEdit` 会检查读取后的 mtime，避免覆盖外部修改
+- 统一工具执行器会应用 `tools.default_timeout_ms`
+- 只读工具可并发执行；文件修改和进程工具串行执行
+- Bash 支持危险命令黑名单（如 `rm -rf /`）和超时保护
 - 可配置工具执行确认
 
 ## 会话管理
@@ -297,15 +322,14 @@ tests/          # 测试文件
 docs/           # 设计文档
 ```
 
-### 项目统计
+### 项目基线
 
 | 指标 | 数值 |
 |------|------|
 | 版本 | 0.1.0 |
 | Python 版本 | >= 3.11 |
-| 测试数量 | 46 个 |
-| 测试通过率 | 100% |
-| 源文件数 | 29 个 |
+| 测试入口 | `pytest tests/ -v` |
+| 主要入口 | `python3 -m codeflow` |
 
 ## 使用示例
 
@@ -315,7 +339,7 @@ docs/           # 设计文档
 用户: 分析当前目录下的 main.py 文件，找出潜在的问题
 
 Agent 会：
-1. 调用 file_read 读取 main.py
+1. 调用 `Read` 读取 main.py
 2. 分析代码并列出问题
 3. 给出改进建议
 ```
@@ -326,7 +350,7 @@ Agent 会：
 用户: 运行 pytest tests/ -v 并告诉我测试结果
 
 Agent 会：
-1. 调用 shell_exec 执行命令
+1. 调用 `Bash` 或 `Verify` 执行命令
 2. 解析输出结果
 3. 总结测试通过/失败情况
 ```
@@ -338,7 +362,7 @@ Agent 会：
 
 Agent 会：
 1. 编写 FastAPI 代码
-2. 调用 file_write 写入 app.py
+2. 调用 `Write` 写入 app.py
 3. 告知创建成功
 ```
 

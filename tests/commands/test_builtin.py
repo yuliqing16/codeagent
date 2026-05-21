@@ -1,5 +1,6 @@
 """Tests for built-in commands"""
 
+import json
 import pytest
 from unittest.mock import MagicMock, AsyncMock
 
@@ -7,7 +8,9 @@ from codeflow.commands.base import CommandContext, CommandResult
 from codeflow.commands.builtin import (
     HelpCommand, ClearCommand, AboutCommand,
     ToolsCommand, SkillsCommand, QuitCommand,
-    ModelCommand, AuthCommand, ChatCommand
+    ModelCommand, AuthCommand, ChatCommand,
+    VerifyCommand, DiffCommand, FormatCommand, RevertCommand, EvalCommand,
+    MonitorCommand,
 )
 
 
@@ -334,3 +337,129 @@ async def test_chat_delete_command(mock_app):
 
     assert result.success is True
     mock_app.session_manager.delete_session.assert_called_once_with("session-1")
+
+
+@pytest.mark.asyncio
+async def test_verify_command_runs_verify_tool(mock_app):
+    cmd = VerifyCommand()
+    mock_tool = AsyncMock()
+    mock_tool.execute.return_value = "Verification: passed"
+    mock_app.tools.get.return_value = mock_tool
+
+    result = await cmd.execute(CommandContext(
+        app=mock_app,
+        args=["python", "-m", "pytest", "tests/", "-q"],
+        raw_input="/verify python -m pytest tests/ -q",
+    ))
+
+    assert result.success is True
+    assert "Verification: passed" in result.message
+    mock_tool.execute.assert_awaited_once_with(command="python -m pytest tests/ -q")
+
+
+@pytest.mark.asyncio
+async def test_diff_command_runs_diff_tool(mock_app):
+    cmd = DiffCommand()
+    mock_tool = AsyncMock()
+    mock_tool.execute.return_value = "--- diff ---"
+    mock_app.tools.get.return_value = mock_tool
+
+    result = await cmd.execute(CommandContext(app=mock_app, args=["/tmp/a.py"], raw_input="/diff /tmp/a.py"))
+
+    assert result.success is True
+    assert "--- diff ---" in result.message
+    mock_tool.execute.assert_awaited_once_with(file_path="/tmp/a.py")
+
+
+@pytest.mark.asyncio
+async def test_format_command_requires_path(mock_app):
+    result = await FormatCommand().execute(CommandContext(app=mock_app, args=[], raw_input="/format"))
+
+    assert result.success is True
+    assert "Usage:" in result.message
+
+
+@pytest.mark.asyncio
+async def test_revert_command_runs_revert_tool(mock_app):
+    cmd = RevertCommand()
+    mock_tool = AsyncMock()
+    mock_tool.execute.return_value = "Reverted /tmp/a.py"
+    mock_app.tools.get.return_value = mock_tool
+
+    result = await cmd.execute(CommandContext(app=mock_app, args=["/tmp/a.py"], raw_input="/revert /tmp/a.py"))
+
+    assert result.success is True
+    assert "Reverted" in result.message
+    mock_tool.execute.assert_awaited_once_with(file_path="/tmp/a.py")
+
+
+@pytest.mark.asyncio
+async def test_eval_command_loads_tasks_and_reports(tmp_path, mock_app):
+    tasks_file = tmp_path / "tasks.jsonl"
+    tasks_file.write_text(json.dumps({
+        "id": "t1",
+        "prompt": "do it",
+        "workdir": str(tmp_path),
+        "verify_command": "python -c 'print(1)'",
+    }) + "\n", encoding="utf-8")
+    mock_agent = AsyncMock()
+    mock_agent.run_task.return_value = "done"
+    mock_app.agent = mock_agent
+
+    result = await EvalCommand().execute(CommandContext(app=mock_app, args=[str(tasks_file)], raw_input=f"/eval {tasks_file}"))
+
+    assert result.success is True
+    assert "CodeFlow Eval Report" in result.message
+    assert "Passed: 1" in result.message
+
+
+@pytest.mark.asyncio
+async def test_eval_command_writes_report_file(tmp_path, mock_app):
+    tasks_file = tmp_path / "tasks.jsonl"
+    report_file = tmp_path / "report.md"
+    tasks_file.write_text(json.dumps({
+        "id": "t1",
+        "prompt": "do it",
+        "workdir": str(tmp_path),
+        "verify_command": "python -c 'print(1)'",
+    }) + "\n", encoding="utf-8")
+    mock_agent = AsyncMock()
+    mock_agent.run_task.return_value = "done"
+    mock_app.agent = mock_agent
+
+    result = await EvalCommand().execute(CommandContext(
+        app=mock_app,
+        args=[str(tasks_file), "--report", str(report_file)],
+        raw_input=f"/eval {tasks_file} --report {report_file}",
+    ))
+
+    assert result.success is True
+    assert report_file.exists()
+    assert "Report:" in result.message
+
+
+@pytest.mark.asyncio
+async def test_monitor_command_lists_background_tasks(mock_app):
+    cmd = MonitorCommand()
+    mock_tool = AsyncMock()
+    mock_tool.execute.return_value = "bg:1 running pytest"
+    mock_app.tools.get.return_value = mock_tool
+
+    result = await cmd.execute(CommandContext(app=mock_app, args=["list"], raw_input="/monitor list"))
+
+    assert result.success is True
+    assert "bg:1" in result.message
+    mock_tool.execute.assert_awaited_once_with(action="list")
+
+
+@pytest.mark.asyncio
+async def test_monitor_command_reads_background_task(mock_app):
+    cmd = MonitorCommand()
+    mock_tool = AsyncMock()
+    mock_tool.execute.return_value = "[bg:1] running"
+    mock_app.tools.get.return_value = mock_tool
+
+    result = await cmd.execute(CommandContext(app=mock_app, args=["read", "bg:1", "20"], raw_input="/monitor read bg:1 20"))
+
+    assert result.success is True
+    mock_tool.execute.assert_awaited_once_with(action="read", task_id="bg:1", lines=20)

@@ -10,6 +10,10 @@ class BaseTool(ABC):
     name: str
     description: str
     parameters: dict  # JSON Schema
+    read_only: bool = False
+    mutates_files: bool = False
+    runs_process: bool = False
+    default_timeout_ms: int | None = None
     
     @abstractmethod
     async def execute(self, **kwargs) -> str:

@@ -19,17 +19,19 @@ CodeFlow is a modular Python application built with Textual for the TUI. It foll
 
 - **model**: API client for OpenAI-compatible services
 - **agent**: Core agent logic, context management, subagent execution
-- **tools**: File operations, shell execution, search, web fetch, todo management
-  - File tools: `Read` (2000-line default, binary-safe), `Write` (mtime guard), `Edit` (unique-string replace), `MultiEdit` (atomic multi-edit), `LS`
-  - Shell tool: `Bash` — always reports `exit code`; timeout in **milliseconds**
+- **tools**: File operations, shell execution, search, web fetch, todo management, verification, repository mapping, eval support
+  - File tools: `Read` (2000-line default, binary-safe), `Write` (mtime guard), `Edit` (unique-string replace), `MultiEdit` (atomic multi-edit), `LS`, `Diff`, `PatchApply`, `RevertOwnChanges`, `Format`
+  - Search/context tools: `Glob`, `Grep`, `RepoMap`
+  - Process tools: `Bash`, `Verify`; timeout values are in **milliseconds** where tool schemas expose `timeout`
+  - Background task tool: `Monitor`
 - **skills**: Plugin system (SKILL.md-driven skills loaded from `~/.codeflow/skills/`, `~/.agent/skills/`, `./.codeflow/skills/`)
 - **tui**: Textual UI components, screens, widgets
 - **commands**: Slash command system
 
 Current TUI layout is chat-first:
 - **left**: main conversation stage
-- **right**: tabbed Agent Sidebar on wide screens with `Overview` / `Files` / `Activity` / `Skills`; `Overview` shows context usage by layer, model/API status, collaboration mode, session health, and compression state; `Files` embeds the syntax-highlighted preview
-- **tool calls**: compact one-line chat events showing tool name, primary target, elapsed time, and result size/error summary; full results stay in context/session data rather than expanding in the chat stream, except `TodoWrite` also renders an `Updated Plan` todo card in chat
+- **right**: tabbed Agent Sidebar on wide screens with `Overview` / `Files` / `Activity` / `Skills`; `Overview` shows context usage by layer, model/API status, collaboration mode, verification status, session health, and compression state; `Files` embeds the syntax-highlighted preview and file change status
+- **tool calls**: compact one-line chat events showing tool name, primary target, elapsed time, and result size/error summary; clicking a completed tool event expands/collapses its full result; full results stay in context/session data, and `TodoWrite` also renders an `Updated Plan` todo card in chat
 - **bottom**: compact tray-style input area with inline status, command completion, terminal-style mode prefixes (`>`, `/`, `!`), independent `Build` / `Plan` collaboration mode hinting, and per-mode up/down input history navigation
 - **focus**: main TUI keeps the bottom input focused by default and after routine interactions; chat/preview clicks should not steal keyboard focus from typing
 - **narrow screens**: automatically hide the right sidebar to avoid crowding
@@ -45,6 +47,9 @@ Current collaboration behavior:
 Runtime consistency notes:
 - `TUI`、`REPL` 和 `headless` 启动时会按项目路径加载适用的 `AGENTS.md`；文件、搜索和 shell 工具访问子目录时会补充加载更深层规则
 - `Bash` 工具是单次 shell 调用，不提供持久 shell session；支持显式 `workdir`，后台任务通过 `Monitor` 读取 stdout/stderr、列出和停止
+- 统一工具执行器会应用默认工具超时；只读工具可同轮并发，文件修改和进程工具按模型请求顺序串行
+- `Verify` 会记录最近一次验证状态，TUI 状态条和侧栏会同步显示；`/verify` 可自动发现常见项目测试命令
+- `Agent` SubAgent 默认只开放只读/验证类工具；只有显式 `allow_writes=true` 时才允许写入类工具
 - 会话历史会保存 tool call 元数据、tool message 关联以及上下文摘要状态，恢复时尽量重建等价上下文
 
 Entry point: `codeflow/__main__.py`
@@ -65,4 +70,4 @@ Entry point: `codeflow/__main__.py`
 - **Code Style**: Follow PEP 8, use type hints, `snake_case` for functions/variables, `PascalCase` for classes.
 - **Async**: Use `async/await` properly; test async code with `pytest-asyncio`.
 
-*Last updated: 2026-03-28*
+*Last updated: 2026-05-22*

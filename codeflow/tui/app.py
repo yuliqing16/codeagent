@@ -363,6 +363,7 @@ class CodeFlowApp(App):
         status_bar = input_container.get_status_bar()
         current_tokens = self.agent.context.count_rendered_tokens()
         status_bar.update_context(current_tokens, self.settings.get_max_context_tokens())
+        status_bar.update_verification(getattr(self.agent.verification_status, "last_status", "not_run"))
         self._refresh_sidebar()
         self.call_after_refresh(self._focus_input)
 
@@ -475,10 +476,21 @@ class CodeFlowApp(App):
             ),
             self.settings.get_max_context_tokens(),
         )
+        if name == "Verify":
+            status_bar.update_verification(
+                getattr(self.agent.verification_status, "last_status", "not_run")
+            )
 
         # Record tool call stats
         stats = get_stats()
-        stats.record_tool_call(name, call_id, elapsed_ms, is_error=is_error)
+        stats.record_tool_call(
+            name,
+            call_id,
+            elapsed_ms,
+            is_error=is_error,
+            args=args,
+            result=result,
+        )
         self._refresh_sidebar()
     
     def action_select_model(self):
@@ -578,6 +590,7 @@ class CodeFlowApp(App):
                     stats=get_stats(),
                     collaboration_mode=self.collaboration_mode,
                     running_tools=running_tools,
+                    verification_status=getattr(self.agent, "verification_status", None),
                 )
             )
         except Exception:

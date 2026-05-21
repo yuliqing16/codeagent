@@ -437,6 +437,7 @@ class ContextManager:
         self.project_layer = ProjectLayer()
         self.project_docs_layer = ProjectDocsLayer()
         self.conversation_layer = ConversationLayer()
+        self.session_facts: dict[tuple[str, str], str] = {}
         # system_overlays maps an optional tag -> overlay content. Untagged
         # overlays are tracked under the key None and accumulate as a list so
         # ad-hoc additions still work, while tagged overlays (e.g. "skill:foo")
@@ -541,6 +542,22 @@ class ContextManager:
         self.conversation_layer.clear()
         self.project_layer.clear()
         self._system_overlays.clear()
+        self.session_facts.clear()
+
+    def record_fact(self, category: str, key: str, value: str) -> None:
+        """Record a compact structured fact that should survive summarization."""
+        if not category or not key:
+            return
+        self._rendered_tokens_cache = None
+        self.session_facts[(category, key)] = value
+
+    def _render_facts(self) -> list[dict]:
+        if not self.session_facts:
+            return []
+        lines = ["Session facts:"]
+        for (category, key), value in sorted(self.session_facts.items()):
+            lines.append(f"- {category}:{key} = {value}")
+        return [{"role": "system", "content": "\n".join(lines)}]
     
     def count_tokens(self) -> int:
         """Count total tokens in context"""
@@ -548,9 +565,14 @@ class ContextManager:
             len(self.system_layer._encoder.encode(content))
             for content in self.system_overlays
         )
+        fact_tokens = sum(
+            len(self.system_layer._encoder.encode(f"{category}:{key} = {value}"))
+            for (category, key), value in self.session_facts.items()
+        )
         return (
             self.system_layer.count_tokens()
             + overlay_tokens
+            + fact_tokens
             + self.project_layer.count_tokens()
             + self.project_docs_layer.count_tokens()
             + self.conversation_layer.count_tokens()
@@ -602,6 +624,7 @@ class ContextManager:
             for prompt in extra_system_prompts
         )
         messages.extend(self.project_docs_layer.render())
+        messages.extend(self._render_facts())
         messages.extend(self.project_layer.render(budget=project_budget))
         source_messages = self.conversation_layer.messages
         if pending_messages:

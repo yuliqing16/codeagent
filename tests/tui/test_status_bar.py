@@ -139,6 +139,17 @@ def test_context_usage_display_returns_styled_text():
     assert any("red" in str(span.style) for span in content.spans)
 
 
+@pytest.mark.asyncio
+async def test_status_bar_renders_verification_status():
+    async with StatusBarTestApp().run_test() as pilot:
+        status_bar = pilot.app.query_one(StatusBarWidget)
+
+        status_bar.update_verification("failed")
+
+        assert status_bar._verification_display is not None
+        assert "Verify: failed" in str(status_bar._verification_display.render())
+
+
 def test_progress_display_uses_inline_unboxed_style():
     """Activity indicator should not use its old bordered pill styling"""
     assert "border: round" not in ProgressDisplay.DEFAULT_CSS

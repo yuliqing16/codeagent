@@ -5,11 +5,13 @@
 ## 功能特性
 
 - **OpenAI 兼容 API** - 支持任意 OpenAI 风格的 API 接口
-- **工具调用** - 文件读写、Shell 命令执行
+- **工具调用** - 文件读写、搜索、Shell、后台任务、验证、diff/patch/revert、轻量格式化
+- **Harness 运行策略** - 只读工具同轮并发，文件修改和进程工具按模型顺序串行，并统一受超时保护
+- **验证与 Eval** - 自动发现常见测试命令，记录最后一次验证状态，并支持 JSON/JSONL 任务评测
 - **Skill 插件系统** - YAML 驱动的可扩展技能
 - **SubAgent 并行执行** - 多任务并行处理
 - **会话历史持久化** - 自动保存对话记录
-- **语法高亮预览** - 支持 20+ 种编程语言
+- **可操作 TUI** - 语法高亮预览、可展开工具结果、验证状态、文件变更状态和活动侧栏
 
 ## 快速开始
 
@@ -43,6 +45,7 @@ agent:
   max_context_tokens: 100000
 
 tools:
+  default_timeout_ms: 300000
   shell:
     timeout: 30
     blocked_commands:
@@ -92,12 +95,14 @@ python3 -m codeflow -d -m "分析代码结构"  # 带调试日志
 - `Overview` 显示上下文占用、模型、API key 状态、协作模式、会话和压缩健康状态
 - `Files` 保留语法高亮文件预览，并列出已加载进上下文的文件
 - `Activity` 展示当前运行工具、最近工具调用、API 请求数和 token 统计
+- `Activity` 会显示最近工具的目标参数和结果首行，`Overview` / 状态条会同步显示最后一次 `Verify` 状态
 - `Skills` 展示已加载 skill、触发类型、subagent 模式和允许工具数量
 - 输入区改为更紧凑的底部托盘式布局，命令补全与状态条统一视觉层级
 - 输入前缀使用终端式提示符：普通消息为 `>`，Slash 命令为 `/`，Shell 命令为 `!`
 - 协作模式独立于输入前缀：`Build` 用于直接执行，`Plan` 用于先做规划；底部提示会同时显示当前协作模式与输入通道
 - 输入框支持上下键回翻历史，普通提问、Slash 命令和 Shell 命令各自维护独立历史
-- 工具调用在聊天流中默认只保留一行摘要，显示工具名、主要目标、耗时和结果规模，完整输出仍保留给上下文与会话记录；`TodoWrite` 会额外显示 `Updated Plan` 待办卡片
+- 工具调用在聊天流中默认只保留一行摘要，显示工具名、主要目标、耗时和结果规模；点击已完成工具调用可展开完整结果，完整输出也会保留给上下文与会话记录；`TodoWrite` 会额外显示 `Updated Plan` 待办卡片
+- `Files` 标签页会标出已加载文件相对 CodeFlow 会话快照的状态（如 `changed`、`created`、`unchanged`）
 - `Plan` 模式下，Assistant 会把最新完整计划渲染成单独的计划卡片；若需要你在几个方案中做决策，会显示可用 `↑` / `↓` / `Enter` 操作的决策卡片，最后一个选项可切换到自定义输入
 
 ### 快捷键
@@ -108,6 +113,12 @@ python3 -m codeflow -d -m "分析代码结构"  # 带调试日志
 |--------|------|
 | 选择模型 | `/model` |
 | 查看 Skills | `/skills` |
+| 运行验证 | `/verify [command]` |
+| 查看变更 | `/diff [absolute-file-path]` |
+| 格式化文件 | `/format <absolute-file-path>` |
+| 回退会话内变更 | `/revert <absolute-file-path>` |
+| 运行 Eval | `/eval <tasks.jsonl|tasks.json> [--report report.md]` |
+| 管理后台任务 | `/monitor list|read|stop ...` |
 | 清空上下文 | `/clear` |
 | 退出应用 | `/quit` |
 | 切换协作模式 | `Shift+Tab` |
@@ -126,7 +137,10 @@ python3 -m codeflow -d -m "分析代码结构"  # 带调试日志
    - 请求运行期间仍可滚动聊天区、调整终端大小；按 `Esc` 可中断当前请求
 4. **工具执行** - Agent 会自动调用工具（如读取文件、执行命令）
    - 聊天区只显示紧凑摘要，例如 `✓ Read /path/file.py 12.0ms · 42 lines, 1200 chars`
+   - 已完成工具调用可点击展开完整结果
    - `TodoWrite` 除紧凑摘要外，还会在聊天区显示 `Updated Plan` 树形待办卡片，方便直接查看当前任务进度
+   - 只读工具（如 `Read` / `LS` / `Grep` / `Glob` / `RepoMap` / `Diff`）可在同一轮并发执行；文件修改和进程工具会按模型请求顺序串行执行
+5. **验证结果** - 修改后可运行 `/verify` 或让 Agent 调用 `Verify`，状态条和右侧 `Overview` 会显示最近一次验证状态
 
 ### Plan / Build 协作模式
 
@@ -168,8 +182,8 @@ python3 -m codeflow -t
 ```
 ◆ User: 读取 README.md 并总结
 
-▸ Tool Call: file_read
-  Args: {"absolute_path": "/path/to/README.md"}
+▸ Tool Call: Read
+  Args: {"file_path": "/path/to/README.md"}
   ID: call_xxx
 
   ✓ Done (5ms)
@@ -207,6 +221,7 @@ agent:
 
 # 工具配置
 tools:
+  default_timeout_ms: 300000           # 单个工具调用默认超时（毫秒）
   shell:
     timeout: 30                        # Shell 命令超时时间（秒）
     blocked_commands:                  # 禁止执行的命令
@@ -295,8 +310,8 @@ trigger:
   keywords:
     - "my-keyword"
 allowed_tools:           # 可选：限制可用工具
-  - file_read
-  - shell_exec
+  - Read
+  - Bash
 as_subagent: true        # 作为 SubAgent 运行
 max_turns: 10
 timeout: 300
@@ -323,18 +338,59 @@ Skills 会从以下目录自动发现（优先级从高到低）：
 
 | 工具 | 描述 |
 |------|------|
-| `file_read` | 读取文件内容 |
-| `file_write` | 写入文件内容 |
-| `list_directory` | 列出目录内容 |
-| `shell_exec` | 执行 Shell 命令 |
+| `Read` | 读取工作区内 UTF-8 文本文件，默认最多 2000 行，长行会截断 |
+| `Write` | 写入文件；已存在文件要求先 `Read`，并使用 mtime 防止覆盖外部修改 |
+| `Edit` | 对文件做唯一字符串替换，适合小范围修改 |
+| `MultiEdit` | 对单文件按顺序执行多处替换，任一失败则不写入 |
+| `LS` | 列出工作区内目录内容 |
+| `Glob` / `Grep` | 文件匹配和内容搜索 |
+| `RepoMap` | 生成 Python 文件的类、方法、函数、import 符号索引 |
+| `Bash` | 执行单次 Shell 命令，支持超时、黑名单、显式 `workdir` 和后台任务 |
+| `Monitor` | 列出、读取或停止后台 Shell 任务 |
+| `Verify` | 运行测试/检查命令，或自动发现 pytest/npm/cargo/go 常见验证命令 |
+| `Diff` | 查看 CodeFlow 会话快照以来的已跟踪变更 |
+| `PatchApply` | 对工作区文件应用统一 diff patch |
+| `RevertOwnChanges` | 将文件恢复到 CodeFlow 会话内首次观察到的快照 |
+| `Format` | 对 Python 文件做内置轻量格式化；更强格式化仍建议通过项目原生命令运行 |
+| `WebFetch` / `WebSearch` | 获取网页内容或搜索 Web |
+| `TodoWrite` | 更新任务计划，并在 TUI 中渲染 `Updated Plan` 卡片 |
+| `Agent` | 启动 SubAgent；默认只暴露只读/验证类工具，显式 `allow_writes=true` 才允许写入 |
 
 ### 安全机制
 
 - 文件工具要求绝对路径，并限制在当前工作区内
 - 已存在文件必须先通过 `Read` 读取后才能 `Write`
+- `Write` / `Edit` / `MultiEdit` 会检查读取后的 mtime，避免覆盖外部修改
+- CodeFlow 会在首次读写时记录会话快照，用于 `Diff` / `RevertOwnChanges` 和侧栏文件状态
+- 统一工具执行器会应用 `tools.default_timeout_ms`，工具也可以声明自己的默认超时
+- 只读工具可并发执行；文件修改和进程工具串行执行，降低同轮工具调用的状态冲突
 - Bash 工具是单次命令执行，不是持久 shell session
 - Bash 支持显式 `workdir`，并带有危险命令黑名单和超时保护
 - 可配置工具执行确认
+
+### 验证与 Eval
+
+`Verify` 会记录最近一次验证的 `not_run` / `passed` / `failed` / `timeout` / `error` 状态，并同步到 TUI 状态条和右侧侧栏。
+
+```bash
+# 自动发现测试命令
+/verify
+
+# 指定验证命令
+/verify python -m pytest tests/ -q
+```
+
+Eval 任务文件支持 JSONL 或 JSON。每个任务至少包含 `id`、`prompt`、`workdir`，可选 `verify_command`：
+
+```json
+{"id":"task-1","prompt":"修复 failing test","workdir":"/path/to/repo","verify_command":"python -m pytest tests/ -q"}
+```
+
+运行：
+
+```bash
+/eval tasks.jsonl --report reports/eval.md
+```
 
 ## 会话管理
 
@@ -382,15 +438,14 @@ tests/          # 测试文件
 docs/           # 设计文档
 ```
 
-### 项目统计
+### 项目基线
 
 | 指标 | 数值 |
 |------|------|
 | 版本 | 0.1.0 |
 | Python 版本 | >= 3.11 |
-| 测试数量 | 93 个 |
-| 测试通过率 | 100% |
-| 源文件数 | 29 个 |
+| 测试入口 | `pytest tests/ -v` |
+| 主要入口 | `python3 -m codeflow` |
 
 ## 使用示例
 
@@ -400,7 +455,7 @@ docs/           # 设计文档
 用户: 分析当前目录下的 main.py 文件，找出潜在的问题
 
 Agent 会：
-1. 调用 file_read 读取 main.py
+1. 调用 `Read` 读取 main.py
 2. 分析代码并列出问题
 3. 给出改进建议
 ```
@@ -411,7 +466,7 @@ Agent 会：
 用户: 运行 pytest tests/ -v 并告诉我测试结果
 
 Agent 会：
-1. 调用 shell_exec 执行命令
+1. 调用 `Bash` 或 `Verify` 执行命令
 2. 解析输出结果
 3. 总结测试通过/失败情况
 ```
@@ -423,7 +478,7 @@ Agent 会：
 
 Agent 会：
 1. 编写 FastAPI 代码
-2. 调用 file_write 写入 app.py
+2. 调用 `Write` 写入 app.py
 3. 告知创建成功
 ```
 

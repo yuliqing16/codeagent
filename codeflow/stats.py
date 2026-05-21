@@ -2,7 +2,7 @@
 
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 
 @dataclass
@@ -12,6 +12,16 @@ class ToolCallStats:
     call_id: str
     elapsed_ms: float
     is_error: bool = False
+    args: dict[str, Any] = field(default_factory=dict)
+    result: str = ""
+
+    @property
+    def target(self) -> str:
+        for key in ("file_path", "path", "command", "pattern", "query", "url", "glob"):
+            value = self.args.get(key)
+            if value not in (None, ""):
+                return str(value)
+        return ""
 
 
 @dataclass
@@ -57,13 +67,23 @@ class SessionStats:
         usage.output_tokens += output_tokens
         usage.api_time_ms += elapsed_ms
 
-    def record_tool_call(self, name: str, call_id: str, elapsed_ms: float, is_error: bool = False):
+    def record_tool_call(
+        self,
+        name: str,
+        call_id: str,
+        elapsed_ms: float,
+        is_error: bool = False,
+        args: Optional[dict[str, Any]] = None,
+        result: str = "",
+    ):
         """Record a completed tool call"""
         self.tool_calls.append(ToolCallStats(
             name=name,
             call_id=call_id,
             elapsed_ms=elapsed_ms,
-            is_error=is_error
+            is_error=is_error,
+            args=dict(args or {}),
+            result=result,
         ))
 
     def finish(self):
