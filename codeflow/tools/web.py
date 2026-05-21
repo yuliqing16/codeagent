@@ -258,11 +258,26 @@ Usage notes:
                         return "\n".join(output)
 
             else:
-                results = await _search_duckduckgo(
-                    query, num_results, allowed_domains, blocked_domains
-                )
+                provider_errors = []
+                try:
+                    results = await _search_duckduckgo(
+                        query, num_results, allowed_domains, blocked_domains
+                    )
+                except RuntimeError as exc:
+                    provider_errors.append(str(exc))
+                    results = []
 
                 if not results:
+                    try:
+                        results = await _search_bing_rss(
+                            query, num_results, allowed_domains, blocked_domains
+                        )
+                    except RuntimeError as exc:
+                        provider_errors.append(str(exc))
+
+                if not results:
+                    if provider_errors:
+                        return "Error performing web search: " + "; ".join(provider_errors)
                     return f"No search results found for: {query}"
 
                 output = []
@@ -286,7 +301,6 @@ async def _search_duckduckgo(
 ) -> list[dict[str, str]]:
     """Search DuckDuckGo HTML endpoint and return parsed organic results."""
     import re
-    import html as _html
 
     if not _WEB_DEPS_AVAILABLE:
         raise RuntimeError("aiohttp is required for DuckDuckGo search")
@@ -304,10 +318,14 @@ async def _search_duckduckgo(
                 raise RuntimeError(f"DuckDuckGo returned status {response.status}")
             content = await response.text()
 
+    if _is_duckduckgo_challenge_page(content):
+        raise RuntimeError("DuckDuckGo returned a challenge page")
+
     # Parse organic results (skip ads which point to duckduckgo.com/y.js)
     links = re.findall(
-        r'<a rel="nofollow" class="result__a" href="(https?://(?!duckduckgo\.com/y\.js)[^"]+)">(.*?)</a>',
+        r'<a[^>]+class="[^"]*\bresult__a\b[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
         content,
+        re.DOTALL,
     )
     snippets = re.findall(
         r'class="result__snippet"[^>]*>(.*?)</(?:a|td|div|span)',
@@ -316,9 +334,14 @@ async def _search_duckduckgo(
     )
 
     results: list[dict[str, str]] = []
-    for (url, raw_title), raw_snippet in zip(links, snippets):
-        title = _html.unescape(re.sub(r"<[^>]+>", "", raw_title)).strip()
-        snippet = _html.unescape(re.sub(r"<[^>]+>", "", raw_snippet)).strip()
+    for index, (raw_url, raw_title) in enumerate(links):
+        url = _normalize_search_url(raw_url, "https://duckduckgo.com")
+        if not url or _url_matches_domain(url, "duckduckgo.com"):
+            continue
+
+        raw_snippet = snippets[index] if index < len(snippets) else ""
+        title = _clean_search_text(raw_title)
+        snippet = _clean_search_text(raw_snippet)
 
         if allowed_domains and not any(
             _url_matches_domain(url, d) for d in allowed_domains
@@ -334,6 +357,125 @@ async def _search_duckduckgo(
             break
 
     return results
+
+
+async def _search_bing_rss(
+    query: str,
+    num_results: int = 8,
+    allowed_domains: Optional[list[str]] = None,
+    blocked_domains: Optional[list[str]] = None,
+) -> list[dict[str, str]]:
+    """Search Bing's RSS endpoint and return parsed organic results."""
+    import xml.etree.ElementTree as _element_tree
+
+    if not _WEB_DEPS_AVAILABLE:
+        raise RuntimeError("aiohttp is required for Bing search")
+
+    is_cjk_query = _contains_cjk(query)
+    params = {
+        "q": query,
+        "format": "rss",
+        "setlang": "zh-CN" if is_cjk_query else "en-US",
+        "cc": "cn" if is_cjk_query else "us",
+    }
+    headers = {
+        "Accept": "application/rss+xml, application/xml;q=0.9, text/xml;q=0.8",
+        "Accept-Language": (
+            "zh-CN,zh;q=0.9,en;q=0.8"
+            if is_cjk_query
+            else "en-US,en;q=0.9"
+        ),
+        "User-Agent": (
+            "Mozilla/5.0 (X11; Linux x86_64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/120.0 Safari/537.36"
+        ),
+    }
+
+    async with _aiohttp.ClientSession(headers=headers) as session:
+        async with session.get(
+            "https://www.bing.com/search",
+            params=params,
+            timeout=_aiohttp.ClientTimeout(total=15),
+        ) as response:
+            if not (200 <= response.status < 300):
+                raise RuntimeError(f"Bing returned status {response.status}")
+            content = await response.text()
+
+    try:
+        root = _element_tree.fromstring(content)
+    except _element_tree.ParseError as exc:
+        raise RuntimeError("Bing returned invalid RSS") from exc
+
+    results: list[dict[str, str]] = []
+    for item in root.findall(".//item"):
+        title = _clean_search_text(item.findtext("title") or "")
+        url = _normalize_search_url(item.findtext("link") or "", "https://www.bing.com")
+        snippet = _clean_search_text(item.findtext("description") or "")
+
+        if not title or not url:
+            continue
+        if allowed_domains and not any(
+            _url_matches_domain(url, d) for d in allowed_domains
+        ):
+            continue
+        if blocked_domains and any(
+            _url_matches_domain(url, d) for d in blocked_domains
+        ):
+            continue
+
+        results.append({"title": title, "url": url, "snippet": snippet})
+        if len(results) >= num_results:
+            break
+
+    return results
+
+
+def _clean_search_text(value: str) -> str:
+    """Strip markup and decode entities from search result text."""
+    import html as _html
+    import re
+
+    without_comments = re.sub(r"<!--.*?-->", "", value, flags=re.DOTALL)
+    without_tags = re.sub(r"<[^>]+>", "", without_comments)
+    return " ".join(_html.unescape(without_tags).split())
+
+
+def _contains_cjk(value: str) -> bool:
+    return any(
+        "\u4e00" <= char <= "\u9fff"
+        or "\u3040" <= char <= "\u30ff"
+        or "\uac00" <= char <= "\ud7af"
+        for char in value
+    )
+
+
+def _is_duckduckgo_challenge_page(content: str) -> bool:
+    lowered = content.lower()
+    return (
+        "anomaly.js" in lowered
+        or 'id="challenge-form"' in lowered
+        or "duckduckgo.com/anomaly" in lowered
+    )
+
+
+def _normalize_search_url(raw_url: str, base_url: str) -> str:
+    """Decode search-provider redirect URLs and return an absolute URL."""
+    import html as _html
+
+    url = _html.unescape(raw_url.strip())
+    if not url:
+        return ""
+    url = _urllib_parse.urljoin(base_url, url)
+    parsed = _urllib_parse.urlparse(url)
+
+    if _url_matches_domain(url, "duckduckgo.com") and parsed.path.startswith("/l/"):
+        params = _urllib_parse.parse_qs(parsed.query)
+        redirected = params.get("uddg", [""])[0]
+        if redirected:
+            return _urllib_parse.unquote(redirected)
+
+    return url
 
 
 def _url_matches_domain(url: str, domain: str) -> bool:

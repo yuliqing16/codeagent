@@ -316,6 +316,33 @@ _DDG_HTML = """
 <td class="result__snippet">A snippet from also-good.com</td>
 """
 
+_DDG_CHALLENGE_HTML = """
+<html>
+  <body>
+    <form id="challenge-form" action="//duckduckgo.com/anomaly.js" method="POST">
+      <input name="q" value="上海浦东天气" />
+    </form>
+  </body>
+</html>
+"""
+
+_BING_RSS = """<?xml version="1.0" encoding="utf-8" ?>
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>浦东新区天气预报</title>
+      <link>https://www.weather.com.cn/weather/101020600.shtml</link>
+      <description>浦东新区天气预报，及时准确发布中央气象台天气信息。</description>
+    </item>
+    <item>
+      <title>Unrelated Result</title>
+      <link>https://example.com/result</link>
+      <description>This should be filtered out by allowed_domains.</description>
+    </item>
+  </channel>
+</rss>
+"""
+
 @_pytest.mark.asyncio
 async def test_web_search_duckduckgo_accepts_202_status():
     from codeflow.tools.web import WebSearchTool
@@ -384,3 +411,49 @@ async def test_web_search_duckduckgo_filters_blocked_domains():
 
     assert "good.com" in result
     assert "bad.com" not in result
+
+
+@_pytest.mark.asyncio
+async def test_web_search_falls_back_to_bing_rss_when_duckduckgo_challenges():
+    from codeflow.tools.web import WebSearchTool
+    import unittest.mock as _mock
+
+    class MockDuckDuckGoResponse:
+        status = 202
+        async def text(self): return _DDG_CHALLENGE_HTML
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    class MockBingResponse:
+        status = 200
+        async def text(self): return _BING_RSS
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    class MockSession:
+        def post(self, *a, **kw): return MockDuckDuckGoResponse()
+        def get(self, *a, **kw): return MockBingResponse()
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    tool = WebSearchTool()
+    fake_aiohttp = _mock.MagicMock()
+    fake_aiohttp.ClientSession.return_value = MockSession()
+    fake_aiohttp.ClientTimeout = type("T", (), {"__init__": lambda s, **kw: None})
+
+    env = {k: os.environ.pop(k, None) for k in ("GOOGLE_SEARCH_API_KEY", "GOOGLE_SEARCH_ENGINE_ID")}
+    try:
+        with _mock.patch("codeflow.tools.web._aiohttp", fake_aiohttp), \
+             _mock.patch("codeflow.tools.web._WEB_DEPS_AVAILABLE", True):
+            result = await tool.execute(
+                query="上海浦东天气",
+                allowed_domains=["weather.com.cn"],
+            )
+    finally:
+        for k, v in env.items():
+            if v is not None:
+                os.environ[k] = v
+
+    assert "浦东新区天气预报" in result
+    assert "weather.com.cn" in result
+    assert "example.com" not in result
