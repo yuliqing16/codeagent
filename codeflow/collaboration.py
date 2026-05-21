@@ -93,6 +93,8 @@ def todo_result_to_plan_markdown(todo_result: str) -> str:
     cleaned_result = todo_result.strip()
     if cleaned_result.startswith("Updated Plan"):
         return cleaned_result
+    if cleaned_result.lower() == "todo list cleared.":
+        return "Updated Plan"
 
     todo_items: list[TodoItem] = []
     for raw_line in todo_result.splitlines():

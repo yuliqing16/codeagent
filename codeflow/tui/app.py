@@ -459,6 +459,12 @@ class CodeFlowApp(App):
         self._sync_file_context_from_tool(name, args, is_error, result)
         if name == "TodoWrite" and not is_error:
             self._current_request_todo_result = result
+            chat = self.query_one("#chat-panel", ChatWidget)
+            chat.show_plan_update(
+                todo_result_to_plan_markdown(result),
+                title="Updated Plan",
+                render_as_tree=True,
+            )
 
         # Update context token count
         input_container = self.query_one("#input-container", InputContainer)

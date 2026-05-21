@@ -220,3 +220,8 @@ def test_todo_result_to_plan_markdown_converts_legacy_tool_output():
         "  └ ✔ 完成前置调研\n"
         "    □ 运行验证"
     )
+
+
+def test_todo_result_to_plan_markdown_handles_cleared_list():
+    """Clearing todos should render an empty plan instead of a fake task."""
+    assert todo_result_to_plan_markdown("Todo list cleared.") == "Updated Plan"

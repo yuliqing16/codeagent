@@ -317,6 +317,49 @@ def test_plan_card_widget_stores_plan_markdown():
     assert widget.plan_markdown == "# Title\n1. Step"
 
 
+def test_plan_card_widget_splits_todo_plan_header_from_tree():
+    widget = PlanCardWidget(
+        "Updated Plan\n"
+        "  └ □ 写回归测试\n"
+        "    ✔ 实现列表渲染",
+        title="Updated Plan",
+        render_as_tree=True,
+    )
+
+    assert widget.title == "Updated Plan"
+    assert widget.get_display_content() == (
+        "  └ □ 写回归测试\n"
+        "    ✔ 实现列表渲染"
+    )
+
+
+def test_chat_widget_show_plan_update_mounts_todo_plan_card():
+    widget = ChatWidget()
+    widget.scroll_end = MagicMock()
+    widget.mount = MagicMock()
+
+    todo_plan = (
+        "Updated Plan\n"
+        "  └ □ 写回归测试\n"
+        "    □ 实现列表渲染"
+    )
+    widget.show_plan_update(
+        todo_plan,
+        title="Updated Plan",
+        render_as_tree=True,
+    )
+
+    assert widget.get_latest_plan_markdown() == todo_plan
+    mounted_widget = widget.mount.call_args.args[0]
+    assert isinstance(mounted_widget, PlanCardWidget)
+    assert mounted_widget.title == "Updated Plan"
+    assert mounted_widget.render_as_tree is True
+    assert mounted_widget.get_display_content() == (
+        "  └ □ 写回归测试\n"
+        "    □ 实现列表渲染"
+    )
+
+
 def test_chat_widget_tracks_latest_plan_markdown():
     widget = ChatWidget()
     widget.scroll_end = MagicMock()

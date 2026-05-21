@@ -645,6 +645,42 @@ class TestShellCommand:
                     assert session is not None
                     assert session.files[0].path == tmp.name
 
+    @pytest.mark.asyncio
+    async def test_todo_write_tool_result_renders_plan_card_in_chat(self, mock_settings):
+        """TodoWrite should show the updated list in the chat stream."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                result = (
+                    "Updated Plan\n"
+                    "  └ □ 写回归测试\n"
+                    "    ✔ 实现列表渲染"
+                )
+
+                app._on_tool_start(
+                    "TodoWrite",
+                    {
+                        "todos": [
+                            {"id": "1", "content": "写回归测试", "status": "pending"},
+                            {"id": "2", "content": "实现列表渲染", "status": "completed"},
+                        ]
+                    },
+                    "todo-call-1",
+                )
+                app._on_tool_end("TodoWrite", result, 12.0, "todo-call-1")
+                await pilot.pause()
+
+                plan_cards = list(chat.query(PlanCardWidget))
+                assert len(plan_cards) == 1
+                assert plan_cards[0].title == "Updated Plan"
+                assert plan_cards[0].render_as_tree is True
+                assert plan_cards[0].get_display_content() == (
+                    "  └ □ 写回归测试\n"
+                    "    ✔ 实现列表渲染"
+                )
+                assert chat.get_latest_plan_markdown() == result
+
 
 class TestWidgetInteraction:
     """Test widget-level interactions"""

@@ -173,22 +173,52 @@ class PlanCardWidget(Static):
         margin: 0;
         padding: 0;
     }
+
+    PlanCardWidget .plan-tree {
+        color: #d6deeb;
+        margin: 0;
+        padding: 0;
+    }
     """
 
-    def __init__(self, plan_markdown: str, **kwargs):
+    def __init__(
+        self,
+        plan_markdown: str,
+        title: str = "Current Plan",
+        render_as_tree: bool = False,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self.plan_markdown = plan_markdown
-        self._content_widget: Markdown | None = None
+        self.title = title
+        self.render_as_tree = render_as_tree
+        self._content_widget: Markdown | Static | None = None
 
     def compose(self):
-        yield Static("Current Plan", classes="plan-header")
-        self._content_widget = Markdown(self.plan_markdown)
+        yield Static(self.title, classes="plan-header")
+        if self.render_as_tree:
+            self._content_widget = Static(
+                self.get_display_content(),
+                classes="plan-tree",
+            )
+        else:
+            self._content_widget = Markdown(self.get_display_content())
         yield self._content_widget
+
+    def get_display_content(self) -> str:
+        """Return the body content shown inside the card."""
+        if not self.render_as_tree:
+            return self.plan_markdown
+
+        lines = self.plan_markdown.splitlines()
+        if lines and lines[0].strip() == self.title.strip():
+            lines = lines[1:]
+        return "\n".join(lines).strip("\n") or "No active todos."
 
     def update_plan(self, plan_markdown: str):
         self.plan_markdown = plan_markdown
         if self._content_widget is not None:
-            self._content_widget.update(plan_markdown)
+            self._content_widget.update(self.get_display_content())
 
 
 class DecisionSelectorWidget(Static):
@@ -526,17 +556,31 @@ class ChatWidget(ScrollableContainer):
             self._mount_message_widget("assistant", content)
 
         if plan is not None:
-            self._latest_plan_markdown = plan
-            if self._plan_widget is not None and self._plan_widget.parent is not None:
-                self._plan_widget.remove()
-            self._plan_widget = PlanCardWidget(plan)
-            self.mount(self._plan_widget)
+            self.show_plan_update(plan)
 
         if decision_prompt is not None:
             self.dismiss_decision_prompt()
             self._decision_widget = DecisionSelectorWidget(decision_prompt)
             self.mount(self._decision_widget)
             self._decision_widget.focus()
+
+    def show_plan_update(
+        self,
+        plan_markdown: str,
+        title: str = "Current Plan",
+        render_as_tree: bool = False,
+    ):
+        """Render the latest plan card, replacing any previous plan card."""
+        self._latest_plan_markdown = plan_markdown
+        if self._plan_widget is not None and self._plan_widget.parent is not None:
+            self._plan_widget.remove()
+        self._plan_widget = PlanCardWidget(
+            plan_markdown,
+            title=title,
+            render_as_tree=render_as_tree,
+        )
+        self.mount(self._plan_widget)
+        self.scroll_end(animate=False)
 
     def show_decision_prompt(self, prompt: DecisionPrompt):
         """Render a decision prompt without adding an assistant transcript message."""
