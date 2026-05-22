@@ -1,5 +1,6 @@
 """Input widget for user messages with command completion"""
 
+from dataclasses import dataclass
 from enum import Enum
 
 from textual.css.query import NoMatches
@@ -18,6 +19,17 @@ class InputMode(Enum):
     PROMPT = "prompt"    # Default: send to AI
     COMMAND = "command"  # Slash command
     SHELL = "shell"      # Shell command
+
+
+@dataclass
+class CompletionItem:
+    """A selectable completion item."""
+
+    value: str
+    label: str
+    description: str = ""
+    category: str = ""
+    source: str = ""
 
 
 class UserInput(Input):
@@ -221,10 +233,6 @@ class UserInput(Input):
         if self.current_mode != InputMode.COMMAND:
             return False
 
-        before_cursor = self.value[:self.cursor_position]
-        if not before_cursor or " " in before_cursor:
-            return False
-
         try:
             completer = self.app.query_one("#command-completer", CommandCompleter)
         except (AttributeError, NoMatches):
@@ -291,14 +299,7 @@ class UserInput(Input):
 
         # Check if we're typing a command
         if self.current_mode == InputMode.COMMAND:
-            # Find the command part (before space)
-            before_cursor = text[:cursor]
-            if " " not in before_cursor:
-                # Still typing command name - request completion
-                self.post_message(self.CompletionRequested(text, cursor))
-            else:
-                # Command complete, typing args - hide completer
-                self.post_message(self.CompletionCancel())
+            self.post_message(self.CompletionRequested(text, cursor))
         else:
             # Not a command - hide completer
             self.post_message(self.CompletionCancel())
@@ -333,6 +334,20 @@ class UserInput(Input):
             event.prevent_default()
             return True
         
+        # Command history keeps arrow ownership once navigation has started;
+        # otherwise the open command palette would consume the next arrow key.
+        if (
+            key in {"up", "down"}
+            and self.current_mode == InputMode.COMMAND
+            and (
+                not self.value
+                or self._history_navigation_mode == InputMode.COMMAND
+            )
+            and self._navigate_history(key)
+        ):
+            event.prevent_default()
+            return True
+
         # Navigation keys when completer might be active
         if key == "up" and completion_navigation_active:
             self.post_message(self.CompletionNavigate("up"))
@@ -356,6 +371,18 @@ class UserInput(Input):
     
     def apply_completion(self, command_name: str):
         self._set_value_programmatically(f"{command_name} ", cursor_position=len(command_name) + 1)
+
+    def apply_argument_completion(self, value: str):
+        """Complete the current command argument token."""
+        before_cursor = self.value[:self.cursor_position]
+        after_cursor = self.value[self.cursor_position:]
+        arg_start = before_cursor.rfind(" ") + 1
+        prefix = before_cursor[:arg_start]
+        new_value = f"{prefix}{value} {after_cursor.lstrip()}"
+        self._set_value_programmatically(
+            new_value,
+            cursor_position=arg_start + len(value) + 1,
+        )
 
 
 class CommandCompleter(Static):
@@ -393,19 +420,48 @@ class CommandCompleter(Static):
         super().__init__(**kwargs)
         self.command_registry = command_registry
         self._commands: list = []
+        self._items: list[CompletionItem] = []
         self._selected_index = 0
         self._filter = ""
         self._visible = False
+        self._kind = "command"
     
     def show(self, filter_text: str = ""):
         """Show completer with optional filter"""
+        self._kind = "command"
         self._filter = filter_text.lower()
         if self._filter:
             self._commands = self.command_registry.fuzzy_match(filter_text)
         else:
-            self._commands = self.command_registry.list_commands()
+            self._commands = sorted(
+                self.command_registry.list_commands(),
+                key=lambda command: (command.spec.category, command.spec.name),
+            )
+        self._items = []
         
         if self._commands:
+            self._selected_index = 0
+            self._visible = True
+            self.add_class("visible")
+            self._update_content()
+        else:
+            self.hide()
+
+    def show_arguments(self, items: list[CompletionItem], filter_text: str = ""):
+        """Show argument completion candidates."""
+        self._kind = "argument"
+        self._filter = filter_text.lower()
+        if self._filter:
+            self._items = [
+                item for item in items
+                if item.value.lower().startswith(self._filter)
+                or item.label.lower().startswith(self._filter)
+            ]
+        else:
+            self._items = list(items)
+        self._commands = []
+
+        if self._items:
             self._selected_index = 0
             self._visible = True
             self.add_class("visible")
@@ -418,6 +474,7 @@ class CommandCompleter(Static):
         self._visible = False
         self.remove_class("visible")
         self._commands = []
+        self._items = []
         self._selected_index = 0
     
     def is_visible(self) -> bool:
@@ -426,21 +483,28 @@ class CommandCompleter(Static):
     
     def select_next(self):
         """Move selection down"""
-        if self._commands and self._visible:
-            self._selected_index = (self._selected_index + 1) % len(self._commands)
+        total = len(self._items) if self._kind == "argument" else len(self._commands)
+        if total and self._visible:
+            self._selected_index = (self._selected_index + 1) % total
             self._update_content()
     
     def select_prev(self):
         """Move selection up"""
-        if self._commands and self._visible:
-            self._selected_index = (self._selected_index - 1) % len(self._commands)
+        total = len(self._items) if self._kind == "argument" else len(self._commands)
+        if total and self._visible:
+            self._selected_index = (self._selected_index - 1) % total
             self._update_content()
     
     def get_selected(self) -> str | None:
         """Get selected command name"""
-        if self._commands and 0 <= self._selected_index < len(self._commands):
+        if self._kind == "command" and self._commands and 0 <= self._selected_index < len(self._commands):
             return self._commands[self._selected_index].name
+        if self._kind == "argument" and self._items and 0 <= self._selected_index < len(self._items):
+            return self._items[self._selected_index].value
         return None
+
+    def get_selected_kind(self) -> str:
+        return self._kind
     
     def _update_content(self):
         """Update displayed content"""
@@ -449,17 +513,38 @@ class CommandCompleter(Static):
         
         table = Table(show_header=False, show_edge=False, box=None, padding=(0, 1))
         
+        if self._kind == "argument":
+            for i, item in enumerate(self._items):
+                is_selected = i == self._selected_index
+                value_style = "bold cyan reverse" if is_selected else "cyan"
+                meta_style = "bold white reverse" if is_selected else "dim"
+                desc_style = "" if is_selected else "dim"
+                category = Text(f"{item.category:<9}", style=meta_style)
+                label = Text(item.label, style=value_style)
+                desc = Text(f"  {item.description}", style=desc_style)
+                source = Text(f" {item.source}" if item.source else "", style=meta_style)
+                table.add_row(Text.assemble(category, label, desc, source))
+            self.update(table)
+            return
+
         for i, cmd in enumerate(self._commands):
             is_selected = i == self._selected_index
+            spec = cmd.spec
             
-            # Format: /command  description
             name_style = "bold cyan reverse" if is_selected else "cyan"
+            meta_style = "bold white reverse" if is_selected else "dim"
             desc_style = "" if is_selected else "dim"
+
+            hint = f" {spec.argument_hint}" if spec.argument_hint else ""
+            alias = f" aliases: {', '.join(spec.aliases)}" if spec.aliases else ""
+            source = f" {spec.source}" if spec.source != "builtin" else ""
             
-            name = Text(f"/{cmd.name}", style=name_style)
-            desc = Text(f"  {cmd.description}", style=desc_style)
+            category = Text(f"{spec.category:<9}", style=meta_style)
+            name = Text(f"/{spec.name}{hint}", style=name_style)
+            desc = Text(f"  {spec.description}", style=desc_style)
+            suffix = Text(f"{alias}{source}", style=meta_style)
             
-            combined = Text.assemble(name, desc)
+            combined = Text.assemble(category, name, desc, suffix)
             table.add_row(combined)
         
         self.update(table)

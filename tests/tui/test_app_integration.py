@@ -580,6 +580,71 @@ class TestCommandHandling:
                         assert not input_widget.value.startswith("/")
                         assert input_widget.value.endswith(" ")
 
+    @pytest.mark.asyncio
+    async def test_argument_completion_shows_model_candidates(self, mock_settings):
+        """Command completion should continue into argument candidates."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                completer = app.query_one("#command-completer", CommandCompleter)
+                input_widget = app.query_one(UserInput)
+
+                input_widget.value = "model "
+                input_widget.current_mode = InputMode.COMMAND
+                input_widget.post_message(input_widget.CompletionRequested("model ", 6))
+                await pilot.pause(delay=0.1)
+
+                assert completer.is_visible()
+                assert completer.get_selected_kind() == "argument"
+                assert completer.get_selected() == "test-model"
+
+    @pytest.mark.asyncio
+    async def test_tab_completes_current_argument_token(self, mock_settings):
+        """Selecting an argument completion should replace only the active argument."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                completer = app.query_one("#command-completer", CommandCompleter)
+
+                input_widget.value = "model test"
+                input_widget.current_mode = InputMode.COMMAND
+                input_widget.cursor_position = len(input_widget.value)
+                input_widget.post_message(input_widget.CompletionRequested("model test", len("model test")))
+                await pilot.pause(delay=0.1)
+
+                assert completer.is_visible()
+                input_widget.post_message(input_widget.CompletionSelect())
+                await pilot.pause(delay=0.1)
+
+                assert input_widget.value == "model test-model "
+
+    @pytest.mark.asyncio
+    async def test_mention_argument_completion_shows_path_candidates(
+        self,
+        mock_settings,
+        tmp_path,
+        monkeypatch,
+    ):
+        """/mention should reuse path-aware argument completion."""
+        (tmp_path / "app.py").write_text("print('hello')\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                completer = app.query_one("#command-completer", CommandCompleter)
+                input_widget = app.query_one(UserInput)
+
+                input_widget.value = "mention "
+                input_widget.current_mode = InputMode.COMMAND
+                input_widget.cursor_position = len(input_widget.value)
+                input_widget.post_message(input_widget.CompletionRequested("mention ", len("mention ")))
+                await pilot.pause(delay=0.1)
+
+                assert completer.is_visible()
+                assert completer.get_selected_kind() == "argument"
+                assert "app.py" in {item.value for item in completer._items}
+
 
 class TestShellCommand:
     """Test shell command handling"""
@@ -1507,7 +1572,7 @@ class TestExtendedPilotScenarios:
     @pytest.mark.asyncio
     async def test_prompt_history_restores_draft_in_running_app(self, mock_settings):
         """Prompt history should restore the pending draft after navigating back down"""
-        async def fake_process(_user_text):
+        async def fake_process(_user_text, *args, **kwargs):
             if False:
                 yield None
 
@@ -1711,6 +1776,33 @@ class TestCollaborationModes:
         assert captured
         assert captured[0][0] == "plan"
         assert captured[0][1] == CollaborationMode.PLAN
+
+    @pytest.mark.asyncio
+    async def test_workflow_command_passes_allowed_tools_to_agent(self, mock_settings):
+        captured = []
+
+        async def fake_process(
+            user_text,
+            collaboration_mode=None,
+            system_prompts=None,
+            allowed_tools=None,
+        ):
+            captured.append((user_text, collaboration_mode, system_prompts, allowed_tools))
+            if False:
+                yield None
+
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            app.agent.process = fake_process
+
+            async with app.run_test() as pilot:
+                input_widget = app.query_one(UserInput)
+                input_widget.post_message(input_widget.CommandSubmitted("/review src/app.py"))
+                await pilot.pause(delay=0.3)
+
+        assert captured
+        assert "Review the code" in captured[0][0]
+        assert captured[0][3] == {"Read", "LS", "Glob", "Grep", "Diff", "RepoMap"}
 
     def test_runtime_registers_tui_user_question_callback(self, mock_settings):
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):

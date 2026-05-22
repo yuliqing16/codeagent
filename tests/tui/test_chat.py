@@ -139,6 +139,19 @@ def test_message_widget_uses_textual_markdown():
     assert widget.content == "Test content"
 
 
+def test_system_message_widget_uses_plain_text_static():
+    """System command output should preserve ordinary line breaks."""
+    from textual.widgets import Markdown as TextualMarkdown
+    from textual.widgets import Static as TextualStatic
+
+    widget = MessageWidget("system", "Available commands:\n  [Help] /help")
+    children = list(widget.compose())
+
+    assert isinstance(children[1], TextualStatic)
+    assert not isinstance(children[1], TextualMarkdown)
+    assert children[1].render() == "Available commands:\n  [Help] /help"
+
+
 def test_message_widget_markdown_content():
     """Test MessageWidget with various markdown content"""
     markdown_content = """# Heading 1

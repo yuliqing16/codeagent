@@ -158,13 +158,11 @@ async def test_agent_runs_read_only_tool_batches_concurrently():
     agent = Agent(model_client=mock_client)
     agent.tools.register(ReadOnlyProbeTool(events))
 
-    started = time.perf_counter()
     async for _ in agent.process("read twice"):
         pass
-    elapsed = time.perf_counter() - started
 
     assert events[:2] == ["start:one", "start:two"]
-    assert elapsed < 0.14
+    assert events.index("start:two") < events.index("end:one")
 
 
 def _registry_with(tool: BaseTool):

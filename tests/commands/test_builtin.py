@@ -10,7 +10,7 @@ from codeflow.commands.builtin import (
     ToolsCommand, SkillsCommand, QuitCommand,
     ModelCommand, AuthCommand, ChatCommand,
     VerifyCommand, DiffCommand, FormatCommand, RevertCommand, EvalCommand,
-    MonitorCommand,
+    MonitorCommand, ExportCommand, MentionCommand,
 )
 
 
@@ -56,6 +56,8 @@ async def test_help_execute(mock_app):
     
     assert result.success is True
     assert "Available commands" in result.message
+    assert "[Help]" in result.message
+    assert "(?)" in result.message
 
 
 @pytest.mark.asyncio
@@ -463,3 +465,50 @@ async def test_monitor_command_reads_background_task(mock_app):
 
     assert result.success is True
     mock_tool.execute.assert_awaited_once_with(action="read", task_id="bg:1", lines=20)
+
+
+@pytest.mark.asyncio
+async def test_export_command_writes_markdown_session(tmp_path, mock_app):
+    export_file = tmp_path / "session.md"
+    session = MagicMock()
+    session.id = "session-1"
+    session.title = "Example"
+    session.model = "gpt-4"
+    session.messages = [
+        MagicMock(role="user", content="hello"),
+        MagicMock(role="assistant", content="hi"),
+    ]
+    mock_app.session_manager = MagicMock()
+    mock_app.session_manager.get_current_session.return_value = session
+
+    result = await ExportCommand().execute(CommandContext(
+        app=mock_app,
+        args=[str(export_file)],
+        raw_input=f"/export {export_file}",
+    ))
+
+    assert result.success is True
+    assert export_file.exists()
+    content = export_file.read_text(encoding="utf-8")
+    assert "# CodeFlow Session Export" in content
+    assert "hello" in content
+    assert "hi" in content
+
+
+@pytest.mark.asyncio
+async def test_mention_command_loads_file_into_context(tmp_path, mock_app):
+    file_path = tmp_path / "app.py"
+    file_path.write_text("print('hello')\n", encoding="utf-8")
+    mock_app.agent.context = MagicMock()
+    mock_app.session_manager = MagicMock()
+
+    result = await MentionCommand().execute(CommandContext(
+        app=mock_app,
+        args=[str(file_path)],
+        raw_input=f"/mention {file_path}",
+    ))
+
+    assert result.success is True
+    assert "Mentioned 1 file" in result.message
+    mock_app.agent.context.add_file.assert_called_once()
+    mock_app.session_manager.add_file.assert_called_once()

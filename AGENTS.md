@@ -27,12 +27,17 @@ CodeFlow is a modular Python application built with Textual for the TUI. It foll
 - **skills**: Plugin system (SKILL.md-driven skills loaded from `~/.codeflow/skills/`, `~/.agent/skills/`, `./.codeflow/skills/`)
 - **tui**: Textual UI components, screens, widgets
 - **commands**: Slash command system
+  - Shared command metadata and execution live in `codeflow/commands/base.py`, `registry.py`, and `service.py`; TUI, REPL, and headless entrypoints should use `CommandService` rather than hand-rolling command behavior.
+  - Built-ins are registered through `build_builtin_command_registry(cwd=..., agent=...)`, including aliases such as `/compact`, `/ps`, and `/stop`.
+  - Markdown commands load from `./.codeflow/commands/*.md` and `~/.codeflow/commands/*.md`; frontmatter can define `description`, `aliases`, `category`, `argument-hint`, `allowed-tools`, `mode`, `model`, and `subagent`.
+  - Loaded skills are also exposed as direct slash commands when their names do not conflict with built-ins.
 
 Current TUI layout is chat-first:
 - **left**: main conversation stage
 - **right**: tabbed Agent Sidebar on wide screens with `Overview` / `Files` / `Activity` / `Skills`; `Overview` shows context usage by layer, model/API status, collaboration mode, verification status, session health, and compression state; `Files` embeds the syntax-highlighted preview and file change status
 - **tool calls**: compact one-line chat events showing tool name, primary target, elapsed time, and result size/error summary; clicking a completed tool event expands/collapses its full result; full results stay in context/session data, and `TodoWrite` also renders an `Updated Plan` todo card in chat
 - **bottom**: compact tray-style input area with inline status, command completion, terminal-style mode prefixes (`>`, `/`, `!`), independent `Build` / `Plan` collaboration mode hinting, and per-mode up/down input history navigation
+- **command completion**: command-name completion shows metadata from `CommandSpec`; argument completion handles models, skills, saved sessions, background tasks, and paths for file-oriented commands including `/mention`
 - **focus**: main TUI keeps the bottom input focused by default and after routine interactions; chat/preview clicks should not steal keyboard focus from typing
 - **narrow screens**: automatically hide the right sidebar to avoid crowding
 - **active requests**: prompt requests run as cancellable background tasks so resize, scroll, and key handling remain responsive; `Esc` cancels the active request while preserving already streamed assistant content
@@ -46,6 +51,9 @@ Current collaboration behavior:
 
 Runtime consistency notes:
 - `TUI`、`REPL` 和 `headless` 启动时会按项目路径加载适用的 `AGENTS.md`；文件、搜索和 shell 工具访问子目录时会补充加载更深层规则
+- Slash commands should parse quoted arguments consistently with `CommandRegistry.parse`; commands that need UI/runtime side effects should return `CommandAction` entries instead of calling TUI-only methods directly.
+- `/plan` and Markdown commands can start agent turns with explicit collaboration mode, model, and allowed-tool restrictions; `/review` uses a read/search/diff-only tool set.
+- `/mention` loads UTF-8 files or bounded directory expansions into both active agent context and session file context.
 - `Bash` 工具是单次 shell 调用，不提供持久 shell session；支持显式 `workdir`，后台任务通过 `Monitor` 读取 stdout/stderr、列出和停止
 - 统一工具执行器会应用默认工具超时；只读工具可同轮并发，文件修改和进程工具按模型请求顺序串行
 - `Verify` 会记录最近一次验证状态，TUI 状态条和侧栏会同步显示；`/verify` 可自动发现常见项目测试命令
@@ -70,4 +78,4 @@ Entry point: `codeflow/__main__.py`
 - **Code Style**: Follow PEP 8, use type hints, `snake_case` for functions/variables, `PascalCase` for classes.
 - **Async**: Use `async/await` properly; test async code with `pytest-asyncio`.
 
-*Last updated: 2026-05-22*
+*Last updated: 2026-05-23*

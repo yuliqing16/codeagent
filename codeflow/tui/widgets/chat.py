@@ -128,6 +128,11 @@ class MessageWidget(Static):
         margin: 0;
         padding: 0;
     }
+
+    MessageWidget .message-body {
+        margin: 0;
+        padding: 0;
+    }
     """
 
     def __init__(self, role: str, content: str, **kwargs):
@@ -148,6 +153,9 @@ class MessageWidget(Static):
 
         header = Text(label, style="bold")
         yield Static(header, classes="message-header")
+        if self.role in {"system", "tool"}:
+            yield Static(self.content or "", classes="message-body", markup=False)
+            return
         yield Markdown(self.content or "")
 
 

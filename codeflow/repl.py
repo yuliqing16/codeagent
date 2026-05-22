@@ -14,7 +14,9 @@ from codeflow.config import load_settings
 from codeflow.config.settings import save_settings
 from codeflow import debug as debug_module
 from codeflow.bootstrap import build_runtime
-from codeflow.commands.base import BaseCommand, CommandContext
+from codeflow.collaboration import CollaborationMode
+from codeflow.commands.base import BaseCommand
+from codeflow.commands.service import CommandService
 from codeflow.commands.setup import build_builtin_command_registry
 
 
@@ -54,7 +56,8 @@ class ReplRunner:
         self.model_client = runtime.model_client
         self.tools = runtime.tools
         self.agent = runtime.agent
-        self.command_registry = build_builtin_command_registry()
+        self.command_registry = build_builtin_command_registry(cwd=os.getcwd(), agent=self.agent)
+        self.command_service = CommandService(self.command_registry)
         self._pending_command: Optional[BaseCommand] = None
         self._command_app = ReplCommandApp(self)
         self._setup_readline()
@@ -204,45 +207,21 @@ class ReplRunner:
 
     async def _handle_command(self, text: str) -> bool:
         """Handle slash command. Returns False to exit."""
-        parts = text[1:].strip().split(None, 1)
-        if not parts:
-            return True
-
-        cmd = parts[0].lower()
-        args = parts[1] if len(parts) > 1 else ""
-
-        if cmd == "history":
-            return await self._cmd_history(args)
-
-        if cmd in {"exit", "q"}:
-            cmd = "quit"
-
-        command = self.command_registry.get(cmd)
-        if command is None:
-            matches = self.command_registry.fuzzy_match(cmd)
-            if len(matches) == 1:
-                command = matches[0]
-            elif matches:
-                print(f"  {C.GRAY}Did you mean: {', '.join('/' + m.name for m in matches)}?{C.RESET}")
-                return True
-            else:
-                print(f"  {C.RED}Unknown command: /{cmd}{C.RESET}")
-                print(f"  {C.GRAY}Type /help for available commands.{C.RESET}")
-                return True
-
-        return await self._execute_shared_command(command, args, text)
-
-    async def _execute_shared_command(self, command: BaseCommand, args_text: str, raw_input: str) -> bool:
-        args = args_text.split() if args_text else []
+        name, args = self.command_registry.parse(text)
+        if name == "history":
+            return await self._cmd_history(" ".join(args))
         try:
-            result = await command.execute(CommandContext(app=self._command_app, args=args, raw_input=raw_input))
-            return self._render_command_result(command, result)
+            execution = await self.command_service.execute(text, self._command_app)
+            result = execution.result
+            if result is None:
+                return True
+            return await self._render_command_result(execution.command, result)
         except Exception as e:
             print(f"  {C.RED}Command error: {e}{C.RESET}")
             self._pending_command = None
             return True
 
-    def _render_command_result(self, command: BaseCommand, result) -> bool:
+    async def _render_command_result(self, command: Optional[BaseCommand], result) -> bool:
         if result.message:
             print(result.message)
         if result.require_input:
@@ -251,18 +230,61 @@ class ReplRunner:
             self._pending_command = command
             return True
         self._pending_command = None
-        if command.name in {"auth", "model"}:
+        for action in result.actions or []:
+            await self._render_command_action(action)
+        if command is not None and command.name in {"auth", "model"}:
             save_settings(self.settings)
-        return command.name != "quit"
+        return command is None or command.name != "quit"
+
+    async def _render_command_action(self, action) -> None:
+        payload = action.payload or {}
+        if action.type == "start_agent_turn":
+            prompt = str(payload.get("prompt", "")).strip()
+            if prompt:
+                mode_value = payload.get("mode")
+                mode = None
+                if mode_value:
+                    try:
+                        mode = CollaborationMode(str(mode_value))
+                    except ValueError:
+                        mode = None
+                allowed_tools_payload = payload.get("allowed_tools")
+                allowed_tools = None
+                if isinstance(allowed_tools_payload, list):
+                    allowed_tools = {str(tool) for tool in allowed_tools_payload}
+                model = str(payload.get("model", "")).strip() or None
+                await self._process_message(
+                    prompt,
+                    collaboration_mode=mode,
+                    allowed_tools=allowed_tools,
+                    model=model,
+                )
+        elif action.type == "set_mode":
+            mode_value = str(payload.get("mode", ""))
+            try:
+                self.agent.set_collaboration_mode(CollaborationMode(mode_value))
+            except ValueError:
+                return
+            print(f"Mode: {self.agent.collaboration_mode.label}")
+        elif action.type == "copy_to_clipboard":
+            text = str(payload.get("text", ""))
+            if text:
+                print(text)
+        elif action.type == "append_message":
+            content = str(payload.get("content", ""))
+            if content:
+                print(content)
 
     async def _handle_pending_command(self, user_input: str) -> bool:
         if self._pending_command is None:
             return True
         try:
-            result = await self._pending_command.execute(
-                CommandContext(app=self._command_app, args=[], raw_input=user_input)
+            result = await self.command_service.continue_command(
+                self._pending_command,
+                self._command_app,
+                user_input,
             )
-            return self._render_command_result(self._pending_command, result)
+            return await self._render_command_result(self._pending_command, result)
         except Exception as e:
             print(f"  {C.RED}Command error: {e}{C.RESET}")
             self._pending_command = None
@@ -307,13 +329,24 @@ class ReplRunner:
 
     # ── Main loop ──────────────────────────────────────────────────────
 
-    async def _process_message(self, text: str):
+    async def _process_message(
+        self,
+        text: str,
+        collaboration_mode: Optional[CollaborationMode] = None,
+        allowed_tools: Optional[set[str]] = None,
+        model: Optional[str] = None,
+    ):
         """Process a user message through the agent."""
         # Validate configuration
         if not self.model_client.api_key:
             print(f"  {C.RED}Error: No API key configured.{C.RESET}")
             print(f"  {C.GRAY}Set OPENAI_API_KEY or configure in ~/.codeflow/config.yaml{C.RESET}")
             return
+
+        original_model = self.model_client.current_model
+        original_settings_model = getattr(self.settings.model, "current_model", None)
+        if model:
+            self.set_current_model(model)
 
         if not self.model_client.current_model:
             print(f"  {C.RED}Error: No model selected.{C.RESET}")
@@ -328,7 +361,11 @@ class ReplRunner:
         print(f"  {C.GRAY}Thinking...{C.RESET}", end="", flush=True)
 
         try:
-            async for chunk in self.agent.process(text):
+            async for chunk in self.agent.process(
+                text,
+                collaboration_mode=collaboration_mode,
+                allowed_tools=allowed_tools,
+            ):
                 # Stream reasoning/thinking content
                 if chunk.reasoning_content:
                     if not self._thinking_printed:
@@ -371,6 +408,10 @@ class ReplRunner:
             # Clear "Thinking..." on error
             print(f"\r{' ' * 30}\r", end="", flush=True)
             print(f"\n  {C.RED}Error: {str(e)}{C.RESET}\n")
+        finally:
+            if model:
+                self.model_client.current_model = original_model
+                self.settings.model.current_model = original_settings_model
 
     async def run(self):
         """Run the REPL loop."""

@@ -8,7 +8,8 @@
 - **工具调用** - 文件读写、搜索、Shell、后台任务、验证、diff/patch/revert、轻量格式化
 - **Harness 运行策略** - 只读工具同轮并发，文件修改和进程工具按模型顺序串行，并统一受超时保护
 - **验证与 Eval** - 自动发现常见测试命令，记录最后一次验证状态，并支持 JSON/JSONL 任务评测
-- **Skill 插件系统** - YAML 驱动的可扩展技能
+- **Slash 命令体验** - 元数据驱动的命令帮助、别名、参数补全、动态 Markdown 命令和 Skill 直达命令
+- **Skill 插件系统** - YAML 驱动的可扩展技能，可通过 `/skill <name>` 或 `/<skill-name>` 调用
 - **SubAgent 并行执行** - 多任务并行处理
 - **会话历史持久化** - 自动保存对话记录
 - **可操作 TUI** - 语法高亮预览、可展开工具结果、验证状态、文件变更状态和活动侧栏
@@ -101,6 +102,7 @@ python3 -m codeflow -d -m "分析代码结构"  # 带调试日志
 - 输入前缀使用终端式提示符：普通消息为 `>`，Slash 命令为 `/`，Shell 命令为 `!`
 - 协作模式独立于输入前缀：`Build` 用于直接执行，`Plan` 用于先做规划；底部提示会同时显示当前协作模式与输入通道
 - 输入框支持上下键回翻历史，普通提问、Slash 命令和 Shell 命令各自维护独立历史
+- Slash 命令补全会显示分类、参数提示和来源；输入命令名后的参数位置会补全模型、Skills、会话、后台任务和文件路径
 - 工具调用在聊天流中默认只保留一行摘要，显示工具名、主要目标、耗时和结果规模；点击已完成工具调用可展开完整结果，完整输出也会保留给上下文与会话记录；`TodoWrite` 会额外显示 `Updated Plan` 待办卡片
 - `Files` 标签页会标出已加载文件相对 CodeFlow 会话快照的状态（如 `changed`、`created`、`unchanged`）
 - `Plan` 模式下，Assistant 会把最新完整计划渲染成单独的计划卡片；若需要你在几个方案中做决策，会显示可用 `↑` / `↓` / `Enter` 操作的决策卡片，最后一个选项可切换到自定义输入
@@ -111,14 +113,20 @@ python3 -m codeflow -d -m "分析代码结构"  # 带调试日志
 
 | 操作 | 方式 |
 |--------|------|
+| 查看状态 | `/status` |
 | 选择模型 | `/model` |
 | 查看 Skills | `/skills` |
+| 进入规划 | `/plan [prompt]` |
+| 审查代码 | `/review [target]` |
+| 加载文件上下文 | `/mention <file|dir>...` |
 | 运行验证 | `/verify [command]` |
 | 查看变更 | `/diff [absolute-file-path]` |
 | 格式化文件 | `/format <absolute-file-path>` |
 | 回退会话内变更 | `/revert <absolute-file-path>` |
 | 运行 Eval | `/eval <tasks.jsonl|tasks.json> [--report report.md]` |
-| 管理后台任务 | `/monitor list|read|stop ...` |
+| 管理后台任务 | `/monitor list|read|stop ...`、`/ps`、`/stop <task_id>` |
+| 新建/恢复会话 | `/new`、`/resume [session_id]` |
+| 导出会话 | `/export [path.md]` |
 | 清空上下文 | `/clear` |
 | 退出应用 | `/quit` |
 | 切换协作模式 | `Shift+Tab` |
@@ -133,6 +141,7 @@ python3 -m codeflow -d -m "分析代码结构"  # 带调试日志
    - 输入 `!` 进入 Shell 模式
    - 按 `Shift+Tab` 在 `Build` / `Plan` 间切换；这不会改变当前的 `prompt` / `command` / `shell` 输入通道
    - 按 `↑` / `↓` 回翻当前模式的历史输入；在 Slash 命令补全展开时，方向键仍优先用于补全导航
+   - Slash 命令支持别名和参数补全，例如 `/compact` 等同 `/compress`，`/ps` 等同 `/monitor list`
 3. **查看响应** - Agent 会调用 LLM 并在对话面板显示响应
    - 请求运行期间仍可滚动聊天区、调整终端大小；按 `Esc` 可中断当前请求
 4. **工具执行** - Agent 会自动调用工具（如读取文件、执行命令）
@@ -150,6 +159,20 @@ python3 -m codeflow -d -m "分析代码结构"  # 带调试日志
   - 最新完整计划会显示为单独计划卡片
   - `TodoWrite` 更新会以 Codex 风格的 `Updated Plan` 树形列表展示，使用 `✔` / `□` 标记完成和未完成步骤
   - 如果需要你在几个实现方向里做选择，会显示决策卡片；可用 `↑` / `↓` / `Enter` 选择，选中最后一个“其他...”后可直接输入自定义答案
+
+### Slash 命令
+
+TUI、REPL 和 headless 共用同一套命令注册表和执行服务。命令支持带引号的参数、别名、未知命令建议、结构化动作，以及按分类展示的 `/help` 输出。
+
+常用工作流命令：
+- `/plan [prompt]`：进入 Plan 模式，带 prompt 时立即发起规划请求
+- `/review [target]`：用只读工具审查当前变更或目标路径
+- `/mention <file|dir>...`：把文件或目录直接加入上下文
+- `/new` / `/resume [session_id]`：新建或恢复会话
+- `/copy` / `/export [path.md]`：复制最近回复或导出当前会话
+- `/compact`、`/ps`、`/stop <task_id>`：分别是 `/compress`、`/monitor list`、`/monitor stop` 的快捷别名
+
+自定义命令可放在 `./.codeflow/commands/*.md` 或 `~/.codeflow/commands/*.md`。Markdown frontmatter 可声明 `description`、`aliases`、`category`、`argument-hint`、`allowed-tools`、`mode`、`model`、`subagent`；正文支持 `$ARGUMENTS`、`$1`、`@file` 和 ``!`shell` `` 模板。详见 [Commands](docs/COMMANDS.md)。
 
 ## Headless 模式
 
@@ -331,6 +354,8 @@ Skills 会从以下目录自动发现（优先级从高到低）：
 - `~/.codeflow/skills/` — 用户全局技能
 - `~/.agent/skills/` — Agent 系统技能
 - `./.codeflow/skills/` — 项目级技能
+
+已加载的 Skill 会同时出现在 `/skills`、`/skill <name> [input]` 和不冲突的 `/<skill-name> [input]` 直达命令中。
 
 ## 工具系统
 

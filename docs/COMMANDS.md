@@ -61,27 +61,81 @@ python3 -m codeflow -m "your message"
 
 | Command | Description | Notes |
 |---------|-------------|-------|
-| `/help` | List available commands | Uses the active command registry |
+| `/help` | List available commands | Uses metadata from the active command registry |
+| `/status` | Show runtime status | Includes model, context usage, verification, and skill count |
 | `/about` | Show CodeFlow, Python, platform, and model info | Useful for debugging environment issues |
 | `/auth` | Configure API key, base URL, and model | Interactive multi-step flow |
-| `/model [model_id]` | Select or list models | Without args, tries to fetch model list |
+| `/model [model_id]` | Select or list models | TUI opens the model picker when no model ID is provided |
 | `/tools` | List registered tools | Reflects the active runtime |
 | `/skills` | List available skills | Reads loaded SKILL.md files |
 | `/skill <name> [input]` | Manually activate a skill | Runs inline or as configured by the skill |
+| `/<skill-name> [input]` | Activate a loaded skill directly | Registered for each loaded skill when the name does not conflict |
+| `/plan [prompt]` | Enter Plan mode or start a planning request | Optional prompt runs immediately in Plan mode |
+| `/review [target]` | Start a read-only review workflow | Limits the agent to read/search/diff tools |
+| `/new` | Start a fresh conversation | Clears active conversation context |
+| `/resume [session_id]` | List or resume saved sessions | Argument completion suggests session IDs in the TUI |
 | `/chat save|list|resume|delete [name]` | Manage saved sessions | Requires a session manager |
+| `/copy` | Copy the latest assistant response | TUI copies to clipboard; non-TUI prints the text |
 | `/clear` | Clear conversation context | Does not delete saved sessions |
-| `/compress` | Compress conversation context | Runs summarization when context is large enough |
+| `/compress` or `/compact` | Compress conversation context | Runs summarization when context is large enough |
+| `/export [path.md]` | Export current session to Markdown | Defaults to `.codeflow/exports/<session>.md` |
+| `/mention <file|dir>...` | Add files or directories to context | Skips hidden files in directories, large files, and unreadable files |
 | `/stats` | Show context usage statistics | Opens modal with detailed breakdown |
 | `/verify [command]` | Run verification | Auto-detects tests when command is omitted |
 | `/diff [absolute-file-path]` | Show CodeFlow-tracked changes | Omitting the path shows all tracked changed files |
 | `/format <absolute-file-path>` | Format a source file | Built-in formatter currently supports Python whitespace normalization |
 | `/revert <absolute-file-path>` | Revert a tracked file | Restores CodeFlow's session snapshot |
-| `/monitor list` | List background shell tasks | Uses the `Monitor` tool |
+| `/monitor list` or `/ps` | List background shell tasks | Uses the `Monitor` tool |
 | `/monitor read <task_id> [lines]` | Read background task output | Defaults to 50 lines |
-| `/monitor stop <task_id> [signal]` | Stop a background task | Defaults to `SIGTERM` |
+| `/monitor stop <task_id> [signal]` or `/stop <task_id> [signal]` | Stop a background task | Defaults to `SIGTERM` |
 | `/eval <tasks.jsonl|tasks.json> [--report report.md]` | Run eval tasks | Each task is processed then verified |
 | `/init` | Generate project documentation | Uses project-initialization skill |
 | `/quit` | Exit the application | Saves normal session state |
+
+## Command UX
+
+Slash commands share the same parser and executor in TUI, REPL, and headless mode. The parser supports quoted arguments, aliases, fuzzy suggestions for unknown commands, and metadata-rich help output grouped by command category.
+
+The TUI command completer works in two stages:
+- Command name completion after `/`, including aliases, categories, argument hints, and command source.
+- Argument completion after the first space for common commands. It suggests model IDs, skill names, session IDs, background task IDs, and paths for `/diff`, `/format`, `/revert`, `/review`, `/eval`, and `/mention`.
+
+## Custom Markdown Commands
+
+Project and user Markdown commands are loaded at startup:
+- Project commands: `./.codeflow/commands/*.md`
+- User commands: `~/.codeflow/commands/*.md`
+
+Each file becomes a slash command named after the file stem unless frontmatter provides `name`.
+
+```markdown
+---
+description: Review a target with repository context
+aliases: [rv]
+category: Workflow
+argument-hint: "[target]"
+allowed-tools: [Read, LS, Glob, Grep, Diff, RepoMap]
+mode: plan
+model: gpt-4o
+subagent: false
+---
+Review $ARGUMENTS.
+
+Focus first on $1.
+Include this file:
+@README.md
+
+Current branch:
+!`git branch --show-current`
+```
+
+Supported template substitutions:
+- `$ARGUMENTS`: all command arguments joined with spaces
+- `$1`, `$2`, ...: positional arguments
+- `@relative/path`: inline a UTF-8 file from the project root
+- `` !`shell` ``: inline shell output from the project root with a short timeout
+
+`allowed-tools`, `mode`, and `model` are passed through to the agent turn. User commands load first, then project commands with the same name override them for that project.
 
 ## Harness Commands
 
@@ -135,9 +189,21 @@ Controls background shell tasks created by the Bash tool.
 
 ```bash
 /monitor list
+/ps
 /monitor read task-123 100
 /monitor stop task-123 SIGTERM
+/stop task-123 SIGTERM
 ```
+
+### /mention
+
+Loads existing files into the active agent context and session file context without waiting for the model to discover them.
+
+```bash
+/mention README.md src/codeflow
+```
+
+Directories are expanded recursively up to a bounded file count. Hidden directory entries, oversized files, unreadable files, and binary/non-UTF-8 files are skipped.
 
 ### /eval
 

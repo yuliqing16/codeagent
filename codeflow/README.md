@@ -8,7 +8,8 @@
 - **工具调用** - 文件读写、搜索、Shell、后台任务、验证、diff/patch/revert、轻量格式化
 - **Harness 运行策略** - 只读工具同轮并发，文件修改和进程工具按模型顺序串行，并统一受超时保护
 - **验证与 Eval** - 自动发现常见测试命令，记录最后一次验证状态，并支持 JSON/JSONL 任务评测
-- **Skill 插件系统** - YAML 驱动的可扩展技能
+- **Slash 命令体验** - 元数据驱动的命令帮助、别名、参数补全、动态 Markdown 命令和 Skill 直达命令
+- **Skill 插件系统** - YAML 驱动的可扩展技能，可通过 `/skill <name>` 或 `/<skill-name>` 调用
 - **SubAgent 并行执行** - 多任务并行处理
 - **会话历史持久化** - 自动保存对话记录
 - **可操作 TUI** - 语法高亮预览、可展开工具结果、验证状态、文件变更状态和活动侧栏
@@ -85,20 +86,28 @@ python3 -m codeflow
 
 右侧 Agent Sidebar 在宽屏下显示，包含 `Overview` / `Files` / `Activity` / `Skills` 标签页：默认展示上下文占用、模型、模式、验证状态和会话健康；`Files` 保留文件预览和变更状态；`Activity` 汇总工具目标、结果首行和 API 使用；`Skills` 展示当前加载的技能。
 
+底部输入托盘支持普通消息、Slash 命令和 Shell 命令三种输入通道；Slash 命令补全会显示分类、参数提示和来源，并在参数位置补全模型、Skills、会话、后台任务和文件路径。
+
 ### 快捷键
 
 底部输入框会在启动和常规操作后保持聚焦，因此普通字母会优先作为输入内容。应用级操作优先使用 Slash 命令：
 
 | 操作 | 方式 |
 |--------|------|
+| 查看状态 | `/status` |
 | 选择模型 | `/model` |
 | 查看 Skills | `/skills` |
+| 进入规划 | `/plan [prompt]` |
+| 审查代码 | `/review [target]` |
+| 加载文件上下文 | `/mention <file|dir>...` |
 | 运行验证 | `/verify [command]` |
 | 查看变更 | `/diff [absolute-file-path]` |
 | 格式化文件 | `/format <absolute-file-path>` |
 | 回退会话内变更 | `/revert <absolute-file-path>` |
 | 运行 Eval | `/eval <tasks.jsonl|tasks.json> [--report report.md]` |
-| 管理后台任务 | `/monitor list|read|stop ...` |
+| 管理后台任务 | `/monitor list|read|stop ...`、`/ps`、`/stop <task_id>` |
+| 新建/恢复会话 | `/new`、`/resume [session_id]` |
+| 导出会话 | `/export [path.md]` |
 | 清空上下文 | `/clear` |
 | 退出应用 | `/quit` |
 | 切换协作模式 | `Shift+Tab` |
@@ -113,6 +122,20 @@ python3 -m codeflow
    - 工具调用默认显示紧凑摘要；已完成工具调用可点击展开完整结果
    - `TodoWrite` 会额外显示 `Updated Plan` 树形待办卡片
    - 只读工具可同轮并发；文件修改和进程工具会按模型请求顺序串行执行
+
+### Slash 命令
+
+TUI、REPL 和 headless 共用同一套命令注册表和执行服务。命令支持带引号的参数、别名、未知命令建议、结构化动作，以及按分类展示的 `/help` 输出。
+
+常用工作流命令：
+- `/plan [prompt]`：进入 Plan 模式，带 prompt 时立即发起规划请求
+- `/review [target]`：用只读工具审查当前变更或目标路径
+- `/mention <file|dir>...`：把文件或目录直接加入上下文
+- `/new` / `/resume [session_id]`：新建或恢复会话
+- `/copy` / `/export [path.md]`：复制最近回复或导出当前会话
+- `/compact`、`/ps`、`/stop <task_id>`：分别是 `/compress`、`/monitor list`、`/monitor stop` 的快捷别名
+
+自定义命令可放在 `./.codeflow/commands/*.md` 或 `~/.codeflow/commands/*.md`。Markdown frontmatter 可声明 `description`、`aliases`、`category`、`argument-hint`、`allowed-tools`、`mode`、`model`、`subagent`；正文支持 `$ARGUMENTS`、`$1`、`@file` 和 shell 模板。详见根目录 `docs/COMMANDS.md`。
 
 ## 配置详解
 
@@ -246,6 +269,7 @@ timeout: 300
 ### 使用 Skill
 
 Skills 会在启动时自动加载。关键词触发的 Skill 会在用户输入匹配关键词时自动激活。
+已加载的 Skill 会同时出现在 `/skills`、`/skill <name> [input]` 和不冲突的 `/<skill-name> [input]` 直达命令中。
 
 ## 工具系统
 

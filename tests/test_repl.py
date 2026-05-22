@@ -232,6 +232,30 @@ class TestReplRunner:
         assert result is True
 
     @pytest.mark.asyncio
+    async def test_workflow_command_passes_allowed_tools_to_agent(self, repl_runner):
+        """Workflow slash commands should pass tool restrictions to the agent."""
+        captured = []
+
+        async def fake_process(
+            user_text,
+            collaboration_mode=None,
+            system_prompts=None,
+            allowed_tools=None,
+        ):
+            captured.append((user_text, collaboration_mode, system_prompts, allowed_tools))
+            if False:
+                yield None
+
+        repl_runner.agent.process = fake_process
+
+        result = await repl_runner._handle_command("/review src/app.py")
+
+        assert result is True
+        assert captured
+        assert "Review the code" in captured[0][0]
+        assert captured[0][3] == {"Read", "LS", "Glob", "Grep", "Diff", "RepoMap"}
+
+    @pytest.mark.asyncio
     async def test_history_command_remains_repl_local(self, repl_runner):
         """Test /history is still handled locally by REPL."""
         result = await repl_runner._handle_command("/history")

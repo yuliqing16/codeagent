@@ -6,8 +6,12 @@ import sys
 import time
 from dataclasses import dataclass
 from codeflow.config import load_settings
+from codeflow.config.settings import save_settings
 from codeflow import debug as debug_module
 from codeflow.bootstrap import build_runtime
+from codeflow.collaboration import CollaborationMode
+from codeflow.commands.setup import build_builtin_command_registry
+from codeflow.commands.service import CommandService
 
 
 @dataclass(eq=True)
@@ -32,6 +36,19 @@ class HeadlessRunner:
         self.model_client = runtime.model_client
         self.tools = runtime.tools
         self.agent = runtime.agent
+        self.command_ui = "headless"
+        self.command_registry = build_builtin_command_registry(cwd=os.getcwd(), agent=self.agent)
+        self.command_service = CommandService(self.command_registry)
+
+    def action_clear_context(self):
+        self.agent.context.clear()
+
+    def set_current_model(self, model_id: str):
+        self.model_client.current_model = model_id
+        self.settings.model.current_model = model_id
+
+    def exit(self):
+        pass
     
     def _print_tool_start(self, name: str, args: dict, call_id: str):
         """Print tool call start"""
@@ -78,14 +95,119 @@ class HeadlessRunner:
         sys.stdout.flush()
         return []
     
-    async def run(self, message: str) -> HeadlessResult:
-        """Run a message and return the final response"""
+    async def _run_command(self, message: str) -> HeadlessResult:
+        try:
+            execution = await self.command_service.execute(message, self)
+            result = execution.result
+            if result is None:
+                return HeadlessResult(success=True, content="", error="", exit_code=0)
+
+            if result.require_input:
+                prompt = result.prompt or "Command requires interactive input."
+                print(prompt)
+                return HeadlessResult(success=False, content=prompt, error=prompt, exit_code=1)
+
+            output_parts = []
+            if result.message:
+                output_parts.append(result.message)
+                print(result.message)
+
+            for action in result.actions or []:
+                action_output = await self._render_command_action(action)
+                if action_output:
+                    output_parts.append(action_output)
+
+            if execution.command is not None and execution.command.name in {"auth", "model"}:
+                save_settings(self.settings)
+
+            content = "\n".join(part for part in output_parts if part)
+            return HeadlessResult(
+                success=result.success,
+                content=content,
+                error="" if result.success else content,
+                exit_code=0 if result.success else 1,
+            )
+        except Exception as exc:
+            print(f"\n\033[31mCommand error: {exc}\033[0m", file=sys.stderr)
+            return HeadlessResult(success=False, content="", error=str(exc), exit_code=1)
+
+    async def _render_command_action(self, action) -> str:
+        payload = action.payload or {}
+
+        if action.type == "append_message":
+            content = str(payload.get("content", ""))
+            if content:
+                print(content)
+            return content
+
+        if action.type == "set_mode":
+            mode_value = str(payload.get("mode", ""))
+            try:
+                self.agent.set_collaboration_mode(CollaborationMode(mode_value))
+            except ValueError:
+                return ""
+            message = f"Mode: {self.agent.collaboration_mode.label}"
+            print(message)
+            return message
+
+        if action.type == "start_agent_turn":
+            prompt = str(payload.get("prompt", "")).strip()
+            if not prompt:
+                return ""
+            mode = None
+            mode_value = payload.get("mode")
+            if mode_value:
+                try:
+                    mode = CollaborationMode(str(mode_value))
+                except ValueError:
+                    mode = None
+            allowed_tools_payload = payload.get("allowed_tools")
+            allowed_tools = None
+            if isinstance(allowed_tools_payload, list):
+                allowed_tools = {str(tool) for tool in allowed_tools_payload}
+            model = str(payload.get("model", "")).strip() or None
+            result = await self._run_agent_message(
+                prompt,
+                collaboration_mode=mode,
+                allowed_tools=allowed_tools,
+                model=model,
+            )
+            if not result.success:
+                raise RuntimeError(result.error)
+            return result.content
+
+        if action.type == "copy_to_clipboard":
+            text = str(payload.get("text", ""))
+            if text:
+                print(text)
+            return text
+
+        if action.type == "open_model_picker":
+            message = "Model picker is not available in headless mode. Use /model <model_id>."
+            print(message)
+            return message
+
+        return ""
+
+    async def _run_agent_message(
+        self,
+        message: str,
+        collaboration_mode: CollaborationMode | None = None,
+        allowed_tools: set[str] | None = None,
+        model: str | None = None,
+    ) -> HeadlessResult:
+        """Run a message through the agent and return the final response."""
         # Validate configuration
         if not self.model_client.api_key:
             print("\033[31mError: No API key configured.\033[0m", file=sys.stderr)
             print("Set OPENAI_API_KEY environment variable or configure in ~/.codeflow/config.yaml", file=sys.stderr)
             return HeadlessResult(success=False, content="", error="No API key configured.", exit_code=1)
-        
+
+        original_model = self.model_client.current_model
+        original_settings_model = getattr(self.settings.model, "current_model", None)
+        if model:
+            self.set_current_model(model)
+
         if not self.model_client.current_model:
             print("\033[31mError: No model selected.\033[0m", file=sys.stderr)
             print("Add 'current_model: your-model-name' to ~/.codeflow/config.yaml", file=sys.stderr)
@@ -103,7 +225,11 @@ class HeadlessRunner:
         full_reasoning = ""
         
         try:
-            async for chunk in self.agent.process(message):
+            async for chunk in self.agent.process(
+                message,
+                collaboration_mode=collaboration_mode,
+                allowed_tools=allowed_tools,
+            ):
                 # Stream reasoning content
                 if chunk.reasoning_content:
                     full_reasoning += chunk.reasoning_content
@@ -122,6 +248,16 @@ class HeadlessRunner:
         except Exception as e:
             print(f"\n\033[31mError: {str(e)}\033[0m", file=sys.stderr)
             return HeadlessResult(success=False, content="", error=str(e), exit_code=1)
+        finally:
+            if model:
+                self.model_client.current_model = original_model
+                self.settings.model.current_model = original_settings_model
+
+    async def run(self, message: str) -> HeadlessResult:
+        """Run a message or slash command and return the final response."""
+        if message.strip().startswith("/"):
+            return await self._run_command(message)
+        return await self._run_agent_message(message)
     
     async def close(self):
         """Clean up resources"""

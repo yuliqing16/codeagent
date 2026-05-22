@@ -1,6 +1,8 @@
-"""Command registry for managing slash commands"""
+"""Command registry for managing slash commands."""
 
+import shlex
 from typing import Optional
+
 from codeflow.commands.base import BaseCommand
 
 
@@ -9,14 +11,26 @@ class CommandRegistry:
     
     def __init__(self):
         self._commands: dict[str, BaseCommand] = {}
+        self._aliases: dict[str, str] = {}
     
     def register(self, command: BaseCommand) -> None:
         """Register a command"""
-        self._commands[command.name] = command
+        name = command.name.lower()
+        self._commands[name] = command
+        for alias in command.spec.aliases:
+            self._aliases[alias.lower()] = name
     
     def get(self, name: str) -> Optional[BaseCommand]:
         """Get a command by name"""
-        return self._commands.get(name)
+        key = self.resolve_name(name)
+        return self._commands.get(key) if key else None
+
+    def resolve_name(self, name: str) -> Optional[str]:
+        """Resolve a command name or alias to its canonical command name."""
+        key = name.lower()
+        if key in self._commands:
+            return key
+        return self._aliases.get(key)
     
     def list_commands(self) -> list[BaseCommand]:
         """List all registered commands"""
@@ -31,10 +45,12 @@ class CommandRegistry:
         Returns:
             List of matching commands sorted by name
         """
-        prefix = prefix.lower()
+        prefix = prefix.lower().lstrip("/")
         matches = []
         for cmd in self._commands.values():
-            if cmd.name.lower().startswith(prefix):
+            spec = cmd.spec
+            searchable = [spec.name, *spec.aliases]
+            if any(value.lower().startswith(prefix) for value in searchable):
                 matches.append(cmd)
         return sorted(matches, key=lambda c: c.name)
     
@@ -52,7 +68,11 @@ class CommandRegistry:
         
         lines = []
         for cmd in sorted(commands, key=lambda c: c.name):
-            lines.append(f"  /{cmd.name} - {cmd.description}")
+            spec = cmd.spec
+            alias_text = f" ({', '.join(spec.aliases)})" if spec.aliases else ""
+            hint = f" {spec.argument_hint}" if spec.argument_hint else ""
+            category = f"[{spec.category}] " if spec.category else ""
+            lines.append(f"  {category}/{spec.name}{hint}{alias_text} - {spec.description}")
         return "\n".join(lines)
     
     def parse(self, text: str) -> tuple[Optional[str], list[str]]:
@@ -64,8 +84,11 @@ class CommandRegistry:
         text = text.strip()
         if not text.startswith("/"):
             return None, []
-        
-        parts = text[1:].split()
+
+        try:
+            parts = shlex.split(text[1:])
+        except ValueError:
+            parts = text[1:].split()
         if not parts:
             return None, []
         

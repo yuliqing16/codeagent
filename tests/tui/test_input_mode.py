@@ -6,7 +6,29 @@ from textual.app import App
 from textual.widgets import Input, Static
 
 from codeflow.collaboration import CollaborationMode
-from codeflow.tui.widgets.input import UserInput, InputMode
+from codeflow.commands.base import BaseCommand, CommandContext, CommandResult
+from codeflow.commands.registry import CommandRegistry
+from codeflow.tui.widgets.input import CommandCompleter, InputContainer, UserInput, InputMode
+
+
+class MockCommand(BaseCommand):
+    """Minimal command used by input widget tests."""
+
+    name = "mock"
+    description = "Mock command"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        return CommandResult(success=True, message="ok")
+
+
+class HelpCommand(BaseCommand):
+    """Minimal help command used by input widget tests."""
+
+    name = "help"
+    description = "Show help"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        return CommandResult(success=True, message="ok")
 
 
 class TestInputMode:
@@ -223,6 +245,37 @@ class TestInputModeAsync:
             await pilot.pause(delay=0.1)
             assert input_widget.current_mode == InputMode.SHELL
             assert input_widget.value == "ls"
+
+    @pytest.mark.asyncio
+    async def test_command_history_keeps_arrow_focus_after_first_recall(self):
+        """Command history should keep using arrows even when the completer is visible"""
+        registry = CommandRegistry()
+        registry.register(MockCommand())
+        registry.register(HelpCommand())
+
+        class TestApp(App):
+            def compose(self):
+                yield InputContainer(registry)
+
+        async with TestApp().run_test() as pilot:
+            input_widget = pilot.app.query_one(UserInput)
+            completer = pilot.app.query_one("#command-completer", CommandCompleter)
+            input_widget._history[InputMode.COMMAND] = ["help", "mock"]
+
+            await pilot.click(UserInput)
+            await pilot.press("/")
+            completer.show("")
+            await pilot.press("up")
+            await pilot.pause(delay=0.1)
+            assert input_widget.value == "mock"
+
+            await pilot.press("up")
+            await pilot.pause(delay=0.1)
+            assert input_widget.value == "help"
+
+            await pilot.press("down")
+            await pilot.pause(delay=0.1)
+            assert input_widget.value == "mock"
 
 
 @pytest.mark.asyncio

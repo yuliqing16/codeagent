@@ -21,13 +21,20 @@ from codeflow.config.settings import save_settings
 from codeflow.agent.context import ContextManager, Message
 from codeflow.agent.history import SessionManager
 from codeflow.tui.widgets.chat import ChatWidget, DecisionPrompt, DecisionSelectorWidget
-from codeflow.tui.widgets.input import UserInput, CommandCompleter, InputContainer, InputMode
+from codeflow.tui.widgets.input import (
+    CompletionItem,
+    UserInput,
+    CommandCompleter,
+    InputContainer,
+    InputMode,
+)
 from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.sidebar import AgentSidebarWidget, build_sidebar_state
 from codeflow.tui.widgets.tool_call import ToolCallWidget
 from codeflow.tui.screens.model_select import ModelSelectScreen
 from codeflow.commands.setup import build_builtin_command_registry
-from codeflow.commands.base import CommandContext
+from codeflow.commands.base import CommandAction
+from codeflow.commands.service import CommandService
 from codeflow import debug as debug_module
 from codeflow.stats import get_stats
 from codeflow.project_context import load_project_docs_into_context
@@ -188,6 +195,7 @@ class CodeFlowApp(App):
         self.model_client = runtime.model_client
         self.tools = runtime.tools
         self.agent = runtime.agent
+        self.command_ui = "tui"
         self._pending_command: tuple[object, str] | None = None
         self._init_commands()
         self._stream_buffer = ""
@@ -286,7 +294,8 @@ class CodeFlowApp(App):
     
     def _init_commands(self):
         """Initialize command registry"""
-        self.command_registry = build_builtin_command_registry()
+        self.command_registry = build_builtin_command_registry(cwd=Path.cwd(), agent=self.agent)
+        self.command_service = CommandService(self.command_registry)
     
     def _on_subagent(self, task_id: str, status: str):
         """Handle subagent progress"""
@@ -602,11 +611,19 @@ class CodeFlowApp(App):
         preview.show_file(path, content)
         self._refresh_sidebar()
     
-    async def _submit_prompt_message(self, user_text: str):
+    async def _submit_prompt_message(
+        self,
+        user_text: str,
+        collaboration_mode: CollaborationMode | None = None,
+        allowed_tools: set[str] | None = None,
+        model: str | None = None,
+    ):
         chat = self.query_one("#chat-panel", ChatWidget)
         input_container = self.query_one("#input-container", InputContainer)
         status_bar = input_container.get_status_bar()
         user_text = user_text.strip()
+        request_mode = collaboration_mode or self.collaboration_mode
+        original_model = self.model_client.current_model
         
         if not user_text:
             return
@@ -614,17 +631,13 @@ class CodeFlowApp(App):
         if self._pending_command is not None:
             command, original_name = self._pending_command
             try:
-                result = await command.execute(CommandContext(app=self, args=[], raw_input=user_text))
-                if result.message:
-                    try:
-                        chat.add_message("system", result.message)
-                    except Exception:
-                        pass
+                result = await self.command_service.continue_command(
+                    command,
+                    self,
+                    user_text,
+                )
+                await self._render_command_result(command, original_name, result)
                 if result.require_input:
-                    try:
-                        chat.add_message("system", result.prompt)
-                    except Exception:
-                        pass
                     self._pending_command = (command, original_name)
                 else:
                     self._pending_command = None
@@ -652,6 +665,9 @@ class CodeFlowApp(App):
             chat.add_message("system", "Error: No API key configured. Set OPENAI_API_KEY environment variable.")
             return
         
+        if model:
+            self.set_current_model(model)
+
         if not self.model_client.current_model:
             chat.add_message("system", "Error: No model selected. Press 'M' to select a model.")
             return
@@ -670,7 +686,7 @@ class CodeFlowApp(App):
         # Start API call timing
         stats = get_stats()
         stats.start_api_call()
-        extra_system_prompts = get_mode_system_prompts(self.collaboration_mode)
+        extra_system_prompts = get_mode_system_prompts(request_mode)
         input_tokens = self.agent.context.count_rendered_tokens(
             pending_messages=[Message(role="user", content=user_text)],
             extra_system_prompts=extra_system_prompts,
@@ -685,14 +701,15 @@ class CodeFlowApp(App):
 
             async for chunk in self.agent.process(
                 user_text,
-                collaboration_mode=self.collaboration_mode,
+                collaboration_mode=request_mode,
+                allowed_tools=allowed_tools,
             ):
                 # Handle reasoning/thinking content
                 if chunk.reasoning_content:
                     if not self._thinking_started:
                         self._thinking_started = True
                     self._thinking_buffer += chunk.reasoning_content
-                    if self.collaboration_mode is not CollaborationMode.PLAN:
+                    if request_mode is not CollaborationMode.PLAN:
                         streaming = chat.ensure_streaming()
                         streaming.append_thinking(chunk.reasoning_content)
                         chat.scroll_end(animate=False)
@@ -703,14 +720,14 @@ class CodeFlowApp(App):
                     if not self._streaming_started:
                         self._streaming_started = True
                         status_bar.update_status("streaming")
-                        status_bar.update_operation("Planning..." if self.collaboration_mode is CollaborationMode.PLAN else "Responding...")
-                    if self.collaboration_mode is not CollaborationMode.PLAN:
+                        status_bar.update_operation("Planning..." if request_mode is CollaborationMode.PLAN else "Responding...")
+                    if request_mode is not CollaborationMode.PLAN:
                         streaming = chat.ensure_streaming()
                         streaming.append_content(chunk.content)
                         chat.scroll_end(animate=False)
             
             # Finalize
-            if self.collaboration_mode is not CollaborationMode.PLAN:
+            if request_mode is not CollaborationMode.PLAN:
                 chat.finish_streaming()
             else:
                 self._full_response = self._normalize_plan_mode_response(response_content_buffer)
@@ -758,14 +775,34 @@ class CodeFlowApp(App):
                 output_tokens=0
             )
             chat.add_message("system", f"Error: {str(e)}")
+        finally:
+            if model and original_model and self.model_client.current_model != original_model:
+                self.set_current_model(original_model)
 
-    async def _run_prompt_request(self, user_text: str):
+    async def _run_prompt_request(
+        self,
+        user_text: str,
+        collaboration_mode: CollaborationMode | None = None,
+        allowed_tools: set[str] | None = None,
+        model: str | None = None,
+    ):
         try:
-            await self._submit_prompt_message(user_text)
+            await self._submit_prompt_message(
+                user_text,
+                collaboration_mode=collaboration_mode,
+                allowed_tools=allowed_tools,
+                model=model,
+            )
         finally:
             self._is_running = False
 
-    def _start_prompt_request(self, user_text: str):
+    def _start_prompt_request(
+        self,
+        user_text: str,
+        collaboration_mode: CollaborationMode | None = None,
+        allowed_tools: set[str] | None = None,
+        model: str | None = None,
+    ):
         """Schedule a prompt request without blocking Textual event handling."""
         if self._is_running:
             return
@@ -774,7 +811,14 @@ class CodeFlowApp(App):
             return
 
         self._is_running = True
-        task = asyncio.create_task(self._run_prompt_request(user_text))
+        task = asyncio.create_task(
+            self._run_prompt_request(
+                user_text,
+                collaboration_mode=collaboration_mode,
+                allowed_tools=allowed_tools,
+                model=model,
+            )
+        )
         self._current_request_task = task
         task.add_done_callback(self._on_prompt_request_done)
 
@@ -814,75 +858,115 @@ class CodeFlowApp(App):
             plan_markdown = todo_result_to_plan_markdown(self._current_request_todo_result)
             return f"```plan\n{plan_markdown}\n```"
         return get_plan_mode_decision_fallback()
-    
+
+    async def _render_command_action(self, action: CommandAction):
+        """Render a structured command action in the TUI."""
+        payload = action.payload or {}
+        chat = self.query_one("#chat-panel", ChatWidget)
+
+        if action.type == "append_message":
+            chat.add_message(
+                str(payload.get("role", "system")),
+                str(payload.get("content", "")),
+            )
+            return
+
+        if action.type == "open_model_picker":
+            self.action_select_model()
+            return
+
+        if action.type == "set_mode":
+            mode_value = str(payload.get("mode", ""))
+            try:
+                mode = CollaborationMode(mode_value)
+            except ValueError:
+                return
+            self.agent.set_collaboration_mode(mode)
+            self.collaboration_mode = self.agent.collaboration_mode
+            input_container = self.query_one("#input-container", InputContainer)
+            input_container.set_collaboration_mode(self.collaboration_mode)
+            self._refresh_sidebar()
+            return
+
+        if action.type == "start_agent_turn":
+            prompt = str(payload.get("prompt", "")).strip()
+            if not prompt:
+                return
+            mode_value = payload.get("mode")
+            request_mode = None
+            if mode_value:
+                try:
+                    request_mode = CollaborationMode(str(mode_value))
+                except ValueError:
+                    request_mode = self.collaboration_mode
+                self.agent.set_collaboration_mode(request_mode)
+                self.collaboration_mode = self.agent.collaboration_mode
+                input_container = self.query_one("#input-container", InputContainer)
+                input_container.set_collaboration_mode(self.collaboration_mode)
+            allowed_tools_payload = payload.get("allowed_tools")
+            allowed_tools = None
+            if isinstance(allowed_tools_payload, list):
+                allowed_tools = {str(tool) for tool in allowed_tools_payload}
+            model = str(payload.get("model", "")).strip() or None
+            self._start_prompt_request(
+                prompt,
+                collaboration_mode=request_mode,
+                allowed_tools=allowed_tools,
+                model=model,
+            )
+            return
+
+        if action.type == "copy_to_clipboard":
+            text = str(payload.get("text", ""))
+            if not text:
+                return
+            try:
+                self.set_clipboard(text)
+            except Exception:
+                pass
+            return
+
+    async def _render_command_result(self, command, input_name: str, result):
+        """Render command output and side effects consistently."""
+        chat = self.query_one("#chat-panel", ChatWidget)
+        if command.name == "quit":
+            return
+        if result.message:
+            chat.add_message("system", result.message)
+        if result.require_input and result.prompt:
+            chat.add_message("system", result.prompt)
+        for action in result.actions or []:
+            await self._render_command_action(action)
+        if command.name in ("auth", "model") and not result.require_input:
+            save_settings(self.settings)
+
     async def on_user_input_command_submitted(self, event: UserInput.CommandSubmitted):
         """Handle slash command submission"""
         chat = self.query_one("#chat-panel", ChatWidget)
         command_text = event.text.strip()
-        if command_text and not command_text.startswith("/"):
-            command_text = f"/{command_text}"
-        
-        # Parse command
-        name, args = self.command_registry.parse(command_text)
-        
-        if name is None:
-            # Just "/" entered - show all commands
-            lines = ["Available commands:"]
-            lines.append(self.command_registry.format_command_list())
-            chat.add_message("system", "\n".join(lines))
-            self._focus_input()
-            return
-        
-        command = self.command_registry.get(name)
-        if command is None:
-            # Try fuzzy match
-            matches = self.command_registry.fuzzy_match(name)
-            if matches:
-                if len(matches) == 1:
-                    # Single match - use it
-                    command = matches[0]
-                    chat.add_message("system", f"Command '/{name}' not found, using '/{command.name}'")
-                else:
-                    # Multiple matches - show suggestions
-                    lines = [f"Unknown command: /{name}", "", "Did you mean:"]
-                    lines.append(self.command_registry.format_command_list(matches))
-                    chat.add_message("system", "\n".join(lines))
-                    self._focus_input()
-                    return
-            else:
-                # No match at all
-                lines = [f"Unknown command: /{name}", "", "Available commands:"]
-                lines.append(self.command_registry.format_command_list())
-                chat.add_message("system", "\n".join(lines))
-                self._focus_input()
-                return
-        
-        # Handle /model command: open interactive selection when no args
-        if name == "model" and not args:
-            chat.add_message("system", "Select a model (use ↑↓ to navigate, Enter to select)")
-            self.action_select_model()
-            return
-
-        # Execute command
-        ctx = CommandContext(app=self, args=args, raw_input=command_text)
         
         try:
-            result = await command.execute(ctx)
-            
-            if command.name == "quit":
-                return
-            
-            if result.message:
-                chat.add_message("system", result.message)
-            if result.require_input:
-                chat.add_message("system", result.prompt)
-                self._pending_command = (command, command.name)
-            else:
+            execution = await self.command_service.execute(command_text, self)
+            result = execution.result
+            command = execution.command
+            if result is not None and command is None:
+                if result.message:
+                    chat.add_message("system", result.message)
+                for action in result.actions or []:
+                    await self._render_command_action(action)
                 self._pending_command = None
-            
-            # Save settings if modified
-            if command.name in ("auth", "model") and not result.require_input:
-                save_settings(self.settings)
+                self._focus_input()
+                return
+            if result is not None and command is not None:
+                await self._render_command_result(
+                    command,
+                    execution.input_name or command.name,
+                    result,
+                )
+                if result.require_input:
+                    self._pending_command = (command, command.name)
+                else:
+                    self._pending_command = None
             self._focus_input()
             
         except Exception as e:
@@ -939,7 +1023,164 @@ class CodeFlowApp(App):
         if " " not in prefix:
             completer.show(prefix)
         else:
-            completer.hide()
+            items, filter_text = self._get_argument_completion_items(prefix, event.cursor_position)
+            if items:
+                completer.show_arguments(items, filter_text=filter_text)
+            else:
+                completer.hide()
+
+    def _get_argument_completion_items(
+        self,
+        text: str,
+        cursor_position: int,
+    ) -> tuple[list[CompletionItem], str]:
+        before_cursor = text[:cursor_position]
+        if not before_cursor.strip():
+            return [], ""
+
+        parts = before_cursor.split()
+        if before_cursor.endswith(" "):
+            parts.append("")
+        if not parts:
+            return [], ""
+
+        command_name = parts[0].lstrip("/")
+        canonical_name = self.command_registry.resolve_name(command_name) or command_name
+        args = parts[1:]
+        filter_text = args[-1] if args else ""
+
+        items: list[CompletionItem] = []
+
+        if canonical_name == "model":
+            model_ids = {
+                value
+                for value in (
+                    self.model_client.current_model,
+                    getattr(self.settings.model, "current_model", ""),
+                )
+                if value
+            }
+            items.extend(
+                CompletionItem(
+                    value=model_id,
+                    label=model_id,
+                    description="configured model",
+                    category="Model",
+                )
+                for model_id in sorted(model_ids)
+            )
+        elif canonical_name in {"skill"}:
+            items.extend(self._skill_completion_items())
+        elif canonical_name in {"resume"}:
+            items.extend(self._session_completion_items())
+        elif canonical_name == "chat":
+            if len(args) <= 1:
+                items.extend(
+                    CompletionItem(value=value, label=value, description="chat subcommand", category="Session")
+                    for value in ("save", "list", "resume", "delete")
+                )
+            elif args[0] in {"resume", "delete"} and len(args) == 2:
+                items.extend(self._session_completion_items())
+        elif canonical_name == "monitor":
+            if len(args) <= 1:
+                items.extend(
+                    CompletionItem(value=value, label=value, description="monitor action", category="Debug")
+                    for value in ("list", "read", "stop")
+                )
+            elif args[0] in {"read", "stop"} and len(args) == 2:
+                items.extend(self._background_task_completion_items())
+        elif command_name == "stop" or canonical_name == "stop":
+            items.extend(self._background_task_completion_items())
+
+        if canonical_name in {"diff", "format", "revert", "review", "eval", "mention"}:
+            items.extend(self._path_completion_items(filter_text))
+
+        return items, filter_text
+
+    def _skill_completion_items(self) -> list[CompletionItem]:
+        try:
+            skills = self.agent.list_skills()
+        except Exception:
+            skills = []
+        return [
+            CompletionItem(
+                value=skill,
+                label=skill,
+                description="loaded skill",
+                category="Skills",
+                source="skill",
+            )
+            for skill in sorted(skills)
+        ]
+
+    def _session_completion_items(self) -> list[CompletionItem]:
+        sessions = self.session_manager.list_sessions()
+        items = []
+        for session in sessions:
+            session_id = session["id"] if isinstance(session, dict) else session.id
+            title = session.get("title", "") if isinstance(session, dict) else getattr(session, "title", "")
+            items.append(
+                CompletionItem(
+                    value=session_id,
+                    label=session_id,
+                    description=title or "saved session",
+                    category="Session",
+                )
+            )
+        return items
+
+    def _background_task_completion_items(self) -> list[CompletionItem]:
+        tool = self.tools.get("Monitor")
+        manager = getattr(tool, "_bg_manager", None)
+        tasks = getattr(manager, "_tasks", {}) if manager is not None else {}
+        return [
+            CompletionItem(
+                value=task_id,
+                label=task_id,
+                description=getattr(task, "command", "background task"),
+                category="Debug",
+            )
+            for task_id, task in sorted(tasks.items())
+        ]
+
+    def _path_completion_items(self, filter_text: str) -> list[CompletionItem]:
+        token = filter_text.strip()
+        base = Path.cwd()
+        if token:
+            candidate = Path(token).expanduser()
+            directory = candidate.parent if str(candidate.parent) != "." else Path(".")
+            prefix = candidate.name
+        else:
+            directory = Path(".")
+            prefix = ""
+
+        if directory.is_absolute():
+            search_dir = directory
+            display_prefix = str(directory)
+        else:
+            search_dir = (base / directory).resolve(strict=False)
+            display_prefix = "" if str(directory) == "." else f"{directory}/"
+
+        try:
+            entries = sorted(search_dir.iterdir(), key=lambda path: (not path.is_dir(), path.name.lower()))
+        except OSError:
+            return []
+
+        items = []
+        for entry in entries[:80]:
+            if prefix and not entry.name.startswith(prefix):
+                continue
+            label = f"{display_prefix}{entry.name}"
+            value = label + ("/" if entry.is_dir() else "")
+            items.append(
+                CompletionItem(
+                    value=value,
+                    label=value,
+                    description="directory" if entry.is_dir() else "file",
+                    category="Path",
+                )
+            )
+        return items
     
     def on_user_input_completion_navigate(self, event: UserInput.CompletionNavigate):
         """Handle completion navigation"""
@@ -958,7 +1199,10 @@ class CodeFlowApp(App):
         if completer.is_visible():
             selected = completer.get_selected()
             if selected:
-                input_widget.apply_completion(selected)
+                if completer.get_selected_kind() == "argument":
+                    input_widget.apply_argument_completion(selected)
+                else:
+                    input_widget.apply_completion(selected)
                 completer.hide()
     
     def on_user_input_completion_cancel(self, event: UserInput.CompletionCancel):

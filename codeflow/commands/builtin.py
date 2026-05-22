@@ -2,10 +2,12 @@
 
 import sys
 import platform
+from datetime import datetime
 from pathlib import Path
 
 from codeflow import __version__
-from codeflow.commands.base import BaseCommand, CommandContext, CommandResult
+from codeflow.commands.base import BaseCommand, CommandAction, CommandContext, CommandResult
+from codeflow.collaboration import CollaborationMode
 from codeflow.eval.runner import (
     format_eval_report,
     load_eval_tasks,
@@ -22,13 +24,14 @@ class HelpCommand(BaseCommand):
     
     name = "help"
     description = "Show help for available commands"
+    aliases = ("?",)
+    category = "Help"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
-        commands = ctx.app.command_registry.list_commands()
-        lines = ["Available commands:"]
-        for cmd in sorted(commands, key=lambda c: c.name):
-            lines.append(f"  /{cmd.name} - {cmd.description}")
-        return CommandResult(success=True, message="\n".join(lines))
+        return CommandResult(
+            success=True,
+            message="Available commands:\n" + ctx.app.command_registry.format_command_list(),
+        )
 
 
 class ClearCommand(BaseCommand):
@@ -36,6 +39,7 @@ class ClearCommand(BaseCommand):
     
     name = "clear"
     description = "Clear conversation context"
+    category = "Session"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
         ctx.app.action_clear_context()
@@ -47,6 +51,7 @@ class AboutCommand(BaseCommand):
     
     name = "about"
     description = "Show system information"
+    category = "Help"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
         info = [
@@ -63,6 +68,7 @@ class ToolsCommand(BaseCommand):
     
     name = "tools"
     description = "List available tools"
+    category = "Debug"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
         tools = ctx.app.tools.list_names()
@@ -74,11 +80,124 @@ class ToolsCommand(BaseCommand):
         return CommandResult(success=True, message="No tools available")
 
 
+class StatusCommand(BaseCommand):
+    """Show current runtime status."""
+
+    name = "status"
+    description = "Show model, context, verification, and task status"
+    category = "Context"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        app = ctx.app
+        context = getattr(getattr(app, "agent", None), "context", None)
+        settings = getattr(app, "settings", None)
+        model_client = getattr(app, "model_client", None)
+        if model_client is None and getattr(app, "agent", None) is not None:
+            model_client = getattr(app.agent, "model_client", None)
+
+        model = getattr(model_client, "current_model", None) or "Not selected"
+        token_text = "unknown"
+        if context is not None:
+            current = context.count_rendered_tokens()
+            max_tokens = (
+                settings.get_max_context_tokens()
+                if settings is not None and hasattr(settings, "get_max_context_tokens")
+                else getattr(context, "max_tokens", 0)
+            )
+            token_text = f"{current} / {max_tokens}"
+
+        verification = "not_run"
+        agent = getattr(app, "agent", None)
+        status = getattr(agent, "verification_status", None)
+        if status is not None:
+            verification = getattr(status, "last_status", "not_run")
+
+        skills = []
+        if agent is not None and hasattr(agent, "list_skills"):
+            try:
+                skills = agent.list_skills()
+            except Exception:
+                skills = []
+
+        lines = [
+            "Status",
+            f"  Model: {model}",
+            f"  Context: {token_text}",
+            f"  Verification: {verification}",
+            f"  Skills: {len(skills)} loaded",
+        ]
+        return CommandResult(success=True, message="\n".join(lines))
+
+
+class PlanCommand(BaseCommand):
+    """Enter planning mode and optionally start a planning turn."""
+
+    name = "plan"
+    description = "Enter Plan mode or start a planning request"
+    category = "Workflow"
+    argument_hint = "[prompt]"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        prompt = " ".join(ctx.args).strip()
+        actions = [
+            CommandAction(
+                type="set_mode",
+                payload={"mode": CollaborationMode.PLAN.value},
+            )
+        ]
+        if prompt:
+            actions.append(
+                CommandAction(
+                    type="start_agent_turn",
+                    payload={
+                        "prompt": prompt,
+                        "mode": CollaborationMode.PLAN.value,
+                    },
+                )
+            )
+        return CommandResult(
+            success=True,
+            message="Plan mode enabled" if not prompt else "",
+            actions=actions,
+        )
+
+
+class ReviewCommand(BaseCommand):
+    """Start a code review workflow."""
+
+    name = "review"
+    description = "Review code changes or a target path"
+    category = "Workflow"
+    argument_hint = "[target]"
+    run_policy = "agent_turn"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        target = " ".join(ctx.args).strip() or "the current working tree changes"
+        prompt = (
+            "Review the code for bugs, regressions, security issues, and missing tests. "
+            f"Focus on {target}. Lead with findings ordered by severity and include file/line references where possible."
+        )
+        return CommandResult(
+            success=True,
+            actions=[
+                CommandAction(
+                    type="start_agent_turn",
+                    payload={
+                        "prompt": prompt,
+                        "allowed_tools": ["Read", "LS", "Glob", "Grep", "Diff", "RepoMap"],
+                    },
+                )
+            ],
+        )
+
+
 class VerifyCommand(BaseCommand):
     """Run project verification."""
 
     name = "verify"
     description = "Run verification command or auto-detected tests"
+    category = "Workflow"
+    argument_hint = "[command]"
 
     async def execute(self, ctx: CommandContext) -> CommandResult:
         tool = ctx.app.tools.get("Verify")
@@ -94,6 +213,8 @@ class DiffCommand(BaseCommand):
 
     name = "diff"
     description = "Show tracked file changes"
+    category = "Repo"
+    argument_hint = "[file]"
 
     async def execute(self, ctx: CommandContext) -> CommandResult:
         tool = ctx.app.tools.get("Diff")
@@ -109,6 +230,8 @@ class FormatCommand(BaseCommand):
 
     name = "format"
     description = "Format a source file"
+    category = "Repo"
+    argument_hint = "<file>"
 
     async def execute(self, ctx: CommandContext) -> CommandResult:
         if not ctx.args:
@@ -125,6 +248,8 @@ class RevertCommand(BaseCommand):
 
     name = "revert"
     description = "Revert a file to CodeFlow's session snapshot"
+    category = "Repo"
+    argument_hint = "<file>"
 
     async def execute(self, ctx: CommandContext) -> CommandResult:
         if not ctx.args:
@@ -141,6 +266,8 @@ class EvalCommand(BaseCommand):
 
     name = "eval"
     description = "Run eval tasks from a JSON or JSONL file"
+    category = "Debug"
+    argument_hint = "<tasks.jsonl|tasks.json>"
 
     async def execute(self, ctx: CommandContext) -> CommandResult:
         if not ctx.args:
@@ -171,11 +298,23 @@ class MonitorCommand(BaseCommand):
 
     name = "monitor"
     description = "List, read, or stop background tasks"
+    aliases = ("ps", "stop")
+    category = "Debug"
+    argument_hint = "<list|read|stop>"
 
     async def execute(self, ctx: CommandContext) -> CommandResult:
         tool = ctx.app.tools.get("Monitor")
         if tool is None:
             return CommandResult(success=False, message="Monitor tool is not available")
+        if ctx.input_name == "ps":
+            result = await tool.execute(action="list")
+            return CommandResult(success=not result.startswith("Error:"), message=result)
+        if ctx.input_name == "stop":
+            if not ctx.args:
+                return CommandResult(success=True, message="Usage: /stop <task_id> [SIGTERM|SIGINT|SIGKILL]")
+            signal = ctx.args[1] if len(ctx.args) >= 2 else "SIGTERM"
+            result = await tool.execute(action="stop", task_id=ctx.args[0], signal=signal)
+            return CommandResult(success=not result.startswith("Error:"), message=result)
         if not ctx.args:
             return CommandResult(
                 success=True,
@@ -204,6 +343,7 @@ class SkillsCommand(BaseCommand):
     
     name = "skills"
     description = "List available skills"
+    category = "Skills"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
         skills = ctx.app.agent.list_skills()
@@ -220,6 +360,8 @@ class SkillCommand(BaseCommand):
     
     name = "skill"
     description = "Activate a specific skill (e.g. /skill code-review [input])"
+    category = "Skills"
+    argument_hint = "<name> [input]"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
         if not ctx.args:
@@ -241,6 +383,8 @@ class QuitCommand(BaseCommand):
 
     name = "quit"
     description = "Exit the application"
+    aliases = ("exit", "q")
+    category = "Session"
 
     async def execute(self, ctx: CommandContext) -> CommandResult:
         ctx.app.exit()
@@ -252,10 +396,124 @@ class ExportCommand(BaseCommand):
     
     name = "export"
     description = "Export conversation history"
+    category = "Session"
+    argument_hint = "[path.md]"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
-        # TODO: Implement export
-        return CommandResult(success=True, message="Export not yet implemented")
+        session_manager = getattr(ctx.app, "session_manager", None)
+        if session_manager is None:
+            return CommandResult(success=False, message="Session manager not available in this mode.")
+        session = session_manager.get_current_session()
+        if session is None:
+            return CommandResult(success=False, message="No active session to export.")
+
+        if ctx.args:
+            export_path = Path(ctx.args[0]).expanduser()
+        else:
+            export_dir = Path.cwd() / ".codeflow" / "exports"
+            export_dir.mkdir(parents=True, exist_ok=True)
+            session_id = getattr(session, "id", "session") or "session"
+            export_path = export_dir / f"{session_id}.md"
+        if not export_path.is_absolute():
+            export_path = (Path.cwd() / export_path).resolve(strict=False)
+        export_path.parent.mkdir(parents=True, exist_ok=True)
+
+        title = getattr(session, "title", "") or getattr(session, "id", "Session")
+        model = getattr(session, "model", "") or getattr(ctx.app.model_client, "current_model", "")
+        lines = [
+            "# CodeFlow Session Export",
+            "",
+            f"- Session: {getattr(session, 'id', '')}",
+            f"- Title: {title}",
+            f"- Model: {model}",
+            f"- Exported: {datetime.now().isoformat(timespec='seconds')}",
+            "",
+        ]
+        summary = getattr(session, "summary", "")
+        if not isinstance(summary, str):
+            summary = ""
+        if summary:
+            lines.extend(["## Summary", "", summary, ""])
+        lines.append("## Messages")
+        lines.append("")
+        for message in getattr(session, "messages", []):
+            role = str(getattr(message, "role", "message") or "message")
+            kind = getattr(message, "kind", "chat")
+            if not isinstance(kind, str):
+                kind = "chat"
+            content = getattr(message, "content", "") or ""
+            if not isinstance(content, str):
+                content = str(content)
+            suffix = f" ({kind})" if kind != "chat" else ""
+            lines.extend([f"### {role.capitalize()}{suffix}", "", content, ""])
+
+        export_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+        return CommandResult(success=True, message=f"Exported session to {export_path}")
+
+
+class MentionCommand(BaseCommand):
+    """Load files into the current context."""
+
+    name = "mention"
+    description = "Add files or directories to context"
+    category = "Context"
+    argument_hint = "<file|dir>..."
+
+    MAX_FILES = 40
+    MAX_BYTES = 512_000
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        if not ctx.args:
+            return CommandResult(success=True, message="Usage: /mention <file|dir> [...]")
+
+        loaded: list[str] = []
+        skipped: list[str] = []
+        for raw_path in ctx.args:
+            for path in self._expand_paths(Path(raw_path).expanduser()):
+                if len(loaded) >= self.MAX_FILES:
+                    skipped.append(f"{path} (limit reached)")
+                    continue
+                try:
+                    if path.stat().st_size > self.MAX_BYTES:
+                        skipped.append(f"{path} (too large)")
+                        continue
+                    content = path.read_text(encoding="utf-8")
+                    mtime = path.stat().st_mtime
+                except (OSError, UnicodeDecodeError) as exc:
+                    skipped.append(f"{path} ({exc})")
+                    continue
+                path_str = str(path.resolve(strict=False))
+                ctx.app.agent.context.add_file(path_str, content, mtime)
+                session_manager = getattr(ctx.app, "session_manager", None)
+                if session_manager is not None:
+                    session_manager.add_file(path_str, content, mtime)
+                loaded.append(path_str)
+
+        if not loaded:
+            detail = "\n".join(f"  - {item}" for item in skipped[:10])
+            return CommandResult(success=False, message=f"No files mentioned.\n{detail}".rstrip())
+
+        plural = "file" if len(loaded) == 1 else "files"
+        message = f"Mentioned {len(loaded)} {plural}:\n" + "\n".join(f"  - {path}" for path in loaded)
+        if skipped:
+            message += f"\nSkipped {len(skipped)} item(s)."
+        return CommandResult(success=True, message=message)
+
+    def _expand_paths(self, path: Path) -> list[Path]:
+        if not path.is_absolute():
+            path = Path.cwd() / path
+        path = path.resolve(strict=False)
+        if path.is_file():
+            return [path]
+        if path.is_dir():
+            results = []
+            for child in sorted(path.rglob("*")):
+                if child.is_file() and not any(part.startswith(".") for part in child.relative_to(path).parts):
+                    results.append(child)
+                    if len(results) >= self.MAX_FILES:
+                        break
+            return results
+        return [path]
 
 
 class CompressCommand(BaseCommand):
@@ -263,6 +521,8 @@ class CompressCommand(BaseCommand):
     
     name = "compress"
     description = "Compress conversation context"
+    aliases = ("compact",)
+    category = "Context"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
         context = ctx.app.agent.context
@@ -304,6 +564,8 @@ class ModelCommand(BaseCommand):
     
     name = "model"
     description = "Select AI model"
+    category = "Model"
+    argument_hint = "[model_id]"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
         # If model ID provided as argument, use it directly
@@ -314,6 +576,13 @@ class ModelCommand(BaseCommand):
             else:
                 ctx.app.model_client.current_model = model_id
             return CommandResult(success=True, message=f"Model set to: {model_id}")
+
+        if getattr(ctx.app, "command_ui", "") == "tui":
+            return CommandResult(
+                success=True,
+                message="Select a model (use ↑↓ to navigate, Enter to select)",
+                actions=[CommandAction(type="open_model_picker")],
+            )
         
         # Otherwise, fetch models from API
         try:
@@ -344,6 +613,7 @@ class AuthCommand(BaseCommand):
     
     name = "auth"
     description = "Configure API authentication (key, base URL, model)"
+    category = "Model"
     
     def __init__(self):
         self._pending_state: dict = {}
@@ -433,6 +703,8 @@ class ChatCommand(BaseCommand):
     
     name = "chat"
     description = "Manage conversation sessions (save, list, resume, delete)"
+    category = "Session"
+    argument_hint = "<save|list|resume|delete>"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
         if not ctx.args:
@@ -493,11 +765,83 @@ class ChatCommand(BaseCommand):
             )
 
 
+class NewCommand(BaseCommand):
+    """Start a fresh conversation session."""
+
+    name = "new"
+    description = "Start a new conversation"
+    category = "Session"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        ctx.app.action_clear_context()
+        return CommandResult(success=True, message="Started a new conversation")
+
+
+class ResumeCommand(BaseCommand):
+    """Resume a saved conversation session."""
+
+    name = "resume"
+    description = "Resume a saved conversation"
+    category = "Session"
+    argument_hint = "<session_id>"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        if not ctx.args:
+            sm = getattr(ctx.app, "session_manager", None)
+            if sm is None:
+                return CommandResult(success=True, message="Usage: /resume <session_id>")
+            sessions = sm.list_sessions()
+            if not sessions:
+                return CommandResult(success=True, message="No saved sessions")
+            lines = ["Saved sessions:"]
+            for session in sessions:
+                session_id = session["id"] if isinstance(session, dict) else session.id
+                title = session.get("title", "") if isinstance(session, dict) else getattr(session, "title", "")
+                suffix = f" - {title}" if title else ""
+                lines.append(f"  - {session_id}{suffix}")
+            lines.append("")
+            lines.append("Use /resume <session_id> to continue.")
+            return CommandResult(success=True, message="\n".join(lines))
+
+        session_id = ctx.args[0]
+        resume = getattr(ctx.app, "resume_session", None)
+        if resume and resume(session_id):
+            return CommandResult(success=True, message=f"Session resumed: {session_id}")
+        return CommandResult(success=False, message=f"Session not found: {session_id}")
+
+
+class CopyCommand(BaseCommand):
+    """Copy the latest assistant response."""
+
+    name = "copy"
+    description = "Copy the latest assistant response"
+    category = "Session"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        session_manager = getattr(ctx.app, "session_manager", None)
+        latest = ""
+        if session_manager is not None:
+            session = session_manager.get_current_session()
+            if session is not None:
+                for message in reversed(session.messages):
+                    if message.role == "assistant" and message.content:
+                        latest = message.content
+                        break
+        if not latest:
+            return CommandResult(success=False, message="No assistant response to copy")
+        return CommandResult(
+            success=True,
+            message="Copied latest assistant response",
+            actions=[CommandAction(type="copy_to_clipboard", payload={"text": latest})],
+        )
+
+
 class StatsCommand(BaseCommand):
     """Show context statistics"""
 
     name = "stats"
     description = "Show context usage statistics"
+    category = "Context"
 
     def _collect_stats(self, app) -> dict:
         """Collect all context statistics"""
@@ -529,6 +873,7 @@ class InitCommand(BaseCommand):
     
     name = "init"
     description = "Generate AGENTS.md and project documentation"
+    category = "Workflow"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
         status_bar = None
