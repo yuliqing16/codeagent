@@ -46,6 +46,8 @@ agent:
   max_context_tokens: 100000
 
 tools:
+  security_level: simple
+  allow_workspace_escape: false
   default_timeout_ms: 300000
   shell:
     timeout: 30
@@ -165,6 +167,8 @@ agent:
 
 # 工具配置
 tools:
+  security_level: simple                # simple 默认轻量防护；strict 启用读前写和 mtime 防护
+  allow_workspace_escape: false         # 默认限制文件/搜索工具在当前工作区内
   default_timeout_ms: 300000           # 单个工具调用默认超时（毫秒）
   shell:
     timeout: 30                        # Shell 命令超时时间（秒）
@@ -278,7 +282,7 @@ Skills 会在启动时自动加载。关键词触发的 Skill 会在用户输入
 | 工具 | 描述 |
 |------|------|
 | `Read` | 读取工作区内 UTF-8 文本文件，默认最多 2000 行 |
-| `Write` | 写入文件；已存在文件要求先 `Read` 并检查 mtime |
+| `Write` | 写入文件；默认可直接覆盖，`strict` 模式要求先 `Read` 并检查 mtime |
 | `Edit` / `MultiEdit` | 对文件做唯一字符串替换或原子多处替换 |
 | `LS` | 列出工作区内目录内容 |
 | `Glob` / `Grep` | 文件匹配和内容搜索 |
@@ -293,9 +297,10 @@ Skills 会在启动时自动加载。关键词触发的 Skill 会在用户输入
 
 ### 安全机制
 
-- 文件工具要求绝对路径，并限制在当前工作区内
-- 已存在文件必须先通过 `Read` 读取后才能 `Write` / `Edit`
-- `Write` / `Edit` / `MultiEdit` 会检查读取后的 mtime，避免覆盖外部修改
+- 默认采用 Pi 风格轻量安全：文件和搜索工具可用相对路径，但会限制在当前工作区内
+- `tools.security_level: simple` 下，`Write` / `Edit` / `MultiEdit` 可直接修改已有文件；`Diff` / `RevertOwnChanges` 依赖会话快照作为回退安全网
+- `tools.security_level: strict` 会恢复读前写/读前改要求，并检查读取后的 mtime，避免覆盖外部修改
+- `tools.allow_workspace_escape: true` 可允许文件和搜索工具访问工作区外路径，默认关闭
 - 统一工具执行器会应用 `tools.default_timeout_ms`
 - 只读工具可并发执行；文件修改和进程工具串行执行
 - Bash 支持危险命令黑名单（如 `rm -rf /`）和超时保护

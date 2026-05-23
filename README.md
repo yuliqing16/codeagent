@@ -46,6 +46,8 @@ agent:
   max_context_tokens: 100000
 
 tools:
+  security_level: simple
+  allow_workspace_escape: false
   default_timeout_ms: 300000
   shell:
     timeout: 30
@@ -197,7 +199,8 @@ python3 -m codeflow -d -m "你的消息"
 python3 -m codeflow -t
 ```
 
-- `TUI`、`REPL` 和 `headless` 启动时会按项目路径加载适用的 `AGENTS.md`；文件、搜索和 shell 工具访问子目录时会补充加载更深层规则
+- `TUI`、`REPL` 和 `headless` 启动时会按项目路径加载适用的 `AGENTS.md` / `CLAUDE.md`；文件、搜索和 shell 工具访问子目录时会补充加载更深层规则
+- `.codeflow/SYSTEM.md` 可替换默认 system prompt，`.codeflow/APPEND_SYSTEM.md` 可在默认 prompt 后追加项目规则
 - `Build` / `Plan` 协作模式可由 TUI 快捷键或模型工具切换；TUI 会同步更新模式提示
 - `AskUserQuestion` 在 TUI 中显示决策卡片，在 REPL 中提示输入；headless 模式会报告当前无法交互回答
 
@@ -244,6 +247,8 @@ agent:
 
 # 工具配置
 tools:
+  security_level: simple                # simple 默认轻量防护；strict 启用读前写和 mtime 防护
+  allow_workspace_escape: false         # 默认限制文件/搜索工具在当前工作区内
   default_timeout_ms: 300000           # 单个工具调用默认超时（毫秒）
   shell:
     timeout: 30                        # Shell 命令超时时间（秒）
@@ -364,7 +369,7 @@ Skills 会从以下目录自动发现（优先级从高到低）：
 | 工具 | 描述 |
 |------|------|
 | `Read` | 读取工作区内 UTF-8 文本文件，默认最多 2000 行，长行会截断 |
-| `Write` | 写入文件；已存在文件要求先 `Read`，并使用 mtime 防止覆盖外部修改 |
+| `Write` | 写入文件；默认可直接覆盖，`strict` 模式要求先 `Read` 并检查 mtime |
 | `Edit` | 对文件做唯一字符串替换，适合小范围修改 |
 | `MultiEdit` | 对单文件按顺序执行多处替换，任一失败则不写入 |
 | `LS` | 列出工作区内目录内容 |
@@ -383,9 +388,10 @@ Skills 会从以下目录自动发现（优先级从高到低）：
 
 ### 安全机制
 
-- 文件工具要求绝对路径，并限制在当前工作区内
-- 已存在文件必须先通过 `Read` 读取后才能 `Write`
-- `Write` / `Edit` / `MultiEdit` 会检查读取后的 mtime，避免覆盖外部修改
+- 默认采用 Pi 风格轻量安全：文件和搜索工具可用相对路径，但会限制在当前工作区内
+- `tools.security_level: simple` 下，`Write` / `Edit` / `MultiEdit` 可直接修改已有文件；`Diff` / `RevertOwnChanges` 依赖会话快照作为回退安全网
+- `tools.security_level: strict` 会恢复读前写/读前改要求，并检查读取后的 mtime，避免覆盖外部修改
+- `tools.allow_workspace_escape: true` 可允许文件和搜索工具访问工作区外路径，默认关闭
 - CodeFlow 会在首次读写时记录会话快照，用于 `Diff` / `RevertOwnChanges` 和侧栏文件状态
 - 统一工具执行器会应用 `tools.default_timeout_ms`，工具也可以声明自己的默认超时
 - 只读工具可并发执行；文件修改和进程工具串行执行，降低同轮工具调用的状态冲突

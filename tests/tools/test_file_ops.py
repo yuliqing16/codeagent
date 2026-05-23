@@ -38,14 +38,14 @@ async def test_file_write():
 
 
 @pytest.mark.asyncio
-async def test_file_read_requires_absolute_path(tmp_path: Path):
+async def test_file_read_accepts_relative_path_inside_workspace(tmp_path: Path):
     file_path = tmp_path / "test.txt"
     file_path.write_text("hello")
 
     tool = FileReadTool(workspace_root=tmp_path)
     result = await tool.execute(file_path="test.txt")
 
-    assert "absolute path" in result
+    assert "hello" in result
 
 
 @pytest.mark.asyncio
@@ -90,11 +90,23 @@ async def test_file_read_triggers_project_context_loader(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_file_write_rejects_unread_existing_file(tmp_path: Path):
+async def test_file_write_allows_existing_file_without_prior_read_by_default(tmp_path: Path):
     file_path = tmp_path / "existing.txt"
     file_path.write_text("old")
 
     tool = FileWriteTool(workspace_root=tmp_path)
+    result = await tool.execute(file_path=str(file_path), content="new")
+
+    assert "Success" in result
+    assert file_path.read_text() == "new"
+
+
+@pytest.mark.asyncio
+async def test_file_write_strict_mode_rejects_unread_existing_file(tmp_path: Path):
+    file_path = tmp_path / "existing.txt"
+    file_path.write_text("old")
+
+    tool = FileWriteTool(workspace_root=tmp_path, security_level="strict")
     result = await tool.execute(file_path=str(file_path), content="new")
 
     assert "Read tool first" in result
@@ -132,12 +144,13 @@ async def test_file_write_triggers_project_context_loader(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_ls_rejects_relative_paths(tmp_path: Path):
+async def test_ls_accepts_relative_paths(tmp_path: Path):
+    (tmp_path / "keep.txt").write_text("x")
     tool = LSTool(workspace_root=tmp_path)
 
     result = await tool.execute(path=".")
 
-    assert "absolute path" in result
+    assert "keep.txt" in result
 
 
 @pytest.mark.asyncio
@@ -180,13 +193,30 @@ async def test_edit_replaces_unique_string(tmp_path: Path):
 
 
 @_pytest.mark.asyncio
-async def test_edit_requires_prior_read(tmp_path: Path):
+async def test_edit_allows_without_prior_read_by_default(tmp_path: Path):
     from codeflow.tools.file_ops import EditTool
 
     file_path = tmp_path / "code.py"
     file_path.write_text("hello")
 
     edit = EditTool(workspace_root=tmp_path)
+    result = await edit.execute(
+        file_path=str(file_path),
+        old_string="hello",
+        new_string="hi",
+    )
+    assert "Success" in result or "Edited" in result
+    assert file_path.read_text() == "hi"
+
+
+@_pytest.mark.asyncio
+async def test_edit_strict_mode_requires_prior_read(tmp_path: Path):
+    from codeflow.tools.file_ops import EditTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("hello")
+
+    edit = EditTool(workspace_root=tmp_path, security_level="strict")
     result = await edit.execute(
         file_path=str(file_path),
         old_string="hello",
@@ -360,7 +390,7 @@ async def test_read_detects_binary_file(tmp_path: Path):
 
 
 @_pytest.mark.asyncio
-async def test_write_detects_external_modification(tmp_path: Path):
+async def test_write_allows_external_modification_by_default(tmp_path: Path):
     from codeflow.tools.file_ops import FileReadTool, FileWriteTool
     import os
     import time
@@ -377,6 +407,34 @@ async def test_write_detects_external_modification(tmp_path: Path):
     await read.execute(file_path=str(file_path))
 
     # external modification with newer mtime
+    time.sleep(0.01)
+    file_path.write_text("v2 external")
+    new_time = time.time() + 5
+    os.utime(file_path, (new_time, new_time))
+
+    result = await write.execute(file_path=str(file_path), content="v3 from agent")
+    assert "Success" in result
+    assert file_path.read_text() == "v3 from agent"
+
+
+@_pytest.mark.asyncio
+async def test_write_strict_mode_detects_external_modification(tmp_path: Path):
+    from codeflow.tools.file_ops import FileReadTool, FileWriteTool
+    import os
+    import time
+
+    file_path = tmp_path / "f.txt"
+    file_path.write_text("v1")
+
+    read = FileReadTool(workspace_root=tmp_path)
+    write = FileWriteTool(
+        workspace_root=tmp_path,
+        read_tracker=read.read_tracker,
+        read_mtimes=read.read_mtimes,
+        security_level="strict",
+    )
+    await read.execute(file_path=str(file_path))
+
     time.sleep(0.01)
     file_path.write_text("v2 external")
     new_time = time.time() + 5

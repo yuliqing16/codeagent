@@ -77,13 +77,13 @@ The main `Agent` class that orchestrates LLM interaction, tool execution, and co
 Manages conversation context, including message history, loaded files, structured runtime facts, and token tracking. Automatically prunes old tool outputs and compresses context when needed.
 
 ### agent/prompt_builder.py
-Builds the base system prompt from named sections such as identity, safety, tone, engineering workflow, task management, skills, tool policy, project instructions, environment, and code-reference rules. Collaboration mode prompts remain transient overlays from `collaboration.py` so Build/Plan switching does not rewrite the base prompt.
+Builds the base system prompt from named sections such as identity, simple safety, tone, engineering workflow, tool policy, project instructions, skills, environment, and code-reference rules. Collaboration mode prompts remain transient overlays from `collaboration.py` so Build/Plan switching does not rewrite the base prompt.
 
 ### agent/history.py
 `SessionManager` for persisting and restoring conversation sessions. Saves to `~/.codeflow/history/`, including tool-call metadata, summary state, and file metadata needed for semantic session restore.
 
 ### agent/subagent.py
-`SubAgent` class for executing specialized subtasks in parallel. Supports concurrent execution with configurable limits. SubAgents launched through the `Agent` tool default to read-only and verification tools unless write access is explicitly requested. Each SubAgent gets an isolated `ContextManager` seeded with stable project docs and system overlays; deeper `AGENTS.md` files discovered by SubAgent tool use are loaded into the child context, not the parent conversation.
+`SubAgent` class for executing specialized subtasks in parallel. Supports concurrent execution with configurable limits. SubAgents launched through the `Agent` tool default to read-only and verification tools unless write access is explicitly requested. Each SubAgent gets an isolated `ContextManager` seeded with stable project docs and system overlays; deeper `AGENTS.md` or `CLAUDE.md` files discovered by SubAgent tool use are loaded into the child context, not the parent conversation.
 
 ### agent/tool_execution.py
 Shared tool-call helper used by Agent and SubAgent. It aggregates streamed tool-call chunks, parses JSON arguments, applies allow-list checks, enforces tool/default timeouts, and emits consistent start/end callbacks.
@@ -98,7 +98,7 @@ Shared tool-call helper used by Agent and SubAgent. It aggregates streamed tool-
 `VerifyTool` runs a supplied or auto-discovered verification command and records the latest `VerificationStatus`. Common auto-discovery covers pytest, npm, cargo, and go projects.
 
 ### tools/file_ops.py
-File tools enforce absolute workspace paths, read-before-write/edit, mtime guards, session snapshots for diff/revert, binary-safe reads, and atomic multi-edit semantics. `Diff`, `PatchApply`, and `RevertOwnChanges` use the session snapshot captured when CodeFlow first observes a file.
+File tools accept absolute paths or workspace-relative paths and keep access inside the workspace by default. The default `tools.security_level: simple` allows direct writes/edits while retaining session snapshots for `Diff` / `RevertOwnChanges`; `strict` restores read-before-write/edit and mtime guards. `Read` is binary-safe and `MultiEdit` remains atomic.
 
 ### eval/runner.py
 Minimal repeatable eval harness. Loads JSON/JSONL task files, runs each prompt through an agent factory, verifies each task with `VerifyTool`, and emits text/Markdown reports.
@@ -130,7 +130,7 @@ Builds the tabbed Agent Sidebar state from context, model settings, stats, skill
 5. **Response Handling** → Format and display results
 6. **History Update** → `SessionManager` persists messages, tool-call links, summaries, and file context metadata
 
-All three entry points load applicable project docs such as `AGENTS.md` into the permanent project-docs layer before user interaction begins. File, search, and shell tools can load deeper `AGENTS.md` files for paths they access during the session.
+All three entry points load applicable project docs such as `AGENTS.md` and `CLAUDE.md` into the permanent project-docs layer before user interaction begins. File, search, and shell tools can load deeper project docs for paths they access during the session. `.codeflow/SYSTEM.md` can replace the default system prompt, and `.codeflow/APPEND_SYSTEM.md` can append project-specific system rules.
 
 Tool execution uses the tool metadata declared on `BaseTool`:
 - `read_only` tools can run concurrently within the same model-requested batch.

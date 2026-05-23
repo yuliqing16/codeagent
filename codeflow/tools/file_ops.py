@@ -94,23 +94,32 @@ def _normalize_workspace_root(workspace_root: Optional[Path | str]) -> Optional[
     return Path(workspace_root).resolve() if workspace_root is not None else None
 
 
-def _resolve_workspace_path(path_str: str, workspace_root: Optional[Path]) -> tuple[Optional[Path], Optional[str]]:
+def _resolve_workspace_path(
+    path_str: str,
+    workspace_root: Optional[Path],
+    allow_workspace_escape: bool = False,
+) -> tuple[Optional[Path], Optional[str]]:
     path = Path(path_str)
     if not path.is_absolute():
-        return None, f"Error: Path must be an absolute path: {path_str}"
+        base = workspace_root or Path.cwd().resolve()
+        path = base / path
 
     try:
         resolved = path.resolve(strict=False)
     except OSError as exc:
         return None, f"Error: Unable to resolve path {path_str}: {exc}"
 
-    if workspace_root is not None:
+    if workspace_root is not None and not allow_workspace_escape:
         try:
             resolved.relative_to(workspace_root)
         except ValueError:
             return None, f"Error: Path is outside the workspace: {path_str}"
 
     return resolved, None
+
+
+def _is_strict_security(security_level: str) -> bool:
+    return security_level.lower() == "strict"
 
 
 def _load_project_context(loader: Optional[ProjectContextLoader], path: Path) -> None:
@@ -130,7 +139,7 @@ class ReadTool(BaseTool):
     description = """Reads a file from the local filesystem.
 
 Usage:
-- The file_path parameter must be an absolute path inside the workspace
+- The file_path parameter may be absolute or relative to the workspace
 - By default, it reads up to 2000 lines starting from the beginning of the file
 - You can optionally specify a 1-based line offset and limit for long files
 - Any lines longer than 2000 characters will be truncated
@@ -142,7 +151,7 @@ Usage:
         "properties": {
             "file_path": {
                 "type": "string",
-                "description": "The absolute path to the file to read"
+                "description": "The path to the file to read, absolute or relative to the workspace"
             },
             "offset": {
                 "type": "integer",
@@ -164,12 +173,14 @@ Usage:
         read_mtimes: Optional[dict[str, float]] = None,
         project_context_loader: Optional[ProjectContextLoader] = None,
         baseline: Optional[BaselineTracker] = None,
+        allow_workspace_escape: bool = False,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
         self.baseline = baseline or _DEFAULT_BASELINE
+        self.allow_workspace_escape = allow_workspace_escape
 
     async def execute(
         self,
@@ -177,7 +188,11 @@ Usage:
         offset: Optional[int] = None,
         limit: Optional[int] = None,
     ) -> str:
-        resolved_path, error = _resolve_workspace_path(file_path, self.workspace_root)
+        resolved_path, error = _resolve_workspace_path(
+            file_path,
+            self.workspace_root,
+            self.allow_workspace_escape,
+        )
         if error:
             return error
         if resolved_path is None:
@@ -256,8 +271,8 @@ class WriteTool(BaseTool):
     description = """Writes a file to the local filesystem.
 
 Usage:
-- The file_path parameter must be an absolute path inside the workspace.
-- If this is an existing file, you MUST use the Read tool first to read the file's contents.
+- The file_path parameter may be absolute or relative to the workspace.
+- In simple security mode, existing files can be overwritten directly. In strict mode, use Read first before overwriting existing files.
 - ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.
 - NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the User.
 - Only use emojis if the user explicitly requests it."""
@@ -267,7 +282,7 @@ Usage:
         "properties": {
             "file_path": {
                 "type": "string",
-                "description": "The absolute path to the file to write (must be absolute, not relative)"
+                "description": "The path to the file to write, absolute or relative to the workspace"
             },
             "content": {
                 "type": "string",
@@ -285,15 +300,23 @@ Usage:
         read_mtimes: Optional[dict[str, float]] = None,
         project_context_loader: Optional[ProjectContextLoader] = None,
         baseline: Optional[BaselineTracker] = None,
+        security_level: str = "simple",
+        allow_workspace_escape: bool = False,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
         self.baseline = baseline or _DEFAULT_BASELINE
+        self.security_level = security_level
+        self.allow_workspace_escape = allow_workspace_escape
 
     async def execute(self, file_path: str, content: str) -> str:
-        resolved_path, error = _resolve_workspace_path(file_path, self.workspace_root)
+        resolved_path, error = _resolve_workspace_path(
+            file_path,
+            self.workspace_root,
+            self.allow_workspace_escape,
+        )
         if error:
             return error
         if resolved_path is None:
@@ -304,10 +327,11 @@ Usage:
             resolved_str = str(resolved_path.resolve())
             exists = resolved_path.exists()
             self.baseline.capture(resolved_path)
-            if exists and resolved_str not in self.read_tracker:
+            strict_security = _is_strict_security(self.security_level)
+            if strict_security and exists and resolved_str not in self.read_tracker:
                 return f"Error: Use the Read tool first before writing existing file: {file_path}"
 
-            if exists and resolved_str in self.read_mtimes:
+            if strict_security and exists and resolved_str in self.read_mtimes:
                 try:
                     current_mtime = resolved_path.stat().st_mtime
                 except OSError as exc:
@@ -338,14 +362,14 @@ class LSTool(BaseTool):
 
     name = "LS"
     read_only = True
-    description = """Lists files and directories in a given path. The path parameter must be an absolute path inside the workspace. You can optionally provide an array of glob patterns to ignore with the ignore parameter."""
+    description = """Lists files and directories in a given path. The path parameter may be absolute or relative to the workspace. You can optionally provide an array of glob patterns to ignore with the ignore parameter."""
 
     parameters = {
         "type": "object",
         "properties": {
             "path": {
                 "type": "string",
-                "description": "The absolute path to the directory to list (must be absolute, not relative)"
+                "description": "The path to the directory to list, absolute or relative to the workspace"
             },
             "ignore": {
                 "type": "array",
@@ -361,12 +385,18 @@ class LSTool(BaseTool):
         self,
         workspace_root: Optional[Path | str] = None,
         project_context_loader: Optional[ProjectContextLoader] = None,
+        allow_workspace_escape: bool = False,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.project_context_loader = project_context_loader
+        self.allow_workspace_escape = allow_workspace_escape
 
     async def execute(self, path: str, ignore: Optional[list[str]] = None) -> str:
-        resolved_path, error = _resolve_workspace_path(path, self.workspace_root)
+        resolved_path, error = _resolve_workspace_path(
+            path,
+            self.workspace_root,
+            self.allow_workspace_escape,
+        )
         if error:
             return error
         if resolved_path is None:
@@ -399,8 +429,8 @@ class EditTool(BaseTool):
     description = """Performs an exact string replacement in a file.
 
 Usage:
-- The file_path parameter must be an absolute path inside the workspace.
-- You MUST use the Read tool on the file before editing it.
+- The file_path parameter may be absolute or relative to the workspace.
+- In strict security mode, use Read before editing existing files.
 - old_string must appear EXACTLY once in the file unless replace_all is true; otherwise the call fails so you can disambiguate.
 - old_string and new_string must differ.
 - This tool is preferred over Write for partial edits because it preserves unrelated content and is far cheaper in tokens."""
@@ -410,7 +440,7 @@ Usage:
         "properties": {
             "file_path": {
                 "type": "string",
-                "description": "The absolute path to the file to edit",
+                "description": "The path to the file to edit, absolute or relative to the workspace",
             },
             "old_string": {
                 "type": "string",
@@ -436,12 +466,16 @@ Usage:
         read_mtimes: Optional[dict[str, float]] = None,
         project_context_loader: Optional[ProjectContextLoader] = None,
         baseline: Optional[BaselineTracker] = None,
+        security_level: str = "simple",
+        allow_workspace_escape: bool = False,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
         self.baseline = baseline or _DEFAULT_BASELINE
+        self.security_level = security_level
+        self.allow_workspace_escape = allow_workspace_escape
 
     async def execute(
         self,
@@ -450,7 +484,11 @@ Usage:
         new_string: str,
         replace_all: bool = False,
     ) -> str:
-        resolved_path, error = _resolve_workspace_path(file_path, self.workspace_root)
+        resolved_path, error = _resolve_workspace_path(
+            file_path,
+            self.workspace_root,
+            self.allow_workspace_escape,
+        )
         if error:
             return error
         if resolved_path is None:
@@ -465,13 +503,14 @@ Usage:
 
             resolved_str = str(resolved_path.resolve())
             self.baseline.capture(resolved_path)
-            if resolved_str not in self.read_tracker:
+            strict_security = _is_strict_security(self.security_level)
+            if strict_security and resolved_str not in self.read_tracker:
                 return f"Error: Use the Read tool first before editing: {file_path}"
 
             if old_string == new_string:
                 return "Error: old_string and new_string must differ (no-op edit)"
 
-            if resolved_str in self.read_mtimes:
+            if strict_security and resolved_str in self.read_mtimes:
                 try:
                     current_mtime = resolved_path.stat().st_mtime
                 except OSError as exc:
@@ -523,8 +562,8 @@ class MultiEditTool(BaseTool):
     description = """Applies multiple Edit operations to a single file in one call.
 
 Usage:
-- The file_path parameter must be an absolute path inside the workspace.
-- You MUST use the Read tool on the file before editing it.
+- The file_path parameter may be absolute or relative to the workspace.
+- In strict security mode, use Read before editing existing files.
 - edits is an ordered list of {old_string, new_string, replace_all?} objects.
 - Each old_string is matched against the file content AS PRODUCED BY THE PREVIOUS EDIT, allowing chained refactors.
 - If ANY edit fails, the file is left untouched and an error is returned (atomic semantics)."""
@@ -534,7 +573,7 @@ Usage:
         "properties": {
             "file_path": {
                 "type": "string",
-                "description": "The absolute path to the file to edit",
+                "description": "The path to the file to edit, absolute or relative to the workspace",
             },
             "edits": {
                 "type": "array",
@@ -563,15 +602,23 @@ Usage:
         read_mtimes: Optional[dict[str, float]] = None,
         project_context_loader: Optional[ProjectContextLoader] = None,
         baseline: Optional[BaselineTracker] = None,
+        security_level: str = "simple",
+        allow_workspace_escape: bool = False,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
         self.baseline = baseline or _DEFAULT_BASELINE
+        self.security_level = security_level
+        self.allow_workspace_escape = allow_workspace_escape
 
     async def execute(self, file_path: str, edits: list[dict]) -> str:
-        resolved_path, error = _resolve_workspace_path(file_path, self.workspace_root)
+        resolved_path, error = _resolve_workspace_path(
+            file_path,
+            self.workspace_root,
+            self.allow_workspace_escape,
+        )
         if error:
             return error
         if resolved_path is None:
@@ -589,10 +636,11 @@ Usage:
 
             resolved_str = str(resolved_path.resolve())
             self.baseline.capture(resolved_path)
-            if resolved_str not in self.read_tracker:
+            strict_security = _is_strict_security(self.security_level)
+            if strict_security and resolved_str not in self.read_tracker:
                 return f"Error: Use the Read tool first before editing: {file_path}"
 
-            if resolved_str in self.read_mtimes:
+            if strict_security and resolved_str in self.read_mtimes:
                 try:
                     current_mtime = resolved_path.stat().st_mtime
                 except OSError as exc:

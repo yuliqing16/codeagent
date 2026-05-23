@@ -28,12 +28,12 @@ def test_default_system_prompt_matches_available_tools_and_policy():
 
     assert ContextManager.SYSTEM_PROMPT == DEFAULT_SYSTEM_PROMPT
     assert "Task tool" not in prompt
-    assert "Agent tool" in prompt
+    assert "minimal terminal coding harness" in prompt
     assert "VERY frequently" not in prompt
     assert "1% chance" not in prompt
     assert "DO NOT ADD ***ANY*** COMMENTS" not in prompt
-    assert "Use TodoWrite for complex" in prompt
-    assert "Use the Skill tool when a task clearly matches" in prompt
+    assert "permission popups" not in prompt.lower()
+    assert "Available skills" in prompt
 
 
 def test_add_file():
@@ -93,7 +93,7 @@ def test_context_budget_allocation():
     
     # System prompt should be there
     assert messages[0]["role"] == "system"
-    assert "You are an interactive CLI tool" in messages[0]["content"]
+    assert "minimal terminal coding harness" in messages[0]["content"]
     
     # Check that we have files
     file_msg = next((m for m in messages if "Loaded files:" in m.get("content", "")), None)
@@ -243,7 +243,8 @@ def test_project_docs_render_explains_instruction_priority():
     )
 
     assert "lower priority than system, developer, and user instructions" in docs_message["content"]
-    assert "deeper AGENTS.md files override broader AGENTS.md files" in docs_message["content"]
+    assert "AGENTS.md or CLAUDE.md files" in docs_message["content"]
+    assert "deeper files override broader files" in docs_message["content"]
 
 
 def test_should_compress_uses_rendered_tokens():

@@ -36,6 +36,19 @@ async def test_glob_returns_paths_sorted_by_mtime(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_glob_accepts_relative_path_inside_workspace(tmp_path: Path):
+    src = tmp_path / "src"
+    src.mkdir()
+    match = src / "app.py"
+    match.write_text("print('x')\n")
+
+    tool = GlobTool(workspace_root=tmp_path)
+    result = await tool.execute(pattern="*.py", path="src")
+
+    assert result.splitlines() == [str(match.resolve())]
+
+
+@pytest.mark.asyncio
 async def test_grep_requires_workspace_boundary(tmp_path: Path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -74,6 +87,19 @@ async def test_grep_count_mode_reports_match_counts(tmp_path: Path):
     result = await tool.execute(pattern="token", path=str(tmp_path), output_mode="count")
 
     assert result.splitlines() == [f"{file_path}:2"]
+
+
+@pytest.mark.asyncio
+async def test_grep_accepts_relative_path_inside_workspace(tmp_path: Path):
+    src = tmp_path / "src"
+    src.mkdir()
+    file_path = src / "notes.txt"
+    file_path.write_text("token\n")
+
+    tool = GrepTool(workspace_root=tmp_path)
+    result = await tool.execute(pattern="token", path="src")
+
+    assert result.splitlines() == [str(file_path.resolve())]
 
 
 # ──────────────────────────────────────────────────────────

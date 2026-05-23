@@ -20,7 +20,7 @@ CodeFlow is a modular Python application built with Textual for the TUI. It foll
 - **model**: API client for OpenAI-compatible services
 - **agent**: Core agent logic, context management, subagent execution
 - **tools**: File operations, shell execution, search, web fetch, todo management, verification, repository mapping, eval support
-  - File tools: `Read` (2000-line default, binary-safe), `Write` (mtime guard), `Edit` (unique-string replace), `MultiEdit` (atomic multi-edit), `LS`, `Diff`, `PatchApply`, `RevertOwnChanges`, `Format`
+  - File tools: `Read` (2000-line default, binary-safe), `Write` (simple overwrite by default; strict mode restores read-before-write/mtime guards), `Edit` (unique-string replace), `MultiEdit` (atomic multi-edit), `LS`, `Diff`, `PatchApply`, `RevertOwnChanges`, `Format`
   - Search/context tools: `Glob`, `Grep`, `RepoMap`
   - Process tools: `Bash`, `Verify`; timeout values are in **milliseconds** where tool schemas expose `timeout`
   - Background task tool: `Monitor`
@@ -50,7 +50,9 @@ Current collaboration behavior:
 - **user questions**: `AskUserQuestion` renders a decision card in TUI, prompts for terminal input in REPL, and reports non-interactive inability to answer in headless mode
 
 Runtime consistency notes:
-- `TUI`、`REPL` 和 `headless` 启动时会按项目路径加载适用的 `AGENTS.md`；文件、搜索和 shell 工具访问子目录时会补充加载更深层规则
+- `TUI`、`REPL` 和 `headless` 启动时会按项目路径加载适用的 `AGENTS.md` / `CLAUDE.md`；文件、搜索和 shell 工具访问子目录时会补充加载更深层规则
+- `.codeflow/SYSTEM.md` 可替换默认 system prompt，`.codeflow/APPEND_SYSTEM.md` 可追加项目级 system prompt 规则
+- 文件和搜索工具默认支持工作区相对路径，并限制在当前工作区内；`tools.security_level: simple` 是默认轻量安全，`strict` 恢复读前写/mtime 防护；`tools.allow_workspace_escape: true` 可显式允许工作区外路径
 - Slash commands should parse quoted arguments consistently with `CommandRegistry.parse`; commands that need UI/runtime side effects should return `CommandAction` entries instead of calling TUI-only methods directly.
 - `/plan` and Markdown commands can start agent turns with explicit collaboration mode, model, and allowed-tool restrictions; `/review` uses a read/search/diff-only tool set.
 - `/mention` loads UTF-8 files or bounded directory expansions into both active agent context and session file context.
@@ -78,4 +80,4 @@ Entry point: `codeflow/__main__.py`
 - **Code Style**: Follow PEP 8, use type hints, `snake_case` for functions/variables, `PascalCase` for classes.
 - **Async**: Use `async/await` properly; test async code with `pytest-asyncio`.
 
-*Last updated: 2026-05-23*
+*Last updated: 2026-05-24*

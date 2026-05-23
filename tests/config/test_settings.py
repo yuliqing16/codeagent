@@ -24,6 +24,8 @@ import tomllib
 def test_default_settings():
     settings = Settings()
     assert settings.model.base_url == "https://api.openai.com/v1"
+    assert settings.tools.security_level == "simple"
+    assert settings.tools.allow_workspace_escape is False
 
 
 def test_settings_from_env():
@@ -38,6 +40,20 @@ def test_load_settings_from_file():
         f.flush()
         settings = load_settings(f.name)
         assert settings.model.base_url == "https://custom.api.com/v1"
+
+
+def test_load_tool_safety_settings_from_file():
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
+        f.write(
+            "tools:\n"
+            "  security_level: strict\n"
+            "  allow_workspace_escape: true\n"
+        )
+        f.flush()
+        settings = load_settings(f.name)
+
+    assert settings.tools.security_level == "strict"
+    assert settings.tools.allow_workspace_escape is True
 
 
 from codeflow.config.settings import save_settings, ModelSettings

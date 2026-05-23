@@ -17,20 +17,25 @@ def _default_workspace_root() -> Path:
     return Path(os.getcwd()).resolve()
 
 
-def _resolve_search_path(path: Optional[str], workspace_root: Path) -> tuple[Optional[Path], Optional[str]]:
+def _resolve_search_path(
+    path: Optional[str],
+    workspace_root: Path,
+    allow_workspace_escape: bool = False,
+) -> tuple[Optional[Path], Optional[str]]:
     raw_path = Path(path) if path else workspace_root
     if not raw_path.is_absolute():
-        return None, f"Error: Path must be an absolute path: {raw_path}"
+        raw_path = workspace_root / raw_path
 
     try:
         resolved = raw_path.resolve(strict=False)
     except OSError as exc:
         return None, f"Error: Unable to resolve path {raw_path}: {exc}"
 
-    try:
-        resolved.relative_to(workspace_root)
-    except ValueError:
-        return None, f"Error: Path is outside the workspace: {resolved}"
+    if not allow_workspace_escape:
+        try:
+            resolved.relative_to(workspace_root)
+        except ValueError:
+            return None, f"Error: Path is outside the workspace: {resolved}"
 
     return resolved, None
 
@@ -73,14 +78,20 @@ class GlobTool(BaseTool):
 
     def __init__(
         self,
-        workspace_root: Optional[Path] = None,
+        workspace_root: Optional[Path | str] = None,
         project_context_loader: Optional[ProjectContextLoader] = None,
+        allow_workspace_escape: bool = False,
     ):
-        self.workspace_root = (workspace_root or _default_workspace_root()).resolve()
+        self.workspace_root = Path(workspace_root or _default_workspace_root()).resolve()
         self.project_context_loader = project_context_loader
+        self.allow_workspace_escape = allow_workspace_escape
 
     async def execute(self, pattern: str, path: Optional[str] = None) -> str:
-        search_path, error = _resolve_search_path(path, self.workspace_root)
+        search_path, error = _resolve_search_path(
+            path,
+            self.workspace_root,
+            self.allow_workspace_escape,
+        )
         if error:
             return error
         if search_path is None:
@@ -143,11 +154,13 @@ Usage:
 
     def __init__(
         self,
-        workspace_root: Optional[Path] = None,
+        workspace_root: Optional[Path | str] = None,
         project_context_loader: Optional[ProjectContextLoader] = None,
+        allow_workspace_escape: bool = False,
     ):
-        self.workspace_root = (workspace_root or _default_workspace_root()).resolve()
+        self.workspace_root = Path(workspace_root or _default_workspace_root()).resolve()
         self.project_context_loader = project_context_loader
+        self.allow_workspace_escape = allow_workspace_escape
 
     def _iter_files(self, search_path: Path, glob_pattern: Optional[str]) -> list[Path]:
         if search_path.is_file():
@@ -194,7 +207,11 @@ Usage:
         case_insensitive: Optional[bool] = None,
         head_limit: Optional[int] = None,
     ) -> str:
-        search_path, error = _resolve_search_path(path, self.workspace_root)
+        search_path, error = _resolve_search_path(
+            path,
+            self.workspace_root,
+            self.allow_workspace_escape,
+        )
         if error:
             return error
         if search_path is None:

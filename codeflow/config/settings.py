@@ -255,6 +255,12 @@ class ShellToolSettings(BaseModel):
 class ToolSettings(BaseModel):
     shell: ShellToolSettings = Field(default_factory=ShellToolSettings)
     default_timeout_ms: int = 300000
+    # Pi-style default: a small productive guardrail set. "strict" restores
+    # read-before-write and mtime checks for users who want stronger checks.
+    security_level: str = "simple"
+    # Keep tools in the workspace by default. Advanced escape policies can be
+    # layered later through hooks/extensions instead of broad core prompts.
+    allow_workspace_escape: bool = False
 
 
 class UISettings(BaseModel):
@@ -308,6 +314,11 @@ agent:
   require_tool_confirm: false
 
 tools:
+  # Lightweight default safety. Use "strict" to require Read before editing
+  # existing files and reject writes after external file changes.
+  security_level: simple
+  # Keep file/search tools inside the current workspace by default.
+  allow_workspace_escape: false
   # Default guard for individual tool calls, in milliseconds.
   default_timeout_ms: 300000
   shell:

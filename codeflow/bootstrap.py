@@ -54,9 +54,23 @@ def _bool(value, default):
     return value if isinstance(value, bool) else default
 
 
+def _string(value, default):
+    return value if isinstance(value, str) else default
+
+
 def _tool_timeout_ms(settings: Settings) -> int:
     value = getattr(getattr(settings, "tools", None), "default_timeout_ms", 300000)
     return int(_number(value, 300000))
+
+
+def _tool_security_level(settings: Settings) -> str:
+    value = getattr(getattr(settings, "tools", None), "security_level", "simple")
+    return _string(value, "simple").lower()
+
+
+def _allow_workspace_escape(settings: Settings) -> bool:
+    value = getattr(getattr(settings, "tools", None), "allow_workspace_escape", False)
+    return _bool(value, False)
 
 
 def _context_max_tokens(settings: Settings) -> int:
@@ -120,6 +134,8 @@ def build_runtime(
     baseline = BaselineTracker()
     bg_manager = BackgroundTaskManager()
     verification_status = VerificationStatus()
+    security_level = _tool_security_level(settings)
+    allow_workspace_escape = _allow_workspace_escape(settings)
 
     tools.register(
         ReadTool(
@@ -128,6 +144,7 @@ def build_runtime(
             read_mtimes=read_mtimes,
             project_context_loader=load_project_context_for_path,
             baseline=baseline,
+            allow_workspace_escape=allow_workspace_escape,
         )
     )
     tools.register(
@@ -137,6 +154,8 @@ def build_runtime(
             read_mtimes=read_mtimes,
             project_context_loader=load_project_context_for_path,
             baseline=baseline,
+            security_level=security_level,
+            allow_workspace_escape=allow_workspace_escape,
         )
     )
     tools.register(
@@ -146,6 +165,8 @@ def build_runtime(
             read_mtimes=read_mtimes,
             project_context_loader=load_project_context_for_path,
             baseline=baseline,
+            security_level=security_level,
+            allow_workspace_escape=allow_workspace_escape,
         )
     )
     tools.register(
@@ -155,12 +176,15 @@ def build_runtime(
             read_mtimes=read_mtimes,
             project_context_loader=load_project_context_for_path,
             baseline=baseline,
+            security_level=security_level,
+            allow_workspace_escape=allow_workspace_escape,
         )
     )
     tools.register(
         LSTool(
             workspace_root=workspace_root,
             project_context_loader=load_project_context_for_path,
+            allow_workspace_escape=allow_workspace_escape,
         )
     )
     tools.register(
@@ -176,12 +200,14 @@ def build_runtime(
         GlobTool(
             workspace_root=workspace_root,
             project_context_loader=load_project_context_for_path,
+            allow_workspace_escape=allow_workspace_escape,
         )
     )
     tools.register(
         GrepTool(
             workspace_root=workspace_root,
             project_context_loader=load_project_context_for_path,
+            allow_workspace_escape=allow_workspace_escape,
         )
     )
     tools.register(DiffTool(workspace_root=workspace_root, baseline=baseline))

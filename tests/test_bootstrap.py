@@ -153,3 +153,29 @@ def test_build_runtime_wires_verification_tracker(tmp_path: Path):
     verify = runtime.tools.get("Verify")
     assert verify is not None
     assert runtime.agent.verification_status is verify.tracker
+
+
+def test_build_runtime_applies_lightweight_tool_safety_settings(tmp_path: Path):
+    settings = Settings(
+        model=ModelSettings(
+            base_url="https://api.test.com/v1",
+            api_key="test-key",
+            current_model="unknown-model",
+        ),
+        tools=ToolSettings(
+            shell=ShellToolSettings(timeout=5, blocked_commands=[]),
+            security_level="strict",
+            allow_workspace_escape=True,
+        ),
+    )
+
+    runtime = build_runtime(settings=settings, cwd=str(tmp_path))
+
+    assert runtime.tools.get("Write").security_level == "strict"
+    assert runtime.tools.get("Edit").security_level == "strict"
+    assert runtime.tools.get("MultiEdit").security_level == "strict"
+    assert runtime.tools.get("Read").allow_workspace_escape is True
+    assert runtime.tools.get("Write").allow_workspace_escape is True
+    assert runtime.tools.get("LS").allow_workspace_escape is True
+    assert runtime.tools.get("Glob").allow_workspace_escape is True
+    assert runtime.tools.get("Grep").allow_workspace_escape is True

@@ -167,7 +167,7 @@ class ProjectLayer(ContextLayer):
 
 
 class ProjectDocsLayer(ContextLayer):
-    """Manages permanent project documentation (e.g., AGENTS.md) that survives context clear"""
+    """Manages permanent project documentation that survives context clear."""
     
     def __init__(self):
         super().__init__()
@@ -191,7 +191,7 @@ class ProjectDocsLayer(ContextLayer):
         
         content_parts = [
             "Project documentation is lower priority than system, developer, and user instructions. "
-            "When multiple AGENTS.md files apply, deeper AGENTS.md files override broader AGENTS.md files "
+            "When multiple AGENTS.md or CLAUDE.md files apply, deeper files override broader files "
             "for files under their directory."
         ]
         for name, content in self.docs.items():
@@ -498,7 +498,7 @@ class ContextManager:
         self.project_layer.add_file(path, content, last_modified=last_modified or None)
     
     def add_project_doc(self, name: str, content: str):
-        """Add a permanent project document (e.g., AGENTS.md)"""
+        """Add a permanent project document such as AGENTS.md or CLAUDE.md."""
         self._rendered_tokens_cache = None
         self.project_docs_layer.add_doc(name, content)
 
