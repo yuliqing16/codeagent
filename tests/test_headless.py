@@ -1,7 +1,8 @@
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from codeflow.commands.base import CommandAction
 from codeflow.headless import HeadlessResult, HeadlessRunner
 
 
@@ -155,4 +156,44 @@ async def test_headless_workflow_slash_command_passes_allowed_tools_to_agent():
         assert captured
         assert "Review the code" in captured[0][0]
         assert captured[0][3] == {"Read", "LS", "Glob", "Grep", "Diff", "RepoMap"}
+        await runner.close()
+
+
+@pytest.mark.asyncio
+async def test_headless_start_agent_turn_subagent_payload_runs_subagent():
+    with patch("codeflow.headless.load_settings") as mock_load_settings:
+        settings = MagicMock()
+        settings.model.base_url = "https://api.test.com/v1"
+        settings.model.api_key = "test-key"
+        settings.model.current_model = "gpt-4"
+        settings.tools.shell.timeout = 5
+        settings.tools.shell.blocked_commands = []
+        mock_load_settings.return_value = settings
+
+        runner = HeadlessRunner()
+        runner.agent.run_command_subagent = AsyncMock(return_value="subagent result")
+
+        async def fail_process(*args, **kwargs):
+            raise AssertionError("ordinary agent process should not run")
+            yield
+
+        runner.agent.process = fail_process
+
+        output = await runner._render_command_action(
+            CommandAction(
+                type="start_agent_turn",
+                payload={
+                    "prompt": "Inspect src/app.py",
+                    "allowed_tools": ["Read"],
+                    "subagent": True,
+                },
+            )
+        )
+
+        assert output == "subagent result"
+        runner.agent.run_command_subagent.assert_awaited_once_with(
+            "Inspect src/app.py",
+            collaboration_mode=None,
+            allowed_tools={"Read"},
+        )
         await runner.close()

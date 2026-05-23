@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from textual.widgets import Static
 from textual.geometry import Size
+from codeflow.commands.base import CommandAction
 from codeflow.collaboration import CollaborationMode
 from codeflow.model.client import StreamChunk
 from codeflow.tui.app import CodeFlowApp
@@ -1803,6 +1804,39 @@ class TestCollaborationModes:
         assert captured
         assert "Review the code" in captured[0][0]
         assert captured[0][3] == {"Read", "LS", "Glob", "Grep", "Diff", "RepoMap"}
+
+    @pytest.mark.asyncio
+    async def test_start_agent_turn_subagent_payload_runs_subagent(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            app.agent.run_command_subagent = AsyncMock(return_value="subagent result")
+
+            async def fail_process(*args, **kwargs):
+                raise AssertionError("ordinary agent process should not run")
+                yield
+
+            app.agent.process = fail_process
+
+            async with app.run_test() as pilot:
+                await app._render_command_action(
+                    CommandAction(
+                        type="start_agent_turn",
+                        payload={
+                            "prompt": "Inspect src/app.py",
+                            "allowed_tools": ["Read"],
+                            "subagent": True,
+                        },
+                    )
+                )
+                await pilot.pause(delay=0.3)
+
+                app.agent.run_command_subagent.assert_awaited_once_with(
+                    "Inspect src/app.py",
+                    collaboration_mode=CollaborationMode.BUILD,
+                    allowed_tools={"Read"},
+                )
+                chat = app.query_one("#chat-panel", ChatWidget)
+                assert ("assistant", "subagent result") in chat._messages
 
     def test_runtime_registers_tui_user_question_callback(self, mock_settings):
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):

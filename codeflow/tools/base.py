@@ -14,6 +14,11 @@ class BaseTool(ABC):
     mutates_files: bool = False
     runs_process: bool = False
     default_timeout_ms: int | None = None
+
+    def is_parallel_safe(self, args: dict[str, Any] | None = None) -> bool:
+        """Whether this tool call can run concurrently with same-turn peers."""
+        del args
+        return bool(self.read_only)
     
     @abstractmethod
     async def execute(self, **kwargs) -> str:

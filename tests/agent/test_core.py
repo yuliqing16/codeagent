@@ -1,4 +1,5 @@
 import pytest
+import asyncio
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -7,6 +8,7 @@ from codeflow.agent.tool_execution import aggregate_tool_call_chunks, parse_tool
 from codeflow.collaboration import CollaborationMode
 from codeflow.skills.loader import SkillLoader
 from codeflow.tools.base import BaseTool
+from codeflow.tools.agent_tool import AgentTool
 
 
 @pytest.mark.asyncio
@@ -658,6 +660,66 @@ async def test_agent_executes_tool_calls_concurrently():
     # Sequential would take ~0.3s; concurrent should be ~0.1s
     assert elapsed < 0.25, f"tool calls did not run concurrently: {elapsed}s"
     assert set(started_at.keys()) == {"a", "b", "c"}
+
+
+@pytest.mark.asyncio
+async def test_agent_executes_read_only_agent_tool_calls_concurrently():
+    """Default Agent subagents should run concurrently when they cannot write."""
+    events: list[str] = []
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    top_level_calls = 0
+
+    async def mock_stream(messages, tools=None, model=None):
+        from codeflow.model.client import StreamChunk
+
+        nonlocal top_level_calls
+        last_user = next(
+            (
+                message.get("content", "")
+                for message in reversed(messages)
+                if message.get("role") == "user"
+            ),
+            "",
+        )
+        if last_user == "dispatch subagents":
+            if top_level_calls == 0:
+                top_level_calls += 1
+                yield StreamChunk(
+                    tool_calls=[
+                        {
+                            "id": "agent-a",
+                            "index": 0,
+                            "name": "Agent",
+                            "arguments": '{"task":"task-one"}',
+                        },
+                        {
+                            "id": "agent-b",
+                            "index": 1,
+                            "name": "Agent",
+                            "arguments": '{"task":"task-two"}',
+                        },
+                    ],
+                    finish_reason="tool_calls",
+                )
+            else:
+                yield StreamChunk(content="done", finish_reason="stop")
+            return
+
+        events.append(f"start:{last_user}")
+        await asyncio.sleep(0.08)
+        events.append(f"end:{last_user}")
+        yield StreamChunk(content=f"{last_user} complete", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+    agent = Agent(model_client=mock_client)
+    agent.tools.register(AgentTool(agent))
+
+    async for _ in agent.process("dispatch subagents"):
+        pass
+
+    assert events[:2] == ["start:task-one", "start:task-two"]
+    assert events.index("start:task-two") < events.index("end:task-one")
 
 
 @pytest.mark.asyncio

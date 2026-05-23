@@ -96,6 +96,27 @@ async def test_markdown_command_starts_agent_turn_with_rendered_prompt(tmp_path:
 
 
 @pytest.mark.asyncio
+async def test_markdown_command_can_request_subagent_execution(tmp_path: Path):
+    command = MarkdownCommand(
+        name="inspect",
+        description="Inspect in subagent",
+        prompt_template="Inspect $ARGUMENTS",
+        cwd=tmp_path,
+        as_subagent=True,
+    )
+    app = MagicMock()
+
+    result = await command.execute(
+        command.build_context(app=app, args=["src/app.py"], raw_input="/inspect src/app.py")
+    )
+
+    assert result.success is True
+    assert result.actions[0].type == "start_agent_turn"
+    assert result.actions[0].payload["prompt"] == "Inspect src/app.py"
+    assert result.actions[0].payload["subagent"] is True
+
+
+@pytest.mark.asyncio
 async def test_dynamic_command_can_be_executed_through_registry(tmp_path: Path):
     registry = CommandRegistry()
     registry.register(

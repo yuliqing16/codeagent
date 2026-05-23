@@ -135,7 +135,7 @@ TUI、REPL 和 headless 共用同一套命令注册表和执行服务。命令�
 - `/copy` / `/export [path.md]`：复制最近回复或导出当前会话
 - `/compact`、`/ps`、`/stop <task_id>`：分别是 `/compress`、`/monitor list`、`/monitor stop` 的快捷别名
 
-自定义命令可放在 `./.codeflow/commands/*.md` 或 `~/.codeflow/commands/*.md`。Markdown frontmatter 可声明 `description`、`aliases`、`category`、`argument-hint`、`allowed-tools`、`mode`、`model`、`subagent`；正文支持 `$ARGUMENTS`、`$1`、`@file` 和 shell 模板。详见根目录 `docs/COMMANDS.md`。
+自定义命令可放在 `./.codeflow/commands/*.md` 或 `~/.codeflow/commands/*.md`。Markdown frontmatter 可声明 `description`、`aliases`、`category`、`argument-hint`、`allowed-tools`、`mode`、`model`、`subagent`；`subagent: true` 会把渲染后的命令放进隔离 SubAgent 执行，只把摘要结果写回父会话。正文支持 `$ARGUMENTS`、`$1`、`@file` 和 shell 模板。详见根目录 `docs/COMMANDS.md`。
 
 ## 配置详解
 

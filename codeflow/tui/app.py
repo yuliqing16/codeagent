@@ -617,6 +617,7 @@ class CodeFlowApp(App):
         collaboration_mode: CollaborationMode | None = None,
         allowed_tools: set[str] | None = None,
         model: str | None = None,
+        as_subagent: bool = False,
     ):
         chat = self.query_one("#chat-panel", ChatWidget)
         input_container = self.query_one("#input-container", InputContainer)
@@ -699,35 +700,49 @@ class CodeFlowApp(App):
             # Start thinking state
             status_bar.start("thinking", "Thinking...")
 
-            async for chunk in self.agent.process(
-                user_text,
-                collaboration_mode=request_mode,
-                allowed_tools=allowed_tools,
-            ):
-                # Handle reasoning/thinking content
-                if chunk.reasoning_content:
-                    if not self._thinking_started:
-                        self._thinking_started = True
-                    self._thinking_buffer += chunk.reasoning_content
-                    if request_mode is not CollaborationMode.PLAN:
-                        streaming = chat.ensure_streaming()
-                        streaming.append_thinking(chunk.reasoning_content)
-                        chat.scroll_end(animate=False)
-                
-                # Handle main content
-                if chunk.content:
-                    response_content_buffer += chunk.content
-                    if not self._streaming_started:
-                        self._streaming_started = True
-                        status_bar.update_status("streaming")
-                        status_bar.update_operation("Planning..." if request_mode is CollaborationMode.PLAN else "Responding...")
-                    if request_mode is not CollaborationMode.PLAN:
-                        streaming = chat.ensure_streaming()
-                        streaming.append_content(chunk.content)
-                        chat.scroll_end(animate=False)
+            if as_subagent:
+                response_content_buffer = await self.agent.run_command_subagent(
+                    user_text,
+                    collaboration_mode=request_mode,
+                    allowed_tools=allowed_tools,
+                )
+                self._streaming_started = True
+                status_bar.update_status("streaming")
+                status_bar.update_operation("SubAgent complete")
+            else:
+                async for chunk in self.agent.process(
+                    user_text,
+                    collaboration_mode=request_mode,
+                    allowed_tools=allowed_tools,
+                ):
+                    # Handle reasoning/thinking content
+                    if chunk.reasoning_content:
+                        if not self._thinking_started:
+                            self._thinking_started = True
+                        self._thinking_buffer += chunk.reasoning_content
+                        if request_mode is not CollaborationMode.PLAN:
+                            streaming = chat.ensure_streaming()
+                            streaming.append_thinking(chunk.reasoning_content)
+                            chat.scroll_end(animate=False)
+
+                    # Handle main content
+                    if chunk.content:
+                        response_content_buffer += chunk.content
+                        if not self._streaming_started:
+                            self._streaming_started = True
+                            status_bar.update_status("streaming")
+                            status_bar.update_operation("Planning..." if request_mode is CollaborationMode.PLAN else "Responding...")
+                        if request_mode is not CollaborationMode.PLAN:
+                            streaming = chat.ensure_streaming()
+                            streaming.append_content(chunk.content)
+                            chat.scroll_end(animate=False)
             
             # Finalize
-            if request_mode is not CollaborationMode.PLAN:
+            if as_subagent:
+                self._full_response = response_content_buffer
+                if self._full_response:
+                    chat.add_message("assistant", self._full_response)
+            elif request_mode is not CollaborationMode.PLAN:
                 chat.finish_streaming()
             else:
                 self._full_response = self._normalize_plan_mode_response(response_content_buffer)
@@ -785,6 +800,7 @@ class CodeFlowApp(App):
         collaboration_mode: CollaborationMode | None = None,
         allowed_tools: set[str] | None = None,
         model: str | None = None,
+        as_subagent: bool = False,
     ):
         try:
             await self._submit_prompt_message(
@@ -792,6 +808,7 @@ class CodeFlowApp(App):
                 collaboration_mode=collaboration_mode,
                 allowed_tools=allowed_tools,
                 model=model,
+                as_subagent=as_subagent,
             )
         finally:
             self._is_running = False
@@ -802,6 +819,7 @@ class CodeFlowApp(App):
         collaboration_mode: CollaborationMode | None = None,
         allowed_tools: set[str] | None = None,
         model: str | None = None,
+        as_subagent: bool = False,
     ):
         """Schedule a prompt request without blocking Textual event handling."""
         if self._is_running:
@@ -817,6 +835,7 @@ class CodeFlowApp(App):
                 collaboration_mode=collaboration_mode,
                 allowed_tools=allowed_tools,
                 model=model,
+                as_subagent=as_subagent,
             )
         )
         self._current_request_task = task
@@ -913,6 +932,7 @@ class CodeFlowApp(App):
                 collaboration_mode=request_mode,
                 allowed_tools=allowed_tools,
                 model=model,
+                as_subagent=bool(payload.get("subagent")),
             )
             return
 

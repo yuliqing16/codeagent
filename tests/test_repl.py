@@ -3,6 +3,7 @@
 import pytest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
+from codeflow.commands.base import CommandAction
 from codeflow.repl import ReplRunner, C
 
 
@@ -254,6 +255,33 @@ class TestReplRunner:
         assert captured
         assert "Review the code" in captured[0][0]
         assert captured[0][3] == {"Read", "LS", "Glob", "Grep", "Diff", "RepoMap"}
+
+    @pytest.mark.asyncio
+    async def test_start_agent_turn_subagent_payload_runs_subagent(self, repl_runner):
+        repl_runner.agent.run_command_subagent = AsyncMock(return_value="subagent result")
+
+        async def fail_process(*args, **kwargs):
+            raise AssertionError("ordinary agent process should not run")
+            yield
+
+        repl_runner.agent.process = fail_process
+
+        await repl_runner._render_command_action(
+            CommandAction(
+                type="start_agent_turn",
+                payload={
+                    "prompt": "Inspect src/app.py",
+                    "allowed_tools": ["Read"],
+                    "subagent": True,
+                },
+            )
+        )
+
+        repl_runner.agent.run_command_subagent.assert_awaited_once_with(
+            "Inspect src/app.py",
+            collaboration_mode=None,
+            allowed_tools={"Read"},
+        )
 
     @pytest.mark.asyncio
     async def test_history_command_remains_repl_local(self, repl_runner):

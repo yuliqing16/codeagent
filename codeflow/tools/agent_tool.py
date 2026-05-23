@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import Optional
 
-from codeflow.agent.subagent import SubAgent, SubAgentConfig
+from codeflow.agent.subagent import SubAgentConfig
 from codeflow.tools.base import BaseTool
 
 
@@ -70,42 +70,72 @@ class AgentTool(BaseTool):
         )
         config = SubAgentConfig(
             system_prompt=system_prompt or default_prompt,
-            tools=tools if tools is not None else self._default_allowed_tools(allow_writes),
+            tools=self._allowed_tools_for_request(tools, allow_writes),
             max_turns=max_turns,
             timeout=timeout,
         )
         task_id = str(uuid.uuid4())[:8]
-        subagent = SubAgent(
-            task_id=task_id,
-            model_client=self._agent.model_client,
-            tool_registry=self._agent.tools,
+        return await self._agent.run_subagent_task(
+            task,
             config=config,
+            task_id=task_id,
+            stream=False,
         )
-        result = await subagent.run(task)
 
-        if not result.success:
-            return f"SubAgent failed: {result.error or 'unknown error'}"
+    def is_parallel_safe(self, args: dict | None = None) -> bool:
+        """Default read-only subagent dispatch can run with same-turn peers."""
+        args = args or {}
+        allow_writes = bool(args.get("allow_writes", False))
+        if allow_writes:
+            return False
 
-        bridge_summary = subagent.create_bridge_summary()
-        content = result.content
-        if len(content) > 2000:
-            content = content[:2000] + "... [truncated]"
+        requested_tools = args.get("tools")
+        if requested_tools is None:
+            return True
+        if not isinstance(requested_tools, list):
+            return False
 
-        return f"{bridge_summary}\n\n{content}"
+        allowed_tools = self._allowed_tools_for_request(
+            [str(name) for name in requested_tools],
+            allow_writes=False,
+        )
+        return len(allowed_tools) == len(requested_tools)
+
+    def _allowed_tools_for_request(
+        self,
+        requested_tools: Optional[list[str]],
+        allow_writes: bool,
+    ) -> list[str]:
+        if requested_tools is None:
+            return self._default_allowed_tools(allow_writes)
+
+        allowed: list[str] = []
+        seen: set[str] = set()
+        for raw_name in requested_tools:
+            name = str(raw_name)
+            if name in seen:
+                continue
+            if not self._is_allowed_subagent_tool(name, allow_writes):
+                continue
+            allowed.append(name)
+            seen.add(name)
+        return allowed
 
     def _default_allowed_tools(self, allow_writes: bool) -> list[str]:
         allowed: list[str] = []
         for name in self._agent.tools.list_names():
-            tool = self._agent.tools.get(name)
-            if tool is None:
-                continue
-            if allow_writes:
-                allowed.append(name)
-                continue
-            if getattr(tool, "mutates_files", False):
-                continue
-            if name == "Bash":
-                continue
-            if getattr(tool, "read_only", False) or name == "Verify":
+            if self._is_allowed_subagent_tool(name, allow_writes):
                 allowed.append(name)
         return allowed
+
+    def _is_allowed_subagent_tool(self, name: str, allow_writes: bool) -> bool:
+        tool = self._agent.tools.get(name)
+        if tool is None:
+            return False
+        if allow_writes:
+            return True
+        if getattr(tool, "mutates_files", False):
+            return False
+        if name == "Bash":
+            return False
+        return bool(getattr(tool, "read_only", False) or name == "Verify")

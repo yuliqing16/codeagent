@@ -1,4 +1,5 @@
 import pytest
+import asyncio
 from unittest.mock import MagicMock, AsyncMock
 from codeflow.agent.subagent import (
     SubAgent, SubAgentManager, SubAgentTask, SubAgentConfig, SubAgentResult
@@ -161,6 +162,81 @@ async def test_subagent_with_tool_call():
     
     assert result.success
     assert "Task done" in result.content
+
+
+@pytest.mark.asyncio
+async def test_subagent_serializes_mutating_tool_calls_from_same_model_turn():
+    """SubAgents preserve model order for stateful tool calls."""
+
+    class OrderedWriteTool(BaseTool):
+        name = "ordered_write"
+        description = "Mutating test tool"
+        parameters = {
+            "type": "object",
+            "properties": {
+                "label": {"type": "string"},
+                "delay": {"type": "number"},
+            },
+            "required": ["label"],
+        }
+        mutates_files = True
+
+        def __init__(self, events: list[str]):
+            self.events = events
+
+        async def execute(self, label: str, delay: float = 0.01) -> str:
+            self.events.append(f"start:{label}")
+            await asyncio.sleep(delay)
+            self.events.append(f"end:{label}")
+            return label
+
+    events: list[str] = []
+    registry = ToolRegistry()
+    registry.register(OrderedWriteTool(events))
+
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    call_count = 0
+
+    async def mock_stream(*args, **kwargs):
+        from codeflow.model.client import StreamChunk
+
+        nonlocal call_count
+        if call_count == 0:
+            call_count += 1
+            yield StreamChunk(
+                tool_calls=[
+                    {
+                        "id": "w1",
+                        "index": 0,
+                        "name": "ordered_write",
+                        "arguments": '{"label":"one","delay":0.05}',
+                    },
+                    {
+                        "id": "w2",
+                        "index": 1,
+                        "name": "ordered_write",
+                        "arguments": '{"label":"two","delay":0.01}',
+                    },
+                ],
+                finish_reason="tool_calls",
+            )
+        else:
+            yield StreamChunk(content="done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+    config = SubAgentConfig(system_prompt="Helper", tools=["ordered_write"])
+    subagent = SubAgent(
+        task_id="ordered-writes",
+        model_client=mock_client,
+        tool_registry=registry,
+        config=config,
+    )
+
+    result = await subagent.run("Write twice")
+
+    assert result.success
+    assert events == ["start:one", "end:one", "start:two", "end:two"]
 
 
 @pytest.mark.asyncio

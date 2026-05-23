@@ -135,7 +135,7 @@ Supported template substitutions:
 - `@relative/path`: inline a UTF-8 file from the project root
 - `` !`shell` ``: inline shell output from the project root with a short timeout
 
-`allowed-tools`, `mode`, and `model` are passed through to the agent turn. User commands load first, then project commands with the same name override them for that project.
+`allowed-tools`, `mode`, `model`, and `subagent` are passed through to the agent turn. With `subagent: true`, TUI, REPL, and headless mode run the rendered command prompt in an isolated SubAgent and store only the returned bridge summary/result in the parent conversation. User commands load first, then project commands with the same name override them for that project.
 
 ## Harness Commands
 

@@ -171,6 +171,7 @@ class HeadlessRunner:
                 collaboration_mode=mode,
                 allowed_tools=allowed_tools,
                 model=model,
+                as_subagent=bool(payload.get("subagent")),
             )
             if not result.success:
                 raise RuntimeError(result.error)
@@ -195,6 +196,7 @@ class HeadlessRunner:
         collaboration_mode: CollaborationMode | None = None,
         allowed_tools: set[str] | None = None,
         model: str | None = None,
+        as_subagent: bool = False,
     ) -> HeadlessResult:
         """Run a message through the agent and return the final response."""
         # Validate configuration
@@ -225,20 +227,29 @@ class HeadlessRunner:
         full_reasoning = ""
         
         try:
-            async for chunk in self.agent.process(
-                message,
-                collaboration_mode=collaboration_mode,
-                allowed_tools=allowed_tools,
-            ):
-                # Stream reasoning content
-                if chunk.reasoning_content:
-                    full_reasoning += chunk.reasoning_content
-                
-                # Stream main content
-                if chunk.content:
-                    full_content += chunk.content
-                    print(chunk.content, end="", flush=True)
-            
+            if as_subagent:
+                full_content = await self.agent.run_command_subagent(
+                    message,
+                    collaboration_mode=collaboration_mode,
+                    allowed_tools=allowed_tools,
+                )
+                if full_content:
+                    print(full_content, end="", flush=True)
+            else:
+                async for chunk in self.agent.process(
+                    message,
+                    collaboration_mode=collaboration_mode,
+                    allowed_tools=allowed_tools,
+                ):
+                    # Stream reasoning content
+                    if chunk.reasoning_content:
+                        full_reasoning += chunk.reasoning_content
+
+                    # Stream main content
+                    if chunk.content:
+                        full_content += chunk.content
+                        print(chunk.content, end="", flush=True)
+
             # Final newline after content
             if full_content:
                 print()  # Add final newline

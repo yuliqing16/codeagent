@@ -8,7 +8,7 @@ from codeflow.tools.registry import ToolRegistry
 from codeflow.agent.context import ContextManager
 from codeflow.agent.tool_execution import (
     aggregate_tool_call_chunks,
-    parse_tool_arguments,
+    run_tool_batch,
     run_tool,
 )
 
@@ -52,6 +52,7 @@ class SubAgent:
         on_stream: Optional[Callable[[str], None]] = None,
         on_tool_start: Optional[Callable[[str, dict, str], None]] = None,
         on_tool_end: Optional[Callable[[str, str, float, str], None]] = None,
+        context: Optional[ContextManager] = None,
     ):
         self.task_id = task_id
         self.model_client = model_client
@@ -61,7 +62,7 @@ class SubAgent:
         self.on_stream = on_stream
         self.on_tool_start = on_tool_start
         self.on_tool_end = on_tool_end
-        self.context = ContextManager()
+        self.context = context or ContextManager()
         self.context.system_layer.set_prompt(config.system_prompt)
         self._status = "pending"
 
@@ -190,19 +191,10 @@ class SubAgent:
                     else None
                 )
 
-                async def _run_one(tc):
-                    if self.on_progress:
-                        self.on_progress(self.task_id, f"tool: {tc['name']}")
-                    return await run_tool(
-                        tool_call=tc,
-                        tool_registry=self.tool_registry,
-                        allowed_tools=allowed,
-                        on_tool_start=self.on_tool_start,
-                        on_tool_end=self.on_tool_end,
-                        default_timeout_ms=300_000,
-                    )
-
-                results = await asyncio.gather(*[_run_one(tc) for tc in ordered_tool_calls])
+                results = await self._execute_tool_batch(
+                    ordered_tool_calls,
+                    allowed_tools=allowed,
+                )
                 for tc, result in zip(ordered_tool_calls, results):
                     self.context.add_message(role="tool", content=result, tool_call_id=tc["id"])
                 continue
@@ -216,20 +208,42 @@ class SubAgent:
         self._status = "max_turns_reached"
         return SubAgentResult(task_id=self.task_id, content="", success=False, error="Max turns reached")
     
-    async def _execute_tool(self, tool_call: dict) -> str:
+    async def _execute_tool(
+        self,
+        tool_call: dict,
+        allowed_tools: Optional[set[str]] = None,
+    ) -> str:
         """Execute a tool call via the shared helper (kept for back-compat)."""
-        allowed = (
-            set(self.config.tools)
-            if self.config.tools is not None
-            else None
-        )
+        if allowed_tools is None and self.config.tools is not None:
+            allowed_tools = set(self.config.tools)
         return await run_tool(
             tool_call=tool_call,
             tool_registry=self.tool_registry,
-            allowed_tools=allowed,
+            allowed_tools=allowed_tools,
             on_tool_start=self.on_tool_start,
             on_tool_end=self.on_tool_end,
             default_timeout_ms=300_000,
+        )
+
+    async def _execute_tool_batch(
+        self,
+        tool_calls: list[dict],
+        allowed_tools: Optional[set[str]] = None,
+    ) -> list[str]:
+        """Execute tool calls with the shared Agent/SubAgent policy."""
+
+        async def execute_with_progress(tool_call: dict) -> str:
+            if self.on_progress:
+                self.on_progress(self.task_id, f"tool: {tool_call['name']}")
+            return await self._execute_tool(
+                tool_call,
+                allowed_tools=allowed_tools,
+            )
+
+        return await run_tool_batch(
+            tool_calls=tool_calls,
+            tool_registry=self.tool_registry,
+            execute_tool=execute_with_progress,
         )
 
 

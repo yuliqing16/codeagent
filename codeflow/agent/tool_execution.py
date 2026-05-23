@@ -123,3 +123,49 @@ async def run_tool(
             debug.log_error(exc, f"Error in on_tool_end callback for {name}")
 
     return result
+
+
+async def run_tool_batch(
+    *,
+    tool_calls: list[dict],
+    tool_registry: ToolRegistry,
+    execute_tool: Callable[[dict], Awaitable[str]],
+) -> list[str]:
+    """Execute a model tool-call batch with shared concurrency policy.
+
+    Calls are parallel only when the target tool accepts the parsed arguments as
+    parallel-safe. Everything else is flushed and executed in model order.
+    """
+    results: list[str] = [""] * len(tool_calls)
+    parallel_group: list[tuple[int, dict]] = []
+
+    async def flush_parallel_group() -> None:
+        nonlocal parallel_group
+        if not parallel_group:
+            return
+        group = parallel_group
+        parallel_group = []
+        group_results = await asyncio.gather(
+            *(execute_tool(tc) for _, tc in group)
+        )
+        for (index, _), result in zip(group, group_results):
+            results[index] = result
+
+    for index, tc in enumerate(tool_calls):
+        name = tc.get("name") or ""
+        tool = tool_registry.get(name)
+        args, parse_error = parse_tool_arguments(name, tc.get("arguments"))
+        is_parallel_safe = bool(
+            tool
+            and parse_error is None
+            and tool.is_parallel_safe(args)
+        )
+        if is_parallel_safe:
+            parallel_group.append((index, tc))
+            continue
+
+        await flush_parallel_group()
+        results[index] = await execute_tool(tc)
+
+    await flush_parallel_group()
+    return results

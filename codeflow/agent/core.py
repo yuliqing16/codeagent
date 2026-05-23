@@ -1,8 +1,9 @@
 """Agent core - main orchestration logic"""
 
+import copy
 import json
 import time
-import asyncio
+import uuid
 from typing import AsyncIterator, Optional, Callable
 from codeflow.agent.context import ContextManager
 from codeflow.model.client import OpenAIClient, StreamChunk
@@ -10,9 +11,11 @@ from codeflow.tools.registry import ToolRegistry
 from codeflow.skills.base import Skill
 from codeflow.skills.loader import SkillLoader
 from codeflow.agent.subagent import SubAgent, SubAgentConfig
+from codeflow.project_context import load_project_docs_for_path
 from codeflow.agent.tool_execution import (
     aggregate_tool_call_chunks,
     parse_tool_arguments,
+    run_tool_batch,
     run_tool,
 )
 from codeflow.collaboration import (
@@ -304,39 +307,14 @@ class Agent:
         processes are executed in model order so stateful side effects remain
         predictable.
         """
-        results: list[str] = [""] * len(tool_calls)
-        read_only_group: list[tuple[int, dict]] = []
-
-        async def flush_read_only_group() -> None:
-            nonlocal read_only_group
-            if not read_only_group:
-                return
-            group = read_only_group
-            read_only_group = []
-            group_results = await asyncio.gather(
-                *(
-                    self._execute_tool(tc, allowed_tools=allowed_tools)
-                    for _, tc in group
-                )
-            )
-            for (index, _), result in zip(group, group_results):
-                results[index] = result
-
-        for index, tc in enumerate(tool_calls):
-            tool = self.tools.get(tc.get("name") or "")
-            is_parallel_safe = bool(tool and getattr(tool, "read_only", False))
-            if is_parallel_safe:
-                read_only_group.append((index, tc))
-                continue
-
-            await flush_read_only_group()
-            results[index] = await self._execute_tool(
+        return await run_tool_batch(
+            tool_calls=tool_calls,
+            tool_registry=self.tools,
+            execute_tool=lambda tc: self._execute_tool(
                 tc,
                 allowed_tools=allowed_tools,
-            )
-
-        await flush_read_only_group()
-        return results
+            ),
+        )
 
     def _record_tool_fact(self, tool_call: dict, result: str) -> None:
         """Keep compact state facts outside lossy chat summarization."""
@@ -353,6 +331,139 @@ class Agent:
             first = result.splitlines()[0] if result else "Verification: unknown"
             command = args.get("command") or "auto"
             self.context.record_fact("verification", str(command), first.replace("Verification: ", ""))
+
+    def _create_subagent_context(self) -> ContextManager:
+        """Create an isolated context seeded with stable project state."""
+        sub_context = ContextManager(
+            max_tokens=self.context.max_tokens,
+            compress_threshold=self.context.compress_threshold,
+            warn_threshold=self.context.warn_threshold,
+            prune_protect_tokens=self.context.prune_protect_tokens,
+            prune_minimum_tokens=self.context.prune_minimum_tokens,
+        )
+        for name, content in self.context.project_docs_layer.docs.items():
+            sub_context.add_project_doc(name, content)
+        for tag, content in getattr(self.context, "_system_overlays", []):
+            sub_context.add_system_overlay(content, tag=tag)
+        return sub_context
+
+    def _create_subagent_tool_registry(self, sub_context: ContextManager) -> ToolRegistry:
+        """Clone tool objects whose context loader must point at the subagent."""
+        registry = ToolRegistry()
+        for name in self.tools.list_names():
+            tool = self.tools.get(name)
+            if tool is None:
+                continue
+            cloned_tool = copy.copy(tool)
+            if hasattr(cloned_tool, "project_context_loader"):
+                workspace_root = getattr(cloned_tool, "workspace_root", None)
+
+                def load_for_subagent(path, root=workspace_root):
+                    load_project_docs_for_path(
+                        sub_context,
+                        path,
+                        workspace_root=root,
+                    )
+
+                cloned_tool.project_context_loader = load_for_subagent
+            registry.register(cloned_tool)
+        return registry
+
+    async def _run_subagent(
+        self,
+        input_text: str,
+        config: SubAgentConfig,
+        task_id: str,
+        stream: bool = False,
+    ) -> tuple[SubAgent, object]:
+        sub_context = self._create_subagent_context()
+        subagent = SubAgent(
+            task_id=task_id,
+            model_client=self.model_client,
+            tool_registry=self._create_subagent_tool_registry(sub_context),
+            config=config,
+            on_progress=self.on_subagent,
+            on_stream=self.on_stream if stream else None,
+            on_tool_start=self.on_tool_start,
+            on_tool_end=self.on_tool_end,
+            context=sub_context,
+        )
+        result = await subagent.run(input_text)
+        return subagent, result
+
+    async def run_subagent_task(
+        self,
+        input_text: str,
+        config: SubAgentConfig,
+        task_id: str,
+        stream: bool = False,
+        record_parent_messages: bool = False,
+    ) -> str:
+        """Run an isolated subagent and return a bridge summary for the parent."""
+        subagent, result = await self._run_subagent(
+            input_text=input_text,
+            config=config,
+            task_id=task_id,
+            stream=stream,
+        )
+
+        if not result.success:
+            content = f"SubAgent failed: {result.error or 'unknown error'}"
+        else:
+            bridge_summary = subagent.create_bridge_summary()
+            result_content = result.content
+            if len(result_content) > 2000:
+                result_content = result_content[:2000] + "... [truncated]"
+            content = f"{bridge_summary}\n\n{result_content}"
+
+        if record_parent_messages:
+            self.context.add_message("user", input_text)
+            self.context.add_message("assistant", content)
+            self.context.record_response_length(
+                len(self.context.system_layer._encoder.encode(content))
+            )
+
+        return content
+
+    async def run_command_subagent(
+        self,
+        input_text: str,
+        allowed_tools: Optional[set[str]] = None,
+        collaboration_mode: Optional[CollaborationMode] = None,
+        model: Optional[str] = None,
+    ) -> str:
+        del model
+        request_mode = collaboration_mode or self.collaboration_mode
+        mode_allowed_tools = get_mode_allowed_tools(
+            request_mode,
+            self.tools.list_names(),
+        )
+        if mode_allowed_tools is None:
+            subagent_tools = None if allowed_tools is None else set(allowed_tools)
+        elif allowed_tools is None:
+            subagent_tools = set(mode_allowed_tools)
+        else:
+            subagent_tools = set(allowed_tools) & set(mode_allowed_tools)
+
+        default_prompt = (
+            "You are a focused coding assistant running as an isolated subagent. "
+            "Complete the assigned task efficiently. "
+            "Use available tools as needed. "
+            "Return a clear summary of what you did."
+        )
+        mode_prompts = get_mode_system_prompts(request_mode)
+        system_prompt = "\n\n".join([default_prompt, *mode_prompts])
+        config = SubAgentConfig(
+            system_prompt=system_prompt,
+            tools=sorted(subagent_tools) if subagent_tools is not None else None,
+        )
+        return await self.run_subagent_task(
+            input_text,
+            config=config,
+            task_id=f"command-{str(uuid.uuid4())[:8]}",
+            stream=False,
+            record_parent_messages=True,
+        )
     
     async def run_task(
         self,
@@ -389,19 +500,13 @@ class Agent:
                 max_turns=skill.config.max_turns,
                 timeout=skill.config.timeout,
             )
-            
-            subagent = SubAgent(
-                task_id=f"skill-{skill_name}",
-                model_client=self.model_client,
-                tool_registry=self.tools,
+
+            subagent, result = await self._run_subagent(
+                input_text=input_text,
                 config=config,
-                on_progress=self.on_subagent,
-                on_stream=self.on_stream,
-                on_tool_start=self.on_tool_start,
-                on_tool_end=self.on_tool_end,
+                task_id=f"skill-{skill_name}",
+                stream=True,
             )
-            
-            result = await subagent.run(input_text)
 
             # Record stats using the subagent's own context counts so the
             # numbers reflect what the subagent actually sent / received.

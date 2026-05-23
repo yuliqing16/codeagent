@@ -258,6 +258,7 @@ class ReplRunner:
                     collaboration_mode=mode,
                     allowed_tools=allowed_tools,
                     model=model,
+                    as_subagent=bool(payload.get("subagent")),
                 )
         elif action.type == "set_mode":
             mode_value = str(payload.get("mode", ""))
@@ -335,6 +336,7 @@ class ReplRunner:
         collaboration_mode: Optional[CollaborationMode] = None,
         allowed_tools: Optional[set[str]] = None,
         model: Optional[str] = None,
+        as_subagent: bool = False,
     ):
         """Process a user message through the agent."""
         # Validate configuration
@@ -361,30 +363,42 @@ class ReplRunner:
         print(f"  {C.GRAY}Thinking...{C.RESET}", end="", flush=True)
 
         try:
-            async for chunk in self.agent.process(
-                text,
-                collaboration_mode=collaboration_mode,
-                allowed_tools=allowed_tools,
-            ):
-                # Stream reasoning/thinking content
-                if chunk.reasoning_content:
-                    if not self._thinking_printed:
-                        self._thinking_printed = True
-                        # Clear "Thinking..." and start thinking block
-                        print(f"\r{' ' * 30}\r", end="", flush=True)
-                        print(f"  {C.GRAY}╲ Thinking:{C.RESET}")
-                    for line in chunk.reasoning_content.split("\n"):
-                        print(f"  {C.GRAY}│ {line}{C.RESET}", flush=True)
-
-                # Stream main content
-                if chunk.content:
-                    # Clear "Thinking..." if still showing
-                    if not self._thinking_printed and not self._thinking_started:
-                        print(f"\r{' ' * 30}\r", end="", flush=True)
+            if as_subagent:
+                full_content = await self.agent.run_command_subagent(
+                    text,
+                    collaboration_mode=collaboration_mode,
+                    allowed_tools=allowed_tools,
+                )
+                if full_content:
+                    print(f"\r{' ' * 30}\r", end="", flush=True)
                     self._print_assistant_header()
-                    full_content += chunk.content
-                    sys.stdout.write(chunk.content)
+                    sys.stdout.write(full_content)
                     sys.stdout.flush()
+            else:
+                async for chunk in self.agent.process(
+                    text,
+                    collaboration_mode=collaboration_mode,
+                    allowed_tools=allowed_tools,
+                ):
+                    # Stream reasoning/thinking content
+                    if chunk.reasoning_content:
+                        if not self._thinking_printed:
+                            self._thinking_printed = True
+                            # Clear "Thinking..." and start thinking block
+                            print(f"\r{' ' * 30}\r", end="", flush=True)
+                            print(f"  {C.GRAY}╲ Thinking:{C.RESET}")
+                        for line in chunk.reasoning_content.split("\n"):
+                            print(f"  {C.GRAY}│ {line}{C.RESET}", flush=True)
+
+                    # Stream main content
+                    if chunk.content:
+                        # Clear "Thinking..." if still showing
+                        if not self._thinking_printed and not self._thinking_started:
+                            print(f"\r{' ' * 30}\r", end="", flush=True)
+                        self._print_assistant_header()
+                        full_content += chunk.content
+                        sys.stdout.write(chunk.content)
+                        sys.stdout.flush()
 
             # Clear "Thinking..." if nothing was streamed (shouldn't happen, but safe)
             if not self._thinking_printed and not self._thinking_started:
