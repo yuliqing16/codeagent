@@ -13,6 +13,7 @@ from codeflow.model.client import OpenAIClient
 from codeflow.project_context import load_project_docs_for_path, load_project_docs_into_context
 from codeflow.skills.loader import SkillLoader
 from codeflow.tools.file_ops import (
+    BaselineTracker,
     DiffTool,
     EditTool,
     LSTool,
@@ -42,6 +43,7 @@ class RuntimeComponents:
     tools: ToolRegistry
     skills: SkillLoader
     agent: Agent
+    baseline: BaselineTracker
 
 
 def _number(value, default):
@@ -115,6 +117,7 @@ def build_runtime(
     tools = ToolRegistry()
     read_tracker: set[str] = set()
     read_mtimes: dict[str, float] = {}
+    baseline = BaselineTracker()
     bg_manager = BackgroundTaskManager()
     verification_status = VerificationStatus()
 
@@ -124,6 +127,7 @@ def build_runtime(
             read_tracker=read_tracker,
             read_mtimes=read_mtimes,
             project_context_loader=load_project_context_for_path,
+            baseline=baseline,
         )
     )
     tools.register(
@@ -132,6 +136,7 @@ def build_runtime(
             read_tracker=read_tracker,
             read_mtimes=read_mtimes,
             project_context_loader=load_project_context_for_path,
+            baseline=baseline,
         )
     )
     tools.register(
@@ -140,6 +145,7 @@ def build_runtime(
             read_tracker=read_tracker,
             read_mtimes=read_mtimes,
             project_context_loader=load_project_context_for_path,
+            baseline=baseline,
         )
     )
     tools.register(
@@ -148,6 +154,7 @@ def build_runtime(
             read_tracker=read_tracker,
             read_mtimes=read_mtimes,
             project_context_loader=load_project_context_for_path,
+            baseline=baseline,
         )
     )
     tools.register(
@@ -177,9 +184,9 @@ def build_runtime(
             project_context_loader=load_project_context_for_path,
         )
     )
-    tools.register(DiffTool(workspace_root=workspace_root))
-    tools.register(RevertTool(workspace_root=workspace_root))
-    tools.register(PatchApplyTool(workspace_root=workspace_root))
+    tools.register(DiffTool(workspace_root=workspace_root, baseline=baseline))
+    tools.register(RevertTool(workspace_root=workspace_root, baseline=baseline))
+    tools.register(PatchApplyTool(workspace_root=workspace_root, baseline=baseline))
     tools.register(FormatTool(workspace_root=workspace_root))
     tools.register(RepoMapTool(workspace_root=workspace_root))
     tools.register(
@@ -218,4 +225,10 @@ def build_runtime(
     tools.register(ExitPlanModeTool(agent))
     load_project_docs_into_context(agent.context, cwd=str(workspace_root))
 
-    return RuntimeComponents(model_client=model_client, tools=tools, skills=skills, agent=agent)
+    return RuntimeComponents(
+        model_client=model_client,
+        tools=tools,
+        skills=skills,
+        agent=agent,
+        baseline=baseline,
+    )

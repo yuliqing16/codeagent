@@ -340,7 +340,18 @@ def _expand_env_vars(value):
     """Recursively expand ${VAR} environment variables"""
     if isinstance(value, str):
         pattern = r'\$\{([^}]+)\}'
-        return re.sub(pattern, lambda m: os.environ.get(m.group(1), ""), value)
+        def _replace(m):
+            var_name = m.group(1)
+            env_value = os.environ.get(var_name)
+            if env_value is None:
+                import warnings
+                warnings.warn(
+                    f"Environment variable ${{{var_name}}} is not set, using empty string",
+                    stacklevel=2,
+                )
+                return ""
+            return env_value
+        return re.sub(pattern, _replace, value)
     elif isinstance(value, dict):
         return {k: _expand_env_vars(v) for k, v in value.items()}
     elif isinstance(value, list):

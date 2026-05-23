@@ -55,6 +55,9 @@ def test_build_runtime_registers_expected_tools_and_shared_tracker(tmp_path: Pat
     read_tool = runtime.tools.get("Read")
     write_tool = runtime.tools.get("Write")
     assert read_tool.read_tracker is write_tool.read_tracker
+    assert runtime.baseline is read_tool.baseline
+    assert runtime.baseline is write_tool.baseline
+    assert runtime.baseline is runtime.tools.get("Diff").baseline
 
 
 def test_build_runtime_loads_project_agents_doc(tmp_path: Path):

@@ -159,7 +159,7 @@ class Agent:
                 self.tools.list_names(),
             )
             if mode_allowed_tools is None:
-                allowed_tool_names = allowed_tool_names
+                pass
             elif allowed_tool_names is None:
                 allowed_tool_names = set(mode_allowed_tools)
             else:

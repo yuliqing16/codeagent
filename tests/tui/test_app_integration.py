@@ -144,6 +144,18 @@ class TestAppStartup:
                 assert write_tool is not None
                 assert read_tool.read_tracker is write_tool.read_tracker
 
+    @pytest.mark.asyncio
+    async def test_app_awaits_cleanup_on_unmount(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            cleanup = AsyncMock()
+            app._cleanup = cleanup
+
+            async with app.run_test() as pilot:
+                assert app.is_running
+
+            cleanup.assert_awaited_once()
+
     def test_app_uses_model_specific_context_limit(self, mock_settings):
         """Agent context budget should be initialized from selected model limit"""
         mock_settings.model.current_model = "gpt-4"

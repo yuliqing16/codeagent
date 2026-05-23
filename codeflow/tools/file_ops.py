@@ -15,30 +15,51 @@ DEFAULT_READ_LIMIT = 2000
 MAX_LINE_LENGTH = 2000
 BINARY_SNIFF_BYTES = 8192
 ProjectContextLoader = Callable[[Path], None]
-_BASELINE_CONTENTS: dict[str, str | None] = {}
 
 
-def _capture_baseline(path: Path) -> None:
-    key = str(path.resolve())
-    if key in _BASELINE_CONTENTS:
-        return
-    try:
-        if path.exists() and path.is_file() and not _looks_binary(path):
-            _BASELINE_CONTENTS[key] = path.read_text(encoding="utf-8")
-        else:
-            _BASELINE_CONTENTS[key] = None
-    except (OSError, UnicodeDecodeError):
-        _BASELINE_CONTENTS[key] = None
+class BaselineTracker:
+    """Tracks first-observed file contents for diff/revert. Instance-scoped."""
+
+    def __init__(self) -> None:
+        self._contents: dict[str, str | None] = {}
+
+    def capture(self, path: Path) -> None:
+        key = str(path.resolve())
+        if key in self._contents:
+            return
+        try:
+            if path.exists() and path.is_file() and not _looks_binary(path):
+                self._contents[key] = path.read_text(encoding="utf-8")
+            else:
+                self._contents[key] = None
+        except (OSError, UnicodeDecodeError):
+            self._contents[key] = None
+
+    def get(self, key: str) -> str | None:
+        return self._contents.get(key)
+
+    def has(self, key: str) -> bool:
+        return key in self._contents
+
+    def keys(self) -> list[str]:
+        return list(self._contents.keys())
+
+    def clear(self) -> None:
+        self._contents.clear()
 
 
-def get_file_change_status(path: str | Path) -> str:
+_DEFAULT_BASELINE = BaselineTracker()
+
+
+def get_file_change_status(path: str | Path, baseline: BaselineTracker | None = None) -> str:
     """Return a simple change status relative to CodeFlow's baseline snapshot."""
     resolved = Path(path).resolve(strict=False)
     key = str(resolved)
-    if key not in _BASELINE_CONTENTS:
+    tracker = baseline or _DEFAULT_BASELINE
+    if not tracker.has(key):
         return "untracked"
-    baseline = _BASELINE_CONTENTS[key]
-    if baseline is None:
+    baseline_content = tracker.get(key)
+    if baseline_content is None:
         return "created" if resolved.exists() else "unchanged"
     if not resolved.exists():
         return "deleted"
@@ -46,7 +67,7 @@ def get_file_change_status(path: str | Path) -> str:
         current = resolved.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return "unknown"
-    return "changed" if current != baseline else "unchanged"
+    return "changed" if current != baseline_content else "unchanged"
 
 
 def _short_workspace_path(path: Path, workspace_root: Optional[Path]) -> str:
@@ -124,11 +145,11 @@ Usage:
                 "description": "The absolute path to the file to read"
             },
             "offset": {
-                "type": "number",
+                "type": "integer",
                 "description": "The 1-based line number to start reading from"
             },
             "limit": {
-                "type": "number",
+                "type": "integer",
                 "description": "The number of lines to read"
             }
         },
@@ -142,14 +163,13 @@ Usage:
         read_tracker: Optional[set[str]] = None,
         read_mtimes: Optional[dict[str, float]] = None,
         project_context_loader: Optional[ProjectContextLoader] = None,
+        baseline: Optional[BaselineTracker] = None,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
-        # Tracks the mtime observed when the file was last read so that
-        # downstream Write/Edit tools can detect external modifications
-        # before overwriting user changes.
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
+        self.baseline = baseline or _DEFAULT_BASELINE
 
     async def execute(
         self,
@@ -199,7 +219,7 @@ Usage:
             selected_lines = selected_lines[:effective_limit]
 
             resolved_str = str(resolved_path.resolve())
-            _capture_baseline(resolved_path)
+            self.baseline.capture(resolved_path)
             self.read_tracker.add(resolved_str)
             try:
                 self.read_mtimes[resolved_str] = resolved_path.stat().st_mtime
@@ -264,11 +284,13 @@ Usage:
         read_tracker: Optional[set[str]] = None,
         read_mtimes: Optional[dict[str, float]] = None,
         project_context_loader: Optional[ProjectContextLoader] = None,
+        baseline: Optional[BaselineTracker] = None,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
+        self.baseline = baseline or _DEFAULT_BASELINE
 
     async def execute(self, file_path: str, content: str) -> str:
         resolved_path, error = _resolve_workspace_path(file_path, self.workspace_root)
@@ -281,7 +303,7 @@ Usage:
         try:
             resolved_str = str(resolved_path.resolve())
             exists = resolved_path.exists()
-            _capture_baseline(resolved_path)
+            self.baseline.capture(resolved_path)
             if exists and resolved_str not in self.read_tracker:
                 return f"Error: Use the Read tool first before writing existing file: {file_path}"
 
@@ -413,11 +435,13 @@ Usage:
         read_tracker: Optional[set[str]] = None,
         read_mtimes: Optional[dict[str, float]] = None,
         project_context_loader: Optional[ProjectContextLoader] = None,
+        baseline: Optional[BaselineTracker] = None,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
+        self.baseline = baseline or _DEFAULT_BASELINE
 
     async def execute(
         self,
@@ -440,7 +464,7 @@ Usage:
                 return f"Error: Not a file: {file_path}"
 
             resolved_str = str(resolved_path.resolve())
-            _capture_baseline(resolved_path)
+            self.baseline.capture(resolved_path)
             if resolved_str not in self.read_tracker:
                 return f"Error: Use the Read tool first before editing: {file_path}"
 
@@ -538,11 +562,13 @@ Usage:
         read_tracker: Optional[set[str]] = None,
         read_mtimes: Optional[dict[str, float]] = None,
         project_context_loader: Optional[ProjectContextLoader] = None,
+        baseline: Optional[BaselineTracker] = None,
     ):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
+        self.baseline = baseline or _DEFAULT_BASELINE
 
     async def execute(self, file_path: str, edits: list[dict]) -> str:
         resolved_path, error = _resolve_workspace_path(file_path, self.workspace_root)
@@ -562,7 +588,7 @@ Usage:
                 return f"Error: Not a file: {file_path}"
 
             resolved_str = str(resolved_path.resolve())
-            _capture_baseline(resolved_path)
+            self.baseline.capture(resolved_path)
             if resolved_str not in self.read_tracker:
                 return f"Error: Use the Read tool first before editing: {file_path}"
 
@@ -640,8 +666,9 @@ class DiffTool(BaseTool):
         "additionalProperties": False,
     }
 
-    def __init__(self, workspace_root: Optional[Path | str] = None):
+    def __init__(self, workspace_root: Optional[Path | str] = None, baseline: Optional[BaselineTracker] = None):
         self.workspace_root = _normalize_workspace_root(workspace_root)
+        self.baseline = baseline or _DEFAULT_BASELINE
 
     async def execute(self, file_path: Optional[str] = None) -> str:
         paths: list[Path] = []
@@ -653,7 +680,7 @@ class DiffTool(BaseTool):
                 return f"Error: Invalid path: {file_path}"
             paths = [resolved_path]
         else:
-            for key in _BASELINE_CONTENTS:
+            for key in self.baseline.keys():
                 path = Path(key)
                 if self.workspace_root is not None:
                     try:
@@ -665,9 +692,9 @@ class DiffTool(BaseTool):
         chunks: list[str] = []
         for path in paths:
             key = str(path.resolve())
-            if key not in _BASELINE_CONTENTS:
-                _capture_baseline(path)
-            baseline = _BASELINE_CONTENTS.get(key)
+            if not self.baseline.has(key):
+                self.baseline.capture(path)
+            baseline_content = self.baseline.get(key)
             current = None
             try:
                 if path.exists() and path.is_file():
@@ -676,10 +703,10 @@ class DiffTool(BaseTool):
                 chunks.append(f"Error reading {path}: {exc}")
                 continue
 
-            if baseline == current:
+            if baseline_content == current:
                 continue
             rel = _short_workspace_path(path, self.workspace_root)
-            before = [] if baseline is None else baseline.splitlines(keepends=True)
+            before = [] if baseline_content is None else baseline_content.splitlines(keepends=True)
             after = [] if current is None else current.splitlines(keepends=True)
             chunks.extend(
                 difflib.unified_diff(
@@ -712,8 +739,9 @@ class RevertTool(BaseTool):
         "additionalProperties": False,
     }
 
-    def __init__(self, workspace_root: Optional[Path | str] = None):
+    def __init__(self, workspace_root: Optional[Path | str] = None, baseline: Optional[BaselineTracker] = None):
         self.workspace_root = _normalize_workspace_root(workspace_root)
+        self.baseline = baseline or _DEFAULT_BASELINE
 
     async def execute(self, file_path: str) -> str:
         resolved_path, error = _resolve_workspace_path(file_path, self.workspace_root)
@@ -722,16 +750,16 @@ class RevertTool(BaseTool):
         if resolved_path is None:
             return f"Error: Invalid path: {file_path}"
         key = str(resolved_path.resolve())
-        if key not in _BASELINE_CONTENTS:
+        if not self.baseline.has(key):
             return f"Error: No CodeFlow snapshot recorded for {file_path}"
-        baseline = _BASELINE_CONTENTS[key]
+        baseline_content = self.baseline.get(key)
         try:
-            if baseline is None:
+            if baseline_content is None:
                 if resolved_path.exists():
                     resolved_path.unlink()
                 return f"Reverted {resolved_path} by deleting file created during this session"
             resolved_path.parent.mkdir(parents=True, exist_ok=True)
-            resolved_path.write_text(baseline, encoding="utf-8")
+            resolved_path.write_text(baseline_content, encoding="utf-8")
             return f"Reverted {resolved_path}"
         except OSError as exc:
             return f"Error reverting file: {exc}"
@@ -755,8 +783,9 @@ class PatchApplyTool(BaseTool):
         "additionalProperties": False,
     }
 
-    def __init__(self, workspace_root: Optional[Path | str] = None):
+    def __init__(self, workspace_root: Optional[Path | str] = None, baseline: Optional[BaselineTracker] = None):
         self.workspace_root = _normalize_workspace_root(workspace_root)
+        self.baseline = baseline or _DEFAULT_BASELINE
 
     async def execute(self, patch: str) -> str:
         try:
@@ -772,7 +801,7 @@ class PatchApplyTool(BaseTool):
                     path.relative_to(self.workspace_root)
                 except ValueError:
                     return f"Error: Patch path is outside the workspace: {relative_path}"
-                _capture_baseline(path)
+                self.baseline.capture(path)
                 original = path.read_text(encoding="utf-8") if path.exists() else ""
                 updated[path] = _apply_hunks(original, hunks)
             for path, content in updated.items():

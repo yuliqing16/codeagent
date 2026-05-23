@@ -98,17 +98,20 @@ Output format:
     def _is_blocked(self, command: str) -> bool:
         normalized = re.sub(r"\s+", " ", command.strip().lower())
         blocked_patterns = [
-            r"(^|;|&&|\||\|)\s*rm\s+(-[a-zA-Z]*f[a-zA-Z]*\s+|--no-preserve-root\s+).*/(\s|$)",
+            r"(^|;|&&|\||\|)\s*rm\s+[^|;&]*\s+/\s*$",
+            r"(^|;|&&|\||\|)\s*rm\s+-rf\s+/(\s|$)",
             r"(^|;|&&|\||\|)\s*rm\s+-rf\s+\*(\s|$)",
             r"(^|;|&&|\||\|)\s*mkfs(\.| |\s|$)",
             r"(^|;|&&|\||\|)\s*dd\s+(if|of)=/dev/zero(\s|$)",
-            r"(^|;|&&|\||\|)\s*chmod\s+(-[a-zA-Z]*\s+)?(000|777)\s+/( |\s*$)",
+            r"(^|;|&&|\||\|)\s*chmod\s+(-[a-zA-Z]*\s+)?(000|777)\s+/(\s|$)",
             r"(^|;|&&|\||\|)\s*(sudo|doas)\s+rm\s+-rf\s+/",
             r"(^|;|&&|\||\|)\s*bash\s+-c\s+.*rm\s+-rf",
         ]
-        return any(re.search(pattern, normalized) for pattern in blocked_patterns) or any(
-            blocked.lower() in normalized for blocked in self.blocked_commands
-        )
+        if any(re.search(pattern, normalized) for pattern in blocked_patterns):
+            return True
+        if any(blocked.lower() in normalized for blocked in self.blocked_commands):
+            return True
+        return False
 
     def _resolve_workdir(self, workdir: Optional[str]) -> tuple[Optional[Path], Optional[str]]:
         if workdir is None:

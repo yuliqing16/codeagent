@@ -313,7 +313,7 @@ class MonitorCommand(BaseCommand):
             if not ctx.args:
                 return CommandResult(success=True, message="Usage: /stop <task_id> [SIGTERM|SIGINT|SIGKILL]")
             signal = ctx.args[1] if len(ctx.args) >= 2 else "SIGTERM"
-            result = await tool.execute(action="stop", task_id=ctx.args[0], signal=signal)
+            result = await tool.execute(action="stop", task_id=ctx.args[0], sig=signal)
             return CommandResult(success=not result.startswith("Error:"), message=result)
         if not ctx.args:
             return CommandResult(
@@ -332,7 +332,7 @@ class MonitorCommand(BaseCommand):
             if len(ctx.args) < 2:
                 return CommandResult(success=True, message="Usage: /monitor stop <task_id> [SIGTERM|SIGINT|SIGKILL]")
             signal = ctx.args[2] if len(ctx.args) >= 3 else "SIGTERM"
-            result = await tool.execute(action="stop", task_id=ctx.args[1], signal=signal)
+            result = await tool.execute(action="stop", task_id=ctx.args[1], sig=signal)
         else:
             return CommandResult(success=True, message=f"Unknown monitor action: {action}")
         return CommandResult(success=not result.startswith("Error:"), message=result)
@@ -507,7 +507,17 @@ class MentionCommand(BaseCommand):
             return [path]
         if path.is_dir():
             results = []
+            seen_realpaths: set[str] = set()
             for child in sorted(path.rglob("*")):
+                try:
+                    real = str(child.resolve())
+                except OSError:
+                    continue
+                if real in seen_realpaths:
+                    continue
+                seen_realpaths.add(real)
+                if child.is_symlink():
+                    continue
                 if child.is_file() and not any(part.startswith(".") for part in child.relative_to(path).parts):
                     results.append(child)
                     if len(results) >= self.MAX_FILES:
@@ -538,7 +548,14 @@ class CompressCommand(BaseCommand):
             )
         
         try:
-            summary = await context.auto_compress(client)
+            settings = ctx.app.settings
+            max_retries = getattr(getattr(settings, "agent", None), "compress_max_retries", 3)
+            add_continue = getattr(getattr(settings, "agent", None), "compress_add_continue", True)
+            summary = await context.auto_compress(
+                client,
+                max_retries=max_retries,
+                add_continue_prompt=add_continue,
+            )
             if not summary:
                 return CommandResult(
                     success=True,

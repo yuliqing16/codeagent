@@ -195,6 +195,7 @@ class CodeFlowApp(App):
         self.model_client = runtime.model_client
         self.tools = runtime.tools
         self.agent = runtime.agent
+        self.baseline = runtime.baseline
         self.command_ui = "tui"
         self._pending_command: tuple[object, str] | None = None
         self._init_commands()
@@ -600,6 +601,7 @@ class CodeFlowApp(App):
                     collaboration_mode=self.collaboration_mode,
                     running_tools=running_tools,
                     verification_status=getattr(self.agent, "verification_status", None),
+                    baseline=self.baseline,
                 )
             )
         except Exception:
@@ -1241,6 +1243,15 @@ class CodeFlowApp(App):
             return
         self._start_prompt_request(event.answer)
 
+    async def _cleanup(self):
+        bg_tool = self.tools.get("Monitor")
+        if bg_tool is not None and hasattr(bg_tool, "_bg_manager"):
+            await bg_tool._bg_manager.cleanup()
+        await self.model_client.close()
+
+    async def on_unmount(self):
+        await self._cleanup()
+
     def exit(self, result=None):
         """Exit the application with summary report"""
         if self.PRINT_EXIT_REPORT:
@@ -1249,7 +1260,6 @@ class CodeFlowApp(App):
             report = stats.format_report()
             print(report, flush=True)
 
-        # Call parent exit
         super().exit(result)
 
     def action_quit(self):

@@ -352,7 +352,7 @@ def test_no_overflow_when_under_budget():
 def test_importance_scoring():
     code_msg = Message(role="user", content="Here's the code:\n```python\nprint('hello')\n```")
     simple_msg = Message(role="user", content="ok")
-    assert ConversationLayer.calculate_importance(code_msg) > ConversationLayer.calculate_importance(simple_msg)
+    assert ConversationLayer._placeholder_calculate_importance(code_msg) > ConversationLayer._placeholder_calculate_importance(simple_msg)
 
 
 def test_hierarchical_summary_rendering():

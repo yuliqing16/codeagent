@@ -38,6 +38,7 @@ htmlcov/
 
 # Debug
 debug.txt
+debug_reasoning.py
 
 # Editor backups
 *.orig

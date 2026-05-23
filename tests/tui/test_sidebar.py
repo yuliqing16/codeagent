@@ -137,6 +137,35 @@ def test_sidebar_files_mark_changed_files(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_sidebar_files_use_runtime_baseline(tmp_path):
+    from codeflow.bootstrap import build_runtime
+
+    file_path = tmp_path / "changed.py"
+    file_path.write_text("x = 1\n", encoding="utf-8")
+    runtime = build_runtime(settings=Settings(), cwd=str(tmp_path))
+
+    read_tool = runtime.tools.get("Read")
+    write_tool = runtime.tools.get("Write")
+    await read_tool.execute(file_path=str(file_path))
+    await write_tool.execute(file_path=str(file_path), content="x = 2\n")
+
+    context = ContextManager(max_tokens=100000)
+    context.add_file(str(file_path), file_path.read_text(encoding="utf-8"))
+    state = build_sidebar_state(
+        context=context,
+        model_client=runtime.model_client,
+        settings=Settings(model=ModelSettings(current_model="gpt-4")),
+        skills={},
+        stats=SessionStats(),
+        collaboration_mode=CollaborationMode.BUILD,
+        baseline=runtime.baseline,
+    )
+
+    assert state.loaded_files[0].status == "changed"
+    await runtime.model_client.close()
+
+
+@pytest.mark.asyncio
 async def test_agent_sidebar_defaults_to_overview_and_switches_tabs():
     class TestApp(App):
         def compose(self):

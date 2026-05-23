@@ -385,7 +385,7 @@ class ConversationLayer(ContextLayer):
         self.detailed_summary = None
 
     @staticmethod
-    def calculate_importance(msg: Message) -> float:
+    def _placeholder_calculate_importance(msg: Message) -> float:
         score = 0.0
         content = msg.content or ""
         if "```" in content:
@@ -402,13 +402,20 @@ class ConversationLayer(ContextLayer):
 CONTINUE_PROMPT = "Continue if you have next steps."
 
 
+_git_repo_cache: dict[str, bool] = {}
+
+
 def _is_git_repo(path: str) -> bool:
+    if path in _git_repo_cache:
+        return _git_repo_cache[path]
     current = os.path.abspath(path)
     while True:
         if os.path.exists(os.path.join(current, ".git")):
+            _git_repo_cache[path] = True
             return True
         parent = os.path.dirname(current)
         if parent == current:
+            _git_repo_cache[path] = False
             return False
         current = parent
 

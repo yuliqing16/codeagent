@@ -19,7 +19,7 @@ from codeflow.collaboration import CollaborationMode
 from codeflow.config.settings import Settings
 from codeflow.model.client import OpenAIClient
 from codeflow.stats import SessionStats
-from codeflow.tools.file_ops import get_file_change_status
+from codeflow.tools.file_ops import BaselineTracker, get_file_change_status
 from codeflow.tools.verify import VerificationStatus
 from codeflow.tui.widgets.preview import PreviewWidget
 
@@ -141,6 +141,7 @@ def build_sidebar_state(
     collaboration_mode: CollaborationMode,
     running_tools: list[str] | None = None,
     verification_status: VerificationStatus | None = None,
+    baseline: BaselineTracker | None = None,
 ) -> SidebarState:
     """Build a pure sidebar state snapshot from app runtime objects."""
     current_tokens = context.count_rendered_tokens()
@@ -161,7 +162,7 @@ def build_sidebar_state(
             line_count=len(file_context.content.splitlines()),
             token_count=len(context.system_layer.encode(file_context.to_context_string())),
             last_accessed=file_context.last_accessed,
-            status=get_file_change_status(file_context.path),
+            status=get_file_change_status(file_context.path, baseline=baseline),
         )
         for file_context in sorted(
             context.project_layer.files.values(),

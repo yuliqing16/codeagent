@@ -86,23 +86,28 @@ class BackgroundTaskManager:
         task = self._tasks.get(task_id)
         if task is None:
             return f"Error: Background task {task_id} not found"
+        if task.process.returncode is not None:
+            return f"{task_id}: process already exited (exit code {task.process.returncode})"
         sig_map = {
             "SIGTERM": signal.SIGTERM,
             "SIGKILL": signal.SIGKILL,
             "SIGINT": signal.SIGINT,
         }
         sig_value = sig_map.get(sig, signal.SIGTERM)
+        pid = task.process.pid
         try:
-            os.killpg(task.process.pid, sig_value)
+            os.killpg(pid, sig_value)
         except ProcessLookupError:
             return f"{task_id}: process already exited"
+        except PermissionError:
+            return f"{task_id}: permission denied sending signal to process group"
         try:
             await asyncio.wait_for(task.process.wait(), timeout=5)
             return f"{task_id}: stopped with exit code {task.process.returncode}"
         except asyncio.TimeoutError:
             try:
-                os.killpg(task.process.pid, signal.SIGKILL)
-            except ProcessLookupError:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
                 pass
             await task.process.wait()
             return f"{task_id}: killed (SIGKILL after timeout)"
@@ -145,7 +150,7 @@ class MonitorTool(BaseTool):
                 "type": "number",
                 "description": "Number of recent lines to read (default 50)",
             },
-            "signal": {
+            "sig": {
                 "type": "string",
                 "description": "Signal to send when stopping (default SIGTERM)",
             },
@@ -162,7 +167,7 @@ class MonitorTool(BaseTool):
         action: str,
         task_id: Optional[str] = None,
         lines: int = 50,
-        signal: str = "SIGTERM",
+        sig: str = "SIGTERM",
     ) -> str:
         if action == "read":
             if task_id is None:
@@ -171,7 +176,7 @@ class MonitorTool(BaseTool):
         if action == "stop":
             if task_id is None:
                 return "Error: task_id is required for stop action"
-            return await self._bg_manager.stop(task_id, sig=signal)
+            return await self._bg_manager.stop(task_id, sig=sig)
         if action == "list":
             return self._bg_manager.list()
         return f"Error: unknown action {action}"

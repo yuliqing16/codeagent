@@ -128,8 +128,8 @@ def get_plan_mode_decision_fallback() -> str:
     """Safe fallback when a plan response is missing required structure."""
     return (
         "```decision\n"
-        "title: Plan 模式需要先输出结构化计划，下一步怎么做？\n"
-        "option: 请先给我完整计划\n"
-        "option_input: 其他...\n"
+        "title: Plan mode requires a structured plan. What would you like to do next?\n"
+        "option: Give me the full plan first\n"
+        "option_input: Other...\n"
         "```"
     )
