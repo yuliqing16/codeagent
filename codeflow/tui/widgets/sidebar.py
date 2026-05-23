@@ -91,6 +91,7 @@ class SidebarState:
     api_request_count: int = 0
     api_input_tokens: int = 0
     api_output_tokens: int = 0
+    api_cached_input_tokens: int = 0
     verification_status: str = "not_run"
     verification_command: str = ""
     verification_elapsed_ms: float = 0.0
@@ -175,6 +176,7 @@ def build_sidebar_state(
     api_request_count = sum(usage.request_count for usage in usage_totals)
     api_input_tokens = sum(usage.input_tokens for usage in usage_totals)
     api_output_tokens = sum(usage.output_tokens for usage in usage_totals)
+    api_cached_input_tokens = sum(usage.cached_input_tokens for usage in usage_totals)
 
     skill_summaries = sorted(
         (_skill_summary(skill) for skill in skills.values()),
@@ -219,6 +221,7 @@ def build_sidebar_state(
         api_request_count=api_request_count,
         api_input_tokens=api_input_tokens,
         api_output_tokens=api_output_tokens,
+        api_cached_input_tokens=api_cached_input_tokens,
         verification_status=(
             verification_status.last_status if verification_status else "not_run"
         ),
@@ -473,6 +476,10 @@ class AgentSidebarWidget(VerticalScroll):
         text.append(
             f"Tokens      {_format_tokens(self.state.api_input_tokens)} in / "
             f"{_format_tokens(self.state.api_output_tokens)} out\n",
+            style="#c9d6e6",
+        )
+        text.append(
+            f"Cache hit   {_format_tokens(self.state.api_cached_input_tokens)} in\n",
             style="#c9d6e6",
         )
         return text

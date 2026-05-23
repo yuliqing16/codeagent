@@ -31,6 +31,7 @@ class ModelUsage:
     request_count: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_input_tokens: int = 0
     api_time_ms: float = 0.0
 
 
@@ -49,7 +50,13 @@ class SessionStats:
         """Start timing an API call"""
         self._api_start_time = time.perf_counter()
 
-    def end_api_call(self, model_name: str, input_tokens: int = 0, output_tokens: int = 0):
+    def end_api_call(
+        self,
+        model_name: str,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_input_tokens: int = 0,
+    ):
         """End timing an API call and record usage"""
         if self._api_start_time is None:
             # Still record usage even if timing wasn't started
@@ -58,6 +65,23 @@ class SessionStats:
             elapsed_ms = (time.perf_counter() - self._api_start_time) * 1000
             self._api_start_time = None
 
+        self.record_api_call(
+            model_name=model_name,
+            elapsed_ms=elapsed_ms,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_input_tokens=cached_input_tokens,
+        )
+
+    def record_api_call(
+        self,
+        model_name: str,
+        elapsed_ms: float,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_input_tokens: int = 0,
+    ):
+        """Record a completed API request with explicit timing and usage."""
         if model_name not in self.model_usage:
             self.model_usage[model_name] = ModelUsage(model_name=model_name)
 
@@ -65,6 +89,7 @@ class SessionStats:
         usage.request_count += 1
         usage.input_tokens += input_tokens
         usage.output_tokens += output_tokens
+        usage.cached_input_tokens += cached_input_tokens
         usage.api_time_ms += elapsed_ms
 
     def record_tool_call(
@@ -216,15 +241,16 @@ class SessionStats:
         # Model usage
         if self.model_usage:
             lines.append("│                                                               │")
-            lines.append("│  模型使用情况              请求      输入Token     输出Token  │")
+            lines.append("│  模型使用情况          请求    输入Token   输出Token   缓存命中 │")
             lines.append("│  ─────────────────────────────────────────────────────────────│")
 
             for usage in self.model_usage.values():
                 req = str(usage.request_count)
                 inp = f"{usage.input_tokens:,}"
                 out = f"{usage.output_tokens:,}"
-                name = usage.model_name[:20]  # Limit model name length
-                model_line = f"{name:<20}  {req:>5}    {inp:>10}    {out:>10}"
+                cached = f"{usage.cached_input_tokens:,}"
+                name = usage.model_name[:18]  # Limit model name length
+                model_line = f"{name:<18}  {req:>4}  {inp:>10}  {out:>9}  {cached:>9}"
                 lines.append(self._pad_line(model_line))
 
         lines.append("│                                                               │")

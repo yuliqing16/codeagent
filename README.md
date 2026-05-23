@@ -97,7 +97,7 @@ python3 -m codeflow -d -m "分析代码结构"  # 带调试日志
 - 聊天区为主舞台，右侧 Agent Sidebar 提供 `Overview` / `Files` / `Activity` / `Skills` 标签页
 - `Overview` 显示上下文占用、模型、API key 状态、协作模式、会话和压缩健康状态
 - `Files` 保留语法高亮文件预览，并列出已加载进上下文的文件
-- `Activity` 展示当前运行工具、最近工具调用、API 请求数和 token 统计
+- `Activity` 展示当前运行工具、最近工具调用、API 请求数、输入/输出 token 和缓存命中 token 统计
 - `Activity` 会显示最近工具的目标参数和结果首行，`Overview` / 状态条会同步显示最后一次 `Verify` 状态
 - `Skills` 展示已加载 skill、触发类型、subagent 模式和允许工具数量
 - 输入区改为更紧凑的底部托盘式布局，命令补全与状态条统一视觉层级
@@ -238,6 +238,8 @@ model:
   base_url: https://api.openai.com/v1  # API 基础 URL
   api_key: ${OPENAI_API_KEY}           # 支持环境变量
   current_model: gpt-4o                # 当前使用的模型
+  # request_params 可透传给 /chat/completions；流式请求默认会附加
+  # stream_options.include_usage 以便退出报告统计真实输入/输出和缓存命中。
 
 # Agent 配置
 agent:

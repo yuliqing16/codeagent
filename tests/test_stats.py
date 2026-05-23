@@ -69,13 +69,19 @@ class TestSessionStats:
         stats = SessionStats()
         stats.start_api_call()
         time.sleep(0.01)  # Small delay
-        stats.end_api_call("gpt-4", input_tokens=100, output_tokens=50)
+        stats.end_api_call(
+            "gpt-4",
+            input_tokens=100,
+            output_tokens=50,
+            cached_input_tokens=25,
+        )
 
         assert stats.api_time > 0
         usage = stats.model_usage["gpt-4"]
         assert usage.request_count == 1
         assert usage.input_tokens == 100
         assert usage.output_tokens == 50
+        assert usage.cached_input_tokens == 25
 
     def test_multiple_api_calls(self):
         """Test multiple API calls to same model"""
@@ -89,6 +95,32 @@ class TestSessionStats:
         assert usage.request_count == 2
         assert usage.input_tokens == 300
         assert usage.output_tokens == 150
+        assert usage.cached_input_tokens == 0
+
+    def test_record_api_call_accumulates_cached_input_tokens(self):
+        stats = SessionStats()
+
+        stats.record_api_call(
+            "gpt-4",
+            elapsed_ms=25.0,
+            input_tokens=1000,
+            output_tokens=100,
+            cached_input_tokens=600,
+        )
+        stats.record_api_call(
+            "gpt-4",
+            elapsed_ms=75.0,
+            input_tokens=500,
+            output_tokens=50,
+            cached_input_tokens=200,
+        )
+
+        usage = stats.model_usage["gpt-4"]
+        assert usage.request_count == 2
+        assert usage.input_tokens == 1500
+        assert usage.output_tokens == 150
+        assert usage.cached_input_tokens == 800
+        assert usage.api_time_ms == 100.0
 
     def test_finish(self):
         """Test finishing session"""
@@ -122,6 +154,7 @@ class TestSessionStats:
         assert "总耗时：" in report
         assert "API 时间：" in report
         assert "工具时间：" in report
+        assert "缓存命中" in report
         assert "gpt-4" in report
 
 
@@ -162,6 +195,7 @@ class TestModelUsage:
         assert usage.request_count == 0
         assert usage.input_tokens == 0
         assert usage.output_tokens == 0
+        assert usage.cached_input_tokens == 0
         assert usage.api_time_ms == 0.0
 
 

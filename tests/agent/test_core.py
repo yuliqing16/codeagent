@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 from codeflow.agent.core import Agent
 from codeflow.agent.tool_execution import aggregate_tool_call_chunks, parse_tool_arguments
 from codeflow.collaboration import CollaborationMode
+from codeflow.model.client import OpenAIClient
 from codeflow.skills.loader import SkillLoader
 from codeflow.tools.base import BaseTool
 from codeflow.tools.agent_tool import AgentTool
@@ -66,6 +67,75 @@ async def test_agent_tool_call():
     
     async for _ in agent.process("Do something"):
         pass
+
+
+@pytest.mark.asyncio
+async def test_agent_records_usage_for_each_tool_turn_model_request(httpx_mock):
+    class EchoTool(BaseTool):
+        name = "echo"
+        description = "Echo input"
+        parameters = {
+            "type": "object",
+            "properties": {"message": {"type": "string"}},
+            "required": ["message"],
+        }
+
+        async def execute(self, message: str):
+            return message
+
+    httpx_mock.add_response(
+        method="POST",
+        url="https://api.test.com/v1/chat/completions",
+        text="\n\n".join([
+            (
+                'data: {"choices":[{"delta":{"tool_calls":[{"id":"call_1",'
+                '"index":0,"function":{"name":"echo","arguments":"{\\\\\\"message\\\\\\":'
+                '\\\\\\"tool result\\\\\\"}"}}]},"finish_reason":"tool_calls"}],'
+                '"usage":{"prompt_tokens":100,"completion_tokens":5,'
+                '"prompt_tokens_details":{"cached_tokens":80}}}'
+            ),
+            "data: [DONE]",
+        ]),
+        headers={"content-type": "text/event-stream"},
+    )
+    httpx_mock.add_response(
+        method="POST",
+        url="https://api.test.com/v1/chat/completions",
+        text="\n\n".join([
+            'data: {"choices":[{"delta":{"content":"Done"},"finish_reason":null}]}',
+            (
+                'data: {"choices":[],"usage":{"prompt_tokens":150,'
+                '"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":120}}}'
+            ),
+            "data: [DONE]",
+        ]),
+        headers={"content-type": "text/event-stream"},
+    )
+
+    usage_records = []
+
+    def record_usage(model_name, elapsed_ms, input_tokens, output_tokens, cached_input_tokens):
+        usage_records.append(
+            (model_name, input_tokens, output_tokens, cached_input_tokens)
+        )
+
+    client = OpenAIClient(
+        base_url="https://api.test.com",
+        api_key="test-key",
+        usage_recorder=record_usage,
+    )
+    client.current_model = "test-model"
+    agent = Agent(model_client=client)
+    agent.tools.register(EchoTool())
+
+    chunks = [chunk async for chunk in agent.process("Use the echo tool")]
+
+    assert any(chunk.content == "Done" for chunk in chunks)
+    assert usage_records == [
+        ("test-model", 100, 5, 80),
+        ("test-model", 150, 7, 120),
+    ]
+    await client.close()
 
 
 @pytest.mark.asyncio

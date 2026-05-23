@@ -508,6 +508,57 @@ class TestRemoteProtocolErrorRetry:
 
 class TestRequestParametersAndUserAgent:
     @pytest.mark.asyncio
+    async def test_stream_requests_usage_and_records_cached_prompt_tokens(self, httpx_mock):
+        records = []
+        httpx_mock.add_response(
+            method="POST",
+            url="https://api.test.com/v1/chat/completions",
+            text="\n\n".join([
+                'data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}',
+                (
+                    'data: {"choices":[],"usage":{"prompt_tokens":123,'
+                    '"completion_tokens":45,"total_tokens":168,'
+                    '"prompt_tokens_details":{"cached_tokens":100}}}'
+                ),
+                "data: [DONE]",
+            ]),
+            headers={"content-type": "text/event-stream"},
+        )
+
+        def record_usage(model_name, elapsed_ms, input_tokens, output_tokens, cached_input_tokens):
+            records.append({
+                "model_name": model_name,
+                "elapsed_ms": elapsed_ms,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cached_input_tokens": cached_input_tokens,
+            })
+
+        client = OpenAIClient(
+            base_url="https://api.test.com",
+            api_key="test-key",
+            usage_recorder=record_usage,
+        )
+        client.current_model = "gpt-4o"
+
+        chunks = [
+            chunk
+            async for chunk in client.stream(messages=[{"role": "user", "content": "hi"}])
+        ]
+
+        assert [chunk.content for chunk in chunks if chunk.content] == ["Hi"]
+        assert any(chunk.usage is not None for chunk in chunks)
+        sent = httpx_mock.get_requests()[0]
+        body = json.loads(sent.read())
+        assert body["stream_options"] == {"include_usage": True}
+        assert records
+        assert records[0]["model_name"] == "gpt-4o"
+        assert records[0]["input_tokens"] == 123
+        assert records[0]["output_tokens"] == 45
+        assert records[0]["cached_input_tokens"] == 100
+        await client.close()
+
+    @pytest.mark.asyncio
     async def test_complete_includes_user_agent_and_request_params(self, httpx_mock):
         """Client should send a CodeFlow User-Agent and forward configured request params."""
         from codeflow.model.client import OpenAIClient

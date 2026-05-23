@@ -686,9 +686,6 @@ class CodeFlowApp(App):
         self._current_request_todo_result = None
         response_content_buffer = ""
 
-        # Start API call timing
-        stats = get_stats()
-        stats.start_api_call()
         extra_system_prompts = get_mode_system_prompts(request_mode)
         input_tokens = self.agent.context.count_rendered_tokens(
             pending_messages=[Message(role="user", content=user_text)],
@@ -758,14 +755,6 @@ class CodeFlowApp(App):
             max_tokens = self.settings.get_max_context_tokens()
             status_bar.update_context(current_tokens, max_tokens)
 
-            # Record API call stats
-            output_tokens = len(self.agent.context.system_layer._encoder.encode(self._full_response)) if self._full_response else 0
-            stats.end_api_call(
-                model_name=self.model_client.current_model or "unknown",
-                input_tokens=input_tokens,
-                output_tokens=output_tokens
-            )
-
             # Save to session
             if self._full_response:
                 self.session_manager.add_message("assistant", self._full_response)
@@ -774,25 +763,15 @@ class CodeFlowApp(App):
         except asyncio.CancelledError:
             status_bar.stop()
             chat.finish_streaming()
-            stats.end_api_call(
-                model_name=self.model_client.current_model or "unknown",
-                input_tokens=input_tokens,
-                output_tokens=0
-            )
             raise
         except Exception as e:
             from codeflow import debug
             debug.log_error(e, "Error in user input message processing")
             status_bar.stop()
             chat.finish_streaming()
-            # Still record the API call even if it failed
-            stats.end_api_call(
-                model_name=self.model_client.current_model or "unknown",
-                input_tokens=input_tokens,
-                output_tokens=0
-            )
             chat.add_message("system", f"Error: {str(e)}")
         finally:
+            self._refresh_sidebar()
             if model and original_model and self.model_client.current_model != original_model:
                 self.set_current_model(original_model)
 

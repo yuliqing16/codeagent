@@ -3,9 +3,11 @@
 import asyncio
 import json
 import random
+import time
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 import httpx
+import tiktoken
 from codeflow.config.settings import RetrySettings
 
 from codeflow import __version__ as _CODEFLOW_VERSION
@@ -21,6 +23,14 @@ class ModelInfo:
 
 
 @dataclass
+class TokenUsage:
+    """Token usage reported by a chat completion response."""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_input_tokens: int = 0
+
+
+@dataclass
 class StreamChunk:
     """Streaming response chunk"""
     content: str = ""
@@ -28,6 +38,7 @@ class StreamChunk:
     tool_call: Optional[dict] = None
     tool_calls: Optional[list[dict]] = None
     finish_reason: Optional[str] = None
+    usage: Optional[TokenUsage] = None
 
 
 class OpenAIClient:
@@ -39,6 +50,7 @@ class OpenAIClient:
         api_key: str,
         retry_settings: Optional[RetrySettings] = None,
         request_params: Optional[dict[str, Any]] = None,
+        usage_recorder: Optional[Callable[..., None]] = None,
     ):
         self.base_url = self._normalize_base_url(base_url)
         self.api_key = api_key
@@ -46,6 +58,8 @@ class OpenAIClient:
         self._client: Optional[httpx.AsyncClient] = None
         self.retry_settings = retry_settings or RetrySettings()
         self.request_params: dict[str, Any] = dict(request_params or {})
+        self.usage_recorder = usage_recorder
+        self._encoder = tiktoken.get_encoding("cl100k_base")
 
     def _auth_headers(self) -> dict[str, str]:
         return {
@@ -109,14 +123,32 @@ class OpenAIClient:
             "messages": messages,
             "stream": True,
         }
+        stream_options_configured = False
         # Forward configured request parameters (temperature, top_p, etc.)
         # without letting them clobber the core protocol fields.
         for key, value in self.request_params.items():
             if key in {"model", "messages", "stream", "tools"}:
                 continue
+            if key == "stream_options":
+                stream_options_configured = True
+                if isinstance(value, dict):
+                    payload["stream_options"] = dict(value)
+                elif value is not None:
+                    payload["stream_options"] = value
+                continue
             payload[key] = value
+        if not stream_options_configured:
+            payload["stream_options"] = {"include_usage": True}
+        elif isinstance(payload.get("stream_options"), dict):
+            payload["stream_options"].setdefault("include_usage", True)
         if tools:
             payload["tools"] = tools
+
+        input_tokens_estimate = self._estimate_request_tokens(messages, tools)
+        output_tokens_estimate = 0
+        reported_usage: Optional[TokenUsage] = None
+        started_at = time.perf_counter()
+        completed = False
         
         async with self.client.stream(
             "POST",
@@ -140,10 +172,25 @@ class OpenAIClient:
                 if line.startswith("data: "):
                     data_str = line[6:]
                     if data_str == "[DONE]":
+                        completed = True
                         break
                     chunk = self._parse_chunk(data_str)
                     if chunk:
+                        if chunk.usage is not None:
+                            reported_usage = chunk.usage
+                        output_tokens_estimate += self._estimate_chunk_output_tokens(chunk)
                         yield chunk
+            else:
+                completed = True
+
+        if completed:
+            self._record_usage(
+                model_name=model,
+                elapsed_ms=(time.perf_counter() - started_at) * 1000,
+                usage=reported_usage,
+                fallback_input_tokens=input_tokens_estimate,
+                fallback_output_tokens=output_tokens_estimate,
+            )
 
     async def stream(
         self,
@@ -179,6 +226,7 @@ class OpenAIClient:
         """Parse SSE chunk into StreamChunk"""
         try:
             data = json.loads(data_str)
+            usage = self._parse_usage(data.get("usage"))
             # Handle null values from API: use or instead of .get default
             # because .get(key, default) returns None when key exists but value is null
             choices = data.get("choices") or [{}]
@@ -213,7 +261,8 @@ class OpenAIClient:
                 reasoning_content=reasoning_content,
                 tool_call=tool_call,
                 tool_calls=parsed_tool_calls,
-                finish_reason=finish_reason
+                finish_reason=finish_reason,
+                usage=usage,
             )
         except (json.JSONDecodeError, KeyError, IndexError, TypeError):
             if data_str:
@@ -223,6 +272,113 @@ class OpenAIClient:
                     "Dropped malformed SSE chunk",
                 )
             return None
+
+    def _parse_usage(self, usage: Any) -> Optional[TokenUsage]:
+        if not isinstance(usage, dict):
+            return None
+
+        input_tokens = self._int_value(
+            usage.get("prompt_tokens", usage.get("input_tokens", 0))
+        )
+        output_tokens = self._int_value(
+            usage.get("completion_tokens", usage.get("output_tokens", 0))
+        )
+        cached_input_tokens = self._int_value(
+            usage.get("cached_prompt_tokens", usage.get("cached_input_tokens", 0))
+        )
+
+        for details_key in (
+            "prompt_tokens_details",
+            "input_tokens_details",
+            "input_token_details",
+        ):
+            details = usage.get(details_key)
+            if not isinstance(details, dict):
+                continue
+            for cache_key in (
+                "cached_tokens",
+                "cached_input_tokens",
+                "cache_read_tokens",
+                "cache_read_input_tokens",
+            ):
+                cached_input_tokens += self._int_value(details.get(cache_key, 0))
+
+        return TokenUsage(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_input_tokens=cached_input_tokens,
+        )
+
+    @staticmethod
+    def _int_value(value: Any) -> int:
+        if isinstance(value, bool):
+            return 0
+        if isinstance(value, (int, float)):
+            return int(value)
+        return 0
+
+    def _estimate_request_tokens(
+        self,
+        messages: list[dict],
+        tools: Optional[list[dict]] = None,
+    ) -> int:
+        payload = {"messages": messages}
+        if tools:
+            payload["tools"] = tools
+        return len(self._encoder.encode(json.dumps(payload, ensure_ascii=False)))
+
+    def _estimate_text_tokens(self, text: str) -> int:
+        if not text:
+            return 0
+        return len(self._encoder.encode(text))
+
+    def _estimate_chunk_output_tokens(self, chunk: StreamChunk) -> int:
+        total = self._estimate_text_tokens(chunk.content)
+        total += self._estimate_text_tokens(chunk.reasoning_content)
+        if chunk.tool_calls:
+            total += self._estimate_text_tokens(
+                json.dumps(chunk.tool_calls, ensure_ascii=False)
+            )
+        elif chunk.tool_call:
+            total += self._estimate_text_tokens(
+                json.dumps(chunk.tool_call, ensure_ascii=False)
+            )
+        return total
+
+    def _record_usage(
+        self,
+        *,
+        model_name: str,
+        elapsed_ms: float,
+        usage: Optional[TokenUsage],
+        fallback_input_tokens: int,
+        fallback_output_tokens: int,
+    ) -> None:
+        if self.usage_recorder is None:
+            return
+
+        input_tokens = fallback_input_tokens
+        output_tokens = fallback_output_tokens
+        cached_input_tokens = 0
+        if usage is not None:
+            input_tokens = usage.input_tokens or fallback_input_tokens
+            output_tokens = usage.output_tokens or fallback_output_tokens
+            cached_input_tokens = usage.cached_input_tokens
+
+        try:
+            self.usage_recorder(
+                model_name=model_name,
+                elapsed_ms=elapsed_ms,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cached_input_tokens=cached_input_tokens,
+            )
+        except Exception:
+            from codeflow import debug
+            debug.log_error(
+                RuntimeError("usage recorder failed"),
+                "Unable to record model usage",
+            )
     
     async def complete(
         self,
@@ -245,7 +401,8 @@ class OpenAIClient:
             payload[key] = value
         if tools:
             payload["tools"] = tools
-        
+        input_tokens_estimate = self._estimate_request_tokens(messages, tools)
+        started_at = time.perf_counter()
         resp = await self.client.post(
             f"{self.base_url}/v1/chat/completions",
             headers=self._auth_headers(),
@@ -255,7 +412,15 @@ class OpenAIClient:
         data = resp.json()
         choices = data.get("choices") or [{}]
         message = choices[0].get("message") or {}
-        return message.get("content") or ""
+        content = message.get("content") or ""
+        self._record_usage(
+            model_name=model,
+            elapsed_ms=(time.perf_counter() - started_at) * 1000,
+            usage=self._parse_usage(data.get("usage")),
+            fallback_input_tokens=input_tokens_estimate,
+            fallback_output_tokens=self._estimate_text_tokens(content),
+        )
+        return content
 
 
 def _should_retry(exception: Exception, settings: RetrySettings) -> bool:

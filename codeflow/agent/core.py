@@ -486,8 +486,6 @@ class Agent:
     
     async def execute_skill(self, skill_name: str, input_text: str) -> str:
         """Execute a skill, optionally as a subagent"""
-        from codeflow.stats import get_stats
-        
         skill = self.skills.get(skill_name)
         if not skill:
             return f"Error: Skill '{skill_name}' not found"
@@ -506,22 +504,6 @@ class Agent:
                 config=config,
                 task_id=f"skill-{skill_name}",
                 stream=True,
-            )
-
-            # Record stats using the subagent's own context counts so the
-            # numbers reflect what the subagent actually sent / received.
-            stats = get_stats()
-            stats.start_api_call()
-            input_tokens = subagent.context.count_tokens()
-            output_tokens = (
-                len(subagent.context.system_layer._encoder.encode(result.content))
-                if result.content
-                else 0
-            )
-            stats.end_api_call(
-                model_name=self.model_client.current_model or "unknown",
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
             )
             
             return result.content if result.success else f"Error: {result.error}"

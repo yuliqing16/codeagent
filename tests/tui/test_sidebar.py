@@ -53,7 +53,12 @@ def test_sidebar_state_summarizes_model_skills_and_activity():
         args={"command": "pytest tests/ -q"},
         result="failed output",
     )
-    stats.end_api_call("test-model", input_tokens=1000, output_tokens=250)
+    stats.end_api_call(
+        "test-model",
+        input_tokens=1000,
+        output_tokens=250,
+        cached_input_tokens=750,
+    )
 
     class SkillStub:
         name = "code-review"
@@ -85,6 +90,7 @@ def test_sidebar_state_summarizes_model_skills_and_activity():
     assert state.api_request_count == 1
     assert state.api_input_tokens == 1000
     assert state.api_output_tokens == 250
+    assert state.api_cached_input_tokens == 750
 
 
 def test_sidebar_state_includes_verification_status():

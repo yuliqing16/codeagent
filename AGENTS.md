@@ -34,7 +34,7 @@ CodeFlow is a modular Python application built with Textual for the TUI. It foll
 
 Current TUI layout is chat-first:
 - **left**: main conversation stage
-- **right**: tabbed Agent Sidebar on wide screens with `Overview` / `Files` / `Activity` / `Skills`; `Overview` shows context usage by layer, model/API status, collaboration mode, verification status, session health, and compression state; `Files` embeds the syntax-highlighted preview and file change status
+- **right**: tabbed Agent Sidebar on wide screens with `Overview` / `Files` / `Activity` / `Skills`; `Overview` shows context usage by layer, model/API status, collaboration mode, verification status, session health, and compression state; `Files` embeds the syntax-highlighted preview and file change status; `Activity` shows API request count, input/output tokens, and cached input token hits
 - **tool calls**: compact one-line chat events showing tool name, primary target, elapsed time, and result size/error summary; clicking a completed tool event expands/collapses its full result; full results stay in context/session data, and `TodoWrite` also renders an `Updated Plan` todo card in chat
 - **bottom**: compact tray-style input area with inline status, command completion, terminal-style mode prefixes (`>`, `/`, `!`), independent `Build` / `Plan` collaboration mode hinting, and per-mode up/down input history navigation
 - **command completion**: command-name completion shows metadata from `CommandSpec`; argument completion handles models, skills, saved sessions, background tasks, and paths for file-oriented commands including `/mention`

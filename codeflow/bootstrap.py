@@ -12,6 +12,7 @@ from codeflow.config.settings import Settings
 from codeflow.model.client import OpenAIClient
 from codeflow.project_context import load_project_docs_for_path, load_project_docs_into_context
 from codeflow.skills.loader import SkillLoader
+from codeflow.stats import get_stats
 from codeflow.tools.file_ops import (
     BaselineTracker,
     DiffTool,
@@ -110,11 +111,27 @@ def build_runtime(
     on_user_question=None,
     on_collaboration_mode_change=None,
 ) -> RuntimeComponents:
+    def record_model_usage(
+        model_name: str,
+        elapsed_ms: float,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_input_tokens: int = 0,
+    ) -> None:
+        get_stats().record_api_call(
+            model_name=model_name,
+            elapsed_ms=elapsed_ms,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_input_tokens=cached_input_tokens,
+        )
+
     model_client = OpenAIClient(
         base_url=settings.model.base_url,
         api_key=settings.model.api_key,
         retry_settings=_retry_settings(settings),
         request_params=getattr(settings.model, "request_params", None),
+        usage_recorder=record_model_usage,
     )
     model_client.current_model = settings.model.current_model
 
