@@ -3,7 +3,7 @@ import json
 import httpx
 from unittest.mock import AsyncMock, patch, MagicMock
 from codeflow.model.client import OpenAIClient, ModelInfo, StreamChunk
-from codeflow.config.settings import RetrySettings
+from codeflow.config.settings import ModelEndpointSettings, RetrySettings
 
 
 @pytest.mark.asyncio
@@ -25,6 +25,101 @@ async def test_list_models(httpx_mock):
     assert len(models) == 2
     assert models[0].id == "gpt-4o"
     assert models[1].id == "gpt-4o-mini"
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_list_models_aggregates_enabled_endpoints(httpx_mock):
+    httpx_mock.add_response(
+        method="GET",
+        url="https://api.openai.test/v1/models",
+        json={"data": [{"id": "gpt-4o", "owned_by": "openai"}]},
+    )
+    httpx_mock.add_response(
+        method="GET",
+        url="https://api.local.test/v1/models",
+        json={"data": [{"id": "llama3", "owned_by": "local"}]},
+    )
+
+    client = OpenAIClient(
+        base_url="https://unused.test/v1",
+        api_key="unused",
+        endpoints=[
+            ModelEndpointSettings(
+                id="openai",
+                name="OpenAI",
+                base_url="https://api.openai.test/v1",
+                api_key="openai-key",
+                enabled=True,
+            ),
+            ModelEndpointSettings(
+                id="local",
+                name="Local",
+                base_url="https://api.local.test/v1",
+                api_key="local-key",
+                enabled=True,
+            ),
+            ModelEndpointSettings(
+                id="disabled",
+                name="Disabled",
+                base_url="https://disabled.test/v1",
+                api_key="disabled-key",
+                enabled=False,
+            ),
+        ],
+        current_endpoint="openai",
+    )
+
+    models = await client.list_models()
+
+    assert [model.id for model in models] == ["openai/gpt-4o", "local/llama3"]
+    assert models[0].raw_id == "gpt-4o"
+    assert models[0].endpoint_id == "openai"
+    assert models[1].endpoint_name == "Local"
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_current_model_reference_ignores_disabled_endpoint_when_enabled_exists(httpx_mock):
+    httpx_mock.add_response(
+        method="POST",
+        url="https://api.local.test/v1/chat/completions",
+        json={"choices": [{"message": {"content": "local response"}}]},
+    )
+
+    client = OpenAIClient(
+        base_url="https://unused.test/v1",
+        api_key="unused",
+        endpoints=[
+            ModelEndpointSettings(
+                id="openai",
+                name="OpenAI",
+                base_url="https://api.openai.test/v1",
+                api_key="openai-key",
+                default_model="gpt-4o",
+                enabled=False,
+            ),
+            ModelEndpointSettings(
+                id="local",
+                name="Local",
+                base_url="https://api.local.test/v1",
+                api_key="local-key",
+                default_model="llama3",
+                enabled=True,
+            ),
+        ],
+        current_endpoint="openai",
+    )
+    client.current_model = "openai/gpt-4o"
+
+    result = await client.complete(messages=[{"role": "user", "content": "Hi"}])
+
+    assert result == "local response"
+    sent = httpx_mock.get_requests()[0]
+    body = json.loads(sent.read())
+    assert str(sent.url) == "https://api.local.test/v1/chat/completions"
+    assert body["model"] == "llama3"
+    assert sent.headers["authorization"] == "Bearer local-key"
     await client.close()
 
 
@@ -51,6 +146,305 @@ async def test_complete(httpx_mock):
     
     result = await client.complete(messages=[{"role": "user", "content": "Hi"}])
     assert result == "Hello, world!"
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_responses_complete_uses_responses_endpoint(httpx_mock):
+    httpx_mock.add_response(
+        method="POST",
+        url="https://api.test.com/v1/responses",
+        json={
+            "output_text": "Hello from responses",
+            "usage": {"input_tokens": 3, "output_tokens": 4},
+        },
+    )
+
+    client = OpenAIClient(
+        base_url="https://api.test.com/v1",
+        api_key="test-key",
+        endpoints=[
+            ModelEndpointSettings(
+                id="openai",
+                base_url="https://api.test.com/v1",
+                api_key="test-key",
+                protocol="responses",
+            )
+        ],
+        current_endpoint="openai",
+    )
+    client.current_model = "openai/gpt-5"
+
+    result = await client.complete(messages=[{"role": "user", "content": "Hi"}])
+
+    assert result == "Hello from responses"
+    sent = httpx_mock.get_requests()[0]
+    body = json.loads(sent.read())
+    assert body["model"] == "gpt-5"
+    assert body["input"] == [{"role": "user", "content": "Hi"}]
+    assert "messages" not in body
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_responses_stream_parses_text_and_function_call_events(httpx_mock):
+    httpx_mock.add_response(
+        method="POST",
+        url="https://api.test.com/v1/responses",
+        text="\n\n".join([
+            'data: {"type":"response.output_text.delta","delta":"Hi"}',
+            (
+                'data: {"type":"response.output_item.added","output_index":0,'
+                '"item":{"id":"fc_1","type":"function_call","call_id":"call_1",'
+                '"name":"Read","arguments":""}}'
+            ),
+            (
+                'data: {"type":"response.function_call_arguments.delta",'
+                '"output_index":0,"item_id":"fc_1","delta":"{\\"file_path\\""}'
+            ),
+            (
+                'data: {"type":"response.function_call_arguments.delta",'
+                '"output_index":0,"item_id":"fc_1","delta":": \\"demo.py\\"}"}'
+            ),
+            (
+                'data: {"type":"response.completed","response":{"usage":'
+                '{"input_tokens":12,"output_tokens":7}}}'
+            ),
+            "data: [DONE]",
+        ]),
+        headers={"content-type": "text/event-stream"},
+    )
+
+    client = OpenAIClient(
+        base_url="https://api.test.com/v1",
+        api_key="test-key",
+        endpoints=[
+            ModelEndpointSettings(
+                id="openai",
+                base_url="https://api.test.com/v1",
+                api_key="test-key",
+                protocol="responses",
+            )
+        ],
+        current_endpoint="openai",
+    )
+    client.current_model = "openai/gpt-5"
+
+    chunks = [
+        chunk
+        async for chunk in client.stream(
+            messages=[{"role": "user", "content": "Hi"}],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "Read",
+                        "description": "Read a file",
+                        "parameters": {"type": "object"},
+                    },
+                }
+            ],
+        )
+    ]
+
+    assert chunks[0].content == "Hi"
+    tool_fragments = [chunk.tool_call for chunk in chunks if chunk.tool_call]
+    assert tool_fragments[0]["id"] == "call_1"
+    assert tool_fragments[0]["name"] == "Read"
+    assert "".join(fragment["arguments"] for fragment in tool_fragments) == '{"file_path": "demo.py"}'
+    assert any(chunk.usage and chunk.usage.input_tokens == 12 for chunk in chunks)
+    sent = httpx_mock.get_requests()[0]
+    body = json.loads(sent.read())
+    assert body["model"] == "gpt-5"
+    assert body["tools"] == [
+        {
+            "type": "function",
+            "name": "Read",
+            "description": "Read a file",
+            "parameters": {"type": "object"},
+        }
+    ]
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_responses_stream_uses_done_event_function_arguments(httpx_mock):
+    httpx_mock.add_response(
+        method="POST",
+        url="https://api.test.com/v1/responses",
+        text="\n\n".join([
+            (
+                'data: {"type":"response.output_item.added","output_index":0,'
+                '"item":{"id":"fc_1","type":"function_call","call_id":"call_1",'
+                '"name":"Read","arguments":""}}'
+            ),
+            (
+                'data: {"type":"response.output_item.done","output_index":0,'
+                '"item":{"id":"fc_1","type":"function_call","call_id":"call_1",'
+                '"name":"Read","arguments":"{\\"file_path\\": \\"demo.py\\"}"}}'
+            ),
+            (
+                'data: {"type":"response.completed","response":{"usage":'
+                '{"input_tokens":12,"output_tokens":7}}}'
+            ),
+            "data: [DONE]",
+        ]),
+        headers={"content-type": "text/event-stream"},
+    )
+
+    client = OpenAIClient(
+        base_url="https://api.test.com/v1",
+        api_key="test-key",
+        endpoints=[
+            ModelEndpointSettings(
+                id="openai",
+                base_url="https://api.test.com/v1",
+                api_key="test-key",
+                protocol="responses",
+            )
+        ],
+        current_endpoint="openai",
+    )
+    client.current_model = "openai/gpt-5"
+
+    chunks = [
+        chunk
+        async for chunk in client.stream(
+            messages=[{"role": "user", "content": "Hi"}],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "Read",
+                        "description": "Read a file",
+                        "parameters": {"type": "object"},
+                    },
+                }
+            ],
+        )
+    ]
+
+    tool_fragments = [chunk.tool_call for chunk in chunks if chunk.tool_call]
+    assert tool_fragments[-1]["id"] == "call_1"
+    assert tool_fragments[-1]["name"] == "Read"
+    assert "".join(fragment["arguments"] for fragment in tool_fragments) == '{"file_path": "demo.py"}'
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_responses_stream_uses_function_arguments_done_event(httpx_mock):
+    httpx_mock.add_response(
+        method="POST",
+        url="https://api.test.com/v1/responses",
+        text="\n\n".join([
+            (
+                'data: {"type":"response.output_item.added","output_index":0,'
+                '"item":{"id":"fc_1","type":"function_call","call_id":"call_1",'
+                '"name":"Read","arguments":""}}'
+            ),
+            (
+                'data: {"type":"response.function_call_arguments.done",'
+                '"output_index":0,"item_id":"fc_1","arguments":"{\\"file_path\\": \\"demo.py\\"}"}'
+            ),
+            "data: [DONE]",
+        ]),
+        headers={"content-type": "text/event-stream"},
+    )
+
+    client = OpenAIClient(
+        base_url="https://api.test.com/v1",
+        api_key="test-key",
+        endpoints=[
+            ModelEndpointSettings(
+                id="openai",
+                base_url="https://api.test.com/v1",
+                api_key="test-key",
+                protocol="responses",
+            )
+        ],
+        current_endpoint="openai",
+    )
+    client.current_model = "openai/gpt-5"
+
+    chunks = [
+        chunk
+        async for chunk in client.stream(
+            messages=[{"role": "user", "content": "Hi"}],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "Read",
+                        "description": "Read a file",
+                        "parameters": {"type": "object"},
+                    },
+                }
+            ],
+        )
+    ]
+
+    tool_fragments = [chunk.tool_call for chunk in chunks if chunk.tool_call]
+    assert "".join(fragment["arguments"] for fragment in tool_fragments) == '{"file_path": "demo.py"}'
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_responses_stream_accepts_arguments_done_without_added_event(httpx_mock):
+    httpx_mock.add_response(
+        method="POST",
+        url="https://api.test.com/v1/responses",
+        text="\n\n".join([
+            (
+                'data: {"type":"response.function_call_arguments.done",'
+                '"output_index":0,"item_id":"fc_1","call_id":"call_1",'
+                '"name":"Read","arguments":"{\\"file_path\\": \\"demo.py\\"}"}'
+            ),
+            "data: [DONE]",
+        ]),
+        headers={"content-type": "text/event-stream"},
+    )
+
+    client = OpenAIClient(
+        base_url="https://api.test.com/v1",
+        api_key="test-key",
+        endpoints=[
+            ModelEndpointSettings(
+                id="openai",
+                base_url="https://api.test.com/v1",
+                api_key="test-key",
+                protocol="responses",
+            )
+        ],
+        current_endpoint="openai",
+    )
+    client.current_model = "openai/gpt-5"
+
+    chunks = [
+        chunk
+        async for chunk in client.stream(
+            messages=[{"role": "user", "content": "Hi"}],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "Read",
+                        "description": "Read a file",
+                        "parameters": {"type": "object"},
+                    },
+                }
+            ],
+        )
+    ]
+
+    tool_fragments = [chunk.tool_call for chunk in chunks if chunk.tool_call]
+    assert tool_fragments == [
+        {
+            "id": "call_1",
+            "index": 0,
+            "name": "Read",
+            "arguments": '{"file_path": "demo.py"}',
+        }
+    ]
     await client.close()
 
 

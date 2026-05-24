@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Optional
 import httpx
 import tiktoken
-from codeflow.config.settings import RetrySettings
+from codeflow.config.settings import ModelEndpointSettings, RetrySettings
 
 from codeflow import __version__ as _CODEFLOW_VERSION
 
@@ -20,6 +20,10 @@ class ModelInfo:
     """Model information from API"""
     id: str
     owned_by: str = "unknown"
+    endpoint_id: str = ""
+    endpoint_name: str = ""
+    raw_id: str = ""
+    protocol: str = "chat"
 
 
 @dataclass
@@ -51,19 +55,99 @@ class OpenAIClient:
         retry_settings: Optional[RetrySettings] = None,
         request_params: Optional[dict[str, Any]] = None,
         usage_recorder: Optional[Callable[..., None]] = None,
+        endpoints: Optional[list[ModelEndpointSettings]] = None,
+        current_endpoint: str = "default",
     ):
         self.base_url = self._normalize_base_url(base_url)
         self.api_key = api_key
-        self.current_model: str = ""
+        self._current_model: str = ""
         self._client: Optional[httpx.AsyncClient] = None
         self.retry_settings = retry_settings or RetrySettings()
         self.request_params: dict[str, Any] = dict(request_params or {})
         self.usage_recorder = usage_recorder
         self._encoder = tiktoken.get_encoding("cl100k_base")
+        self.endpoints: list[ModelEndpointSettings] = []
+        self.current_endpoint = current_endpoint or "default"
+        self.configure_endpoints(
+            endpoints
+            or [
+                ModelEndpointSettings(
+                    id=self.current_endpoint,
+                    name="Default",
+                    base_url=base_url,
+                    api_key=api_key,
+                    protocol="chat",
+                    request_params=dict(request_params or {}),
+                )
+            ],
+            current_endpoint=self.current_endpoint,
+        )
 
-    def _auth_headers(self) -> dict[str, str]:
+    @property
+    def current_model(self) -> str:
+        return self._current_model
+
+    @current_model.setter
+    def current_model(self, value: str | None) -> None:
+        self._current_model = value or ""
+        endpoint_id, _model_id = self._split_model_reference(self._current_model)
+        if endpoint_id:
+            self.set_current_endpoint(endpoint_id)
+
+    def configure_endpoints(
+        self,
+        endpoints: list[ModelEndpointSettings],
+        current_endpoint: str = "default",
+    ) -> None:
+        self.endpoints = [
+            endpoint.model_copy(
+                update={"base_url": self._normalize_base_url(endpoint.base_url)}
+            )
+            for endpoint in endpoints
+        ]
+        if current_endpoint:
+            self.current_endpoint = current_endpoint
+        active = self.endpoint_by_id(self.current_endpoint)
+        if (active is None or not active.enabled) and self.endpoints:
+            enabled = next(
+                (endpoint for endpoint in self.endpoints if endpoint.enabled),
+                None,
+            )
+            self.current_endpoint = (enabled or self.endpoints[0]).id
+        self._apply_active_endpoint()
+
+    def set_current_endpoint(self, endpoint_id: str) -> None:
+        endpoint = self.endpoint_by_id(endpoint_id)
+        if endpoint is None:
+            return
+        if not endpoint.enabled and self.enabled_endpoints():
+            return
+        self.current_endpoint = endpoint_id
+        self._apply_active_endpoint()
+
+    def endpoint_by_id(self, endpoint_id: str) -> Optional[ModelEndpointSettings]:
+        return next((endpoint for endpoint in self.endpoints if endpoint.id == endpoint_id), None)
+
+    def enabled_endpoints(self) -> list[ModelEndpointSettings]:
+        return [endpoint for endpoint in self.endpoints if endpoint.enabled]
+
+    def active_endpoint(self) -> Optional[ModelEndpointSettings]:
+        active = self.endpoint_by_id(self.current_endpoint)
+        if active is not None and (active.enabled or not self.enabled_endpoints()):
+            return active
+        enabled = next((endpoint for endpoint in self.endpoints if endpoint.enabled), None)
+        return enabled or (self.endpoints[0] if self.endpoints else None)
+
+    def _apply_active_endpoint(self) -> None:
+        endpoint = self.active_endpoint()
+        if endpoint is None:
+            return
+        self.base_url = self._normalize_base_url(endpoint.base_url)
+        self.api_key = endpoint.api_key
+
+    def _auth_headers(self, api_key: Optional[str] = None) -> dict[str, str]:
         return {
-            "Authorization": f"Bearer {self.api_key}",
+            "Authorization": f"Bearer {self.api_key if api_key is None else api_key}",
             "User-Agent": USER_AGENT,
         }
     
@@ -93,43 +177,127 @@ class OpenAIClient:
         if self._client:
             await self._client.aclose()
             self._client = None
-    
-    async def list_models(self) -> list[ModelInfo]:
-        """Fetch available models from API"""
+
+    def _request_params_for(self, endpoint: ModelEndpointSettings) -> dict[str, Any]:
+        params = dict(self.request_params or {})
+        params.update(endpoint.request_params or {})
+        return params
+
+    def _split_model_reference(self, model: str) -> tuple[str | None, str]:
+        if "/" not in (model or ""):
+            return None, model or ""
+        endpoint_id, raw_model = model.split("/", 1)
+        if self.endpoint_by_id(endpoint_id) is None:
+            return None, model
+        return endpoint_id, raw_model
+
+    def _resolve_endpoint_and_model(
+        self,
+        model: Optional[str] = None,
+    ) -> tuple[ModelEndpointSettings, str, str]:
+        selected_model = model or self.current_model
+        if not selected_model:
+            raise ValueError("No model selected")
+
+        endpoint_id, raw_model = self._split_model_reference(selected_model)
+        endpoint = self.endpoint_by_id(endpoint_id) if endpoint_id else self.active_endpoint()
+        if endpoint is not None and not endpoint.enabled and self.enabled_endpoints():
+            endpoint = self.active_endpoint()
+            raw_model = endpoint.default_model if endpoint and endpoint.default_model else raw_model
+            selected_model = (
+                self._model_list_reference(endpoint, raw_model, prefix=True)
+                if endpoint and raw_model
+                else raw_model
+            )
+        if endpoint is None:
+            raise ValueError("No model endpoint selected")
+        if endpoint_id:
+            self.set_current_endpoint(endpoint_id)
+        return endpoint, raw_model, selected_model
+
+    def _model_list_reference(
+        self,
+        endpoint: ModelEndpointSettings,
+        model_id: str,
+        *,
+        prefix: bool,
+    ) -> str:
+        if prefix:
+            return f"{endpoint.id}/{model_id}"
+        return model_id
+
+    async def _list_models_for_endpoint(
+        self,
+        endpoint: ModelEndpointSettings,
+        *,
+        prefix: bool,
+    ) -> list[ModelInfo]:
+        base_url = self._normalize_base_url(endpoint.base_url)
         resp = await self.client.get(
-            f"{self.base_url}/v1/models",
-            headers=self._auth_headers(),
+            f"{base_url}/v1/models",
+            headers=self._auth_headers(endpoint.api_key),
         )
         resp.raise_for_status()
         data = resp.json()
         return [
-            ModelInfo(id=m["id"], owned_by=m.get("owned_by", "unknown"))
+            ModelInfo(
+                id=self._model_list_reference(endpoint, m["id"], prefix=prefix),
+                owned_by=m.get("owned_by", "unknown"),
+                endpoint_id=endpoint.id,
+                endpoint_name=endpoint.name,
+                raw_id=m["id"],
+                protocol=endpoint.protocol,
+            )
             for m in data.get("data", [])
+            if isinstance(m, dict) and m.get("id")
         ]
     
-    async def _stream_internal(
+    async def list_models(self) -> list[ModelInfo]:
+        """Fetch available models from every enabled endpoint."""
+        endpoints = self.enabled_endpoints()
+        if not endpoints and self.active_endpoint() is not None:
+            endpoints = [self.active_endpoint()]
+        prefix = len(endpoints) > 1 or any(endpoint.id != "default" for endpoint in endpoints)
+
+        models: list[ModelInfo] = []
+        errors: list[Exception] = []
+        for endpoint in endpoints:
+            try:
+                models.extend(
+                    await self._list_models_for_endpoint(endpoint, prefix=prefix)
+                )
+            except Exception as exc:
+                errors.append(exc)
+                if len(endpoints) == 1:
+                    raise
+                from codeflow import debug
+                debug.log_error(exc, f"Unable to list models for endpoint {endpoint.id}")
+
+        if not models and errors:
+            raise errors[0]
+        return models
+
+    def _chat_payload(
         self,
+        *,
+        endpoint: ModelEndpointSettings,
+        model: str,
         messages: list[dict],
-        tools: Optional[list[dict]] = None,
-        model: Optional[str] = None
-    ) -> AsyncIterator[StreamChunk]:
-        """Internal stream method without retry logic"""
-        model = model or self.current_model
-        if not model:
-            raise ValueError("No model selected")
-        
+        tools: Optional[list[dict]],
+        stream: bool,
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
-            "stream": True,
         }
+        if stream:
+            payload["stream"] = True
+
         stream_options_configured = False
-        # Forward configured request parameters (temperature, top_p, etc.)
-        # without letting them clobber the core protocol fields.
-        for key, value in self.request_params.items():
-            if key in {"model", "messages", "stream", "tools"}:
+        for key, value in self._request_params_for(endpoint).items():
+            if key in {"model", "messages", "input", "stream", "tools"}:
                 continue
-            if key == "stream_options":
+            if stream and key == "stream_options":
                 stream_options_configured = True
                 if isinstance(value, dict):
                     payload["stream_options"] = dict(value)
@@ -137,23 +305,150 @@ class OpenAIClient:
                     payload["stream_options"] = value
                 continue
             payload[key] = value
-        if not stream_options_configured:
-            payload["stream_options"] = {"include_usage": True}
-        elif isinstance(payload.get("stream_options"), dict):
-            payload["stream_options"].setdefault("include_usage", True)
+
+        if stream:
+            if not stream_options_configured:
+                payload["stream_options"] = {"include_usage": True}
+            elif isinstance(payload.get("stream_options"), dict):
+                payload["stream_options"].setdefault("include_usage", True)
         if tools:
             payload["tools"] = tools
+        return payload
+
+    def _responses_payload(
+        self,
+        *,
+        endpoint: ModelEndpointSettings,
+        model: str,
+        messages: list[dict],
+        tools: Optional[list[dict]],
+        stream: bool,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": model,
+            "input": self._messages_to_responses_input(messages),
+        }
+        if stream:
+            payload["stream"] = True
+        for key, value in self._request_params_for(endpoint).items():
+            if key in {
+                "model",
+                "messages",
+                "input",
+                "stream",
+                "tools",
+                "stream_options",
+            }:
+                continue
+            payload[key] = value
+        if tools:
+            payload["tools"] = self._tools_to_responses_tools(tools)
+        return payload
+
+    def _messages_to_responses_input(self, messages: list[dict]) -> list[dict]:
+        items: list[dict] = []
+        for message in messages:
+            role = message.get("role", "user")
+            if role == "tool":
+                items.append({
+                    "type": "function_call_output",
+                    "call_id": message.get("tool_call_id") or "",
+                    "output": message.get("content") or "",
+                })
+                continue
+
+            tool_calls = message.get("tool_calls") or []
+            content = message.get("content")
+            if content:
+                items.append({"role": role, "content": content})
+            if tool_calls:
+                for tool_call in tool_calls:
+                    function = tool_call.get("function") or {}
+                    items.append({
+                        "type": "function_call",
+                        "call_id": tool_call.get("id") or "",
+                        "name": function.get("name") or "",
+                        "arguments": function.get("arguments") or "",
+                    })
+                continue
+            if not content and role in {"system", "developer", "user", "assistant"}:
+                items.append({"role": role, "content": ""})
+        return items
+
+    def _tools_to_responses_tools(self, tools: list[dict]) -> list[dict]:
+        converted: list[dict] = []
+        for tool in tools:
+            if tool.get("type") != "function":
+                converted.append(dict(tool))
+                continue
+            function = tool.get("function")
+            if isinstance(function, dict):
+                converted.append({
+                    "type": "function",
+                    "name": function.get("name", ""),
+                    "description": function.get("description", ""),
+                    "parameters": function.get("parameters", {}),
+                })
+            else:
+                converted.append(dict(tool))
+        return converted
+
+    async def _stream_internal(
+        self,
+        messages: list[dict],
+        tools: Optional[list[dict]] = None,
+        model: Optional[str] = None
+    ) -> AsyncIterator[StreamChunk]:
+        """Internal stream method without retry logic"""
+        endpoint, raw_model, selected_model = self._resolve_endpoint_and_model(model)
+        if endpoint.protocol == "responses":
+            async for chunk in self._responses_stream_internal(
+                endpoint=endpoint,
+                raw_model=raw_model,
+                selected_model=selected_model,
+                messages=messages,
+                tools=tools,
+            ):
+                yield chunk
+            return
+
+        async for chunk in self._chat_stream_internal(
+            endpoint=endpoint,
+            raw_model=raw_model,
+            selected_model=selected_model,
+            messages=messages,
+            tools=tools,
+        ):
+            yield chunk
+
+    async def _chat_stream_internal(
+        self,
+        *,
+        endpoint: ModelEndpointSettings,
+        raw_model: str,
+        selected_model: str,
+        messages: list[dict],
+        tools: Optional[list[dict]],
+    ) -> AsyncIterator[StreamChunk]:
+        payload = self._chat_payload(
+            endpoint=endpoint,
+            model=raw_model,
+            messages=messages,
+            tools=tools,
+            stream=True,
+        )
 
         input_tokens_estimate = self._estimate_request_tokens(messages, tools)
         output_tokens_estimate = 0
         reported_usage: Optional[TokenUsage] = None
         started_at = time.perf_counter()
         completed = False
+        base_url = self._normalize_base_url(endpoint.base_url)
         
         async with self.client.stream(
             "POST",
-            f"{self.base_url}/v1/chat/completions",
-            headers=self._auth_headers(),
+            f"{base_url}/v1/chat/completions",
+            headers=self._auth_headers(endpoint.api_key),
             json=payload
         ) as resp:
             if resp.status_code >= 400:
@@ -165,7 +460,7 @@ class OpenAIClient:
                         request=resp.request,
                         response=resp,
                     ),
-                    f"API error {resp.status_code} on {self.base_url}/v1/chat/completions",
+                    f"API error {resp.status_code} on {base_url}/v1/chat/completions",
                 )
                 resp.raise_for_status()
             async for line in resp.aiter_lines():
@@ -185,7 +480,82 @@ class OpenAIClient:
 
         if completed:
             self._record_usage(
-                model_name=model,
+                model_name=selected_model,
+                elapsed_ms=(time.perf_counter() - started_at) * 1000,
+                usage=reported_usage,
+                fallback_input_tokens=input_tokens_estimate,
+                fallback_output_tokens=output_tokens_estimate,
+            )
+
+    async def _responses_stream_internal(
+        self,
+        *,
+        endpoint: ModelEndpointSettings,
+        raw_model: str,
+        selected_model: str,
+        messages: list[dict],
+        tools: Optional[list[dict]],
+    ) -> AsyncIterator[StreamChunk]:
+        payload = self._responses_payload(
+            endpoint=endpoint,
+            model=raw_model,
+            messages=messages,
+            tools=tools,
+            stream=True,
+        )
+        input_tokens_estimate = self._estimate_request_tokens(messages, tools)
+        output_tokens_estimate = 0
+        reported_usage: Optional[TokenUsage] = None
+        started_at = time.perf_counter()
+        completed = False
+        base_url = self._normalize_base_url(endpoint.base_url)
+        response_calls: dict[str, dict[str, Any]] = {}
+        item_to_call_key: dict[str, str] = {}
+        output_index_to_call_key: dict[str, str] = {}
+
+        async with self.client.stream(
+            "POST",
+            f"{base_url}/v1/responses",
+            headers=self._auth_headers(endpoint.api_key),
+            json=payload,
+        ) as resp:
+            if resp.status_code >= 400:
+                error_body = (await resp.aread()).decode("utf-8", errors="replace")
+                from codeflow import debug
+                debug.log_error(
+                    httpx.HTTPStatusError(
+                        f"HTTP {resp.status_code}: {error_body}",
+                        request=resp.request,
+                        response=resp,
+                    ),
+                    f"API error {resp.status_code} on {base_url}/v1/responses",
+                )
+                resp.raise_for_status()
+
+            async for line in resp.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                data_str = line[6:]
+                if data_str == "[DONE]":
+                    completed = True
+                    break
+                chunks = self._parse_responses_event(
+                    data_str,
+                    response_calls=response_calls,
+                    item_to_call_key=item_to_call_key,
+                    output_index_to_call_key=output_index_to_call_key,
+                )
+                for chunk in chunks:
+                    if chunk.usage is not None:
+                        reported_usage = chunk.usage
+                    output_tokens_estimate += self._estimate_chunk_output_tokens(chunk)
+                    yield chunk
+            else:
+                completed = True
+
+        if completed:
+            self._record_usage(
+                model_name=selected_model,
                 elapsed_ms=(time.perf_counter() - started_at) * 1000,
                 usage=reported_usage,
                 fallback_input_tokens=input_tokens_estimate,
@@ -272,6 +642,185 @@ class OpenAIClient:
                     "Dropped malformed SSE chunk",
                 )
             return None
+
+    def _parse_responses_event(
+        self,
+        data_str: str,
+        *,
+        response_calls: dict[str, dict[str, Any]],
+        item_to_call_key: dict[str, str],
+        output_index_to_call_key: dict[str, str],
+    ) -> list[StreamChunk]:
+        try:
+            data = json.loads(data_str)
+        except json.JSONDecodeError:
+            if data_str:
+                from codeflow import debug
+                debug.log_error(ValueError(data_str), "Dropped malformed Responses SSE event")
+            return []
+
+        event_type = data.get("type")
+        if event_type == "response.output_text.delta":
+            return [StreamChunk(content=str(data.get("delta") or ""))]
+
+        if event_type in {
+            "response.reasoning_text.delta",
+            "response.reasoning_summary_text.delta",
+        }:
+            return [StreamChunk(reasoning_content=str(data.get("delta") or ""))]
+
+        if event_type == "response.output_item.added":
+            item = data.get("item") or {}
+            if item.get("type") != "function_call":
+                return []
+            output_index = self._int_value(data.get("output_index", item.get("output_index", 0)))
+            item_id = str(item.get("id") or "")
+            call_id = str(item.get("call_id") or item_id or f"call_{output_index}")
+            call_key = call_id or item_id or str(output_index)
+            if item_id:
+                item_to_call_key[item_id] = call_key
+            output_index_to_call_key[str(output_index)] = call_key
+            response_calls[call_key] = {
+                "id": call_id,
+                "index": output_index,
+                "name": item.get("name"),
+                "arguments": item.get("arguments") or "",
+            }
+            tool_call = {
+                "id": call_id,
+                "index": output_index,
+                "name": item.get("name"),
+                "arguments": item.get("arguments") or "",
+            }
+            return [
+                StreamChunk(
+                    tool_call=tool_call,
+                    tool_calls=[tool_call],
+                    finish_reason="tool_calls",
+                )
+            ]
+
+        if event_type == "response.function_call_arguments.delta":
+            output_index = self._int_value(data.get("output_index", 0))
+            item_id = str(data.get("item_id") or "")
+            call_key = (
+                item_to_call_key.get(item_id)
+                or output_index_to_call_key.get(str(output_index))
+                or item_id
+                or str(output_index)
+            )
+            call = response_calls.setdefault(
+                call_key,
+                {
+                    "id": call_key,
+                    "index": output_index,
+                    "name": None,
+                    "arguments": "",
+                },
+            )
+            delta = str(data.get("delta") or "")
+            call["arguments"] = str(call.get("arguments") or "") + delta
+            tool_call = {
+                "id": call.get("id"),
+                "index": call.get("index", output_index),
+                "name": call.get("name"),
+                "arguments": delta,
+            }
+            return [
+                StreamChunk(
+                    tool_call=tool_call,
+                    tool_calls=[tool_call],
+                    finish_reason="tool_calls",
+                )
+            ]
+
+        if event_type == "response.function_call_arguments.done":
+            output_index = self._int_value(data.get("output_index", 0))
+            item_id = str(data.get("item_id") or "")
+            call_id = str(data.get("call_id") or "")
+            name = data.get("name")
+            call_key = (
+                item_to_call_key.get(item_id)
+                or output_index_to_call_key.get(str(output_index))
+                or call_id
+                or item_id
+                or str(output_index)
+            )
+            call = response_calls.setdefault(
+                call_key,
+                {
+                    "id": call_id or call_key,
+                    "index": output_index,
+                    "name": name,
+                    "arguments": "",
+                },
+            )
+            if call_id:
+                call["id"] = call_id
+            if name:
+                call["name"] = name
+            existing_arguments = str(call.get("arguments") or "")
+            if existing_arguments:
+                return []
+            arguments = str(data.get("arguments") or "")
+            call["arguments"] = arguments
+            tool_call = {
+                "id": call.get("id"),
+                "index": call.get("index", output_index),
+                "name": call.get("name"),
+                "arguments": arguments,
+            }
+            return [
+                StreamChunk(
+                    tool_call=tool_call,
+                    tool_calls=[tool_call],
+                    finish_reason="tool_calls",
+                )
+            ]
+
+        if event_type == "response.output_item.done":
+            item = data.get("item") or {}
+            if item.get("type") != "function_call":
+                return []
+            output_index = self._int_value(data.get("output_index", item.get("output_index", 0)))
+            item_id = str(item.get("id") or "")
+            call_id = str(item.get("call_id") or item_id or f"call_{output_index}")
+            call_key = (
+                item_to_call_key.get(item_id)
+                or output_index_to_call_key.get(str(output_index))
+                or call_id
+            )
+            existing = response_calls.get(call_key)
+            arguments = str(item.get("arguments") or "")
+            existing_arguments = str((existing or {}).get("arguments") or "")
+            if existing_arguments:
+                return []
+            if existing is not None:
+                existing["arguments"] = arguments
+            tool_call = {
+                "id": call_id,
+                "index": output_index,
+                "name": item.get("name"),
+                "arguments": arguments,
+            }
+            return [
+                StreamChunk(
+                    tool_call=tool_call,
+                    tool_calls=[tool_call],
+                    finish_reason="tool_calls",
+                )
+            ]
+
+        if event_type == "response.completed":
+            response = data.get("response") or {}
+            return [
+                StreamChunk(
+                    finish_reason="stop",
+                    usage=self._parse_usage(response.get("usage")),
+                )
+            ]
+
+        return []
 
     def _parse_usage(self, usage: Any) -> Optional[TokenUsage]:
         if not isinstance(usage, dict):
@@ -387,25 +936,45 @@ class OpenAIClient:
         model: Optional[str] = None
     ) -> str:
         """Non-streaming completion"""
-        model = model or self.current_model
-        if not model:
-            raise ValueError("No model selected")
-        
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-        }
-        for key, value in self.request_params.items():
-            if key in {"model", "messages", "stream", "tools"}:
-                continue
-            payload[key] = value
-        if tools:
-            payload["tools"] = tools
+        endpoint, raw_model, selected_model = self._resolve_endpoint_and_model(model)
+        if endpoint.protocol == "responses":
+            return await self._responses_complete(
+                endpoint=endpoint,
+                raw_model=raw_model,
+                selected_model=selected_model,
+                messages=messages,
+                tools=tools,
+            )
+        return await self._chat_complete(
+            endpoint=endpoint,
+            raw_model=raw_model,
+            selected_model=selected_model,
+            messages=messages,
+            tools=tools,
+        )
+
+    async def _chat_complete(
+        self,
+        *,
+        endpoint: ModelEndpointSettings,
+        raw_model: str,
+        selected_model: str,
+        messages: list[dict],
+        tools: Optional[list[dict]],
+    ) -> str:
+        payload = self._chat_payload(
+            endpoint=endpoint,
+            model=raw_model,
+            messages=messages,
+            tools=tools,
+            stream=False,
+        )
         input_tokens_estimate = self._estimate_request_tokens(messages, tools)
         started_at = time.perf_counter()
+        base_url = self._normalize_base_url(endpoint.base_url)
         resp = await self.client.post(
-            f"{self.base_url}/v1/chat/completions",
-            headers=self._auth_headers(),
+            f"{base_url}/v1/chat/completions",
+            headers=self._auth_headers(endpoint.api_key),
             json=payload
         )
         resp.raise_for_status()
@@ -414,13 +983,71 @@ class OpenAIClient:
         message = choices[0].get("message") or {}
         content = message.get("content") or ""
         self._record_usage(
-            model_name=model,
+            model_name=selected_model,
             elapsed_ms=(time.perf_counter() - started_at) * 1000,
             usage=self._parse_usage(data.get("usage")),
             fallback_input_tokens=input_tokens_estimate,
             fallback_output_tokens=self._estimate_text_tokens(content),
         )
         return content
+
+    async def _responses_complete(
+        self,
+        *,
+        endpoint: ModelEndpointSettings,
+        raw_model: str,
+        selected_model: str,
+        messages: list[dict],
+        tools: Optional[list[dict]],
+    ) -> str:
+        payload = self._responses_payload(
+            endpoint=endpoint,
+            model=raw_model,
+            messages=messages,
+            tools=tools,
+            stream=False,
+        )
+        input_tokens_estimate = self._estimate_request_tokens(messages, tools)
+        started_at = time.perf_counter()
+        base_url = self._normalize_base_url(endpoint.base_url)
+        resp = await self.client.post(
+            f"{base_url}/v1/responses",
+            headers=self._auth_headers(endpoint.api_key),
+            json=payload,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        content = self._extract_responses_output_text(data)
+        self._record_usage(
+            model_name=selected_model,
+            elapsed_ms=(time.perf_counter() - started_at) * 1000,
+            usage=self._parse_usage(data.get("usage")),
+            fallback_input_tokens=input_tokens_estimate,
+            fallback_output_tokens=self._estimate_text_tokens(content),
+        )
+        return content
+
+    def _extract_responses_output_text(self, data: dict[str, Any]) -> str:
+        output_text = data.get("output_text")
+        if isinstance(output_text, str):
+            return output_text
+
+        parts: list[str] = []
+        for item in data.get("output") or []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "message":
+                for content_item in item.get("content") or []:
+                    if not isinstance(content_item, dict):
+                        continue
+                    text = content_item.get("text")
+                    if isinstance(text, str):
+                        parts.append(text)
+            elif item.get("type") in {"output_text", "message"}:
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
 
 
 def _should_retry(exception: Exception, settings: RetrySettings) -> bool:

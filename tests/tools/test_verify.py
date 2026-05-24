@@ -1,4 +1,5 @@
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -31,16 +32,37 @@ async def test_verify_records_failed_command(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_verify_discovers_pytest_command(tmp_path: Path):
+async def test_verify_discovers_pytest_command(tmp_path: Path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text("[project]\nname='demo'\n", encoding="utf-8")
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_demo.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+
+    calls = []
+
+    class FakeProcess:
+        returncode = 0
+        pid = 12345
+
+        async def communicate(self):
+            return b"pytest passed\n", b""
+
+    async def fake_create_subprocess_shell(command, **kwargs):
+        calls.append((command, kwargs))
+        return FakeProcess()
+
+    monkeypatch.setattr(
+        "codeflow.tools.verify.asyncio.create_subprocess_shell",
+        fake_create_subprocess_shell,
+    )
 
     tool = VerifyTool(workspace_root=tmp_path)
     result = await tool.execute(timeout=30000)
 
     assert "Command: python -m pytest tests/ -q" in result
     assert "Verification: passed" in result
+    assert calls
+    assert calls[0][0] == f"{sys.executable} -m pytest tests/ -q"
+    assert calls[0][1]["cwd"] == str(tmp_path)
 
 
 @pytest.mark.asyncio

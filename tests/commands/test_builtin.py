@@ -10,7 +10,7 @@ from codeflow.commands.builtin import (
     ToolsCommand, SkillsCommand, QuitCommand,
     ModelCommand, AuthCommand, ChatCommand,
     VerifyCommand, DiffCommand, FormatCommand, RevertCommand, EvalCommand,
-    MonitorCommand, ExportCommand, MentionCommand,
+    MonitorCommand, ExportCommand, MentionCommand, EndpointsCommand,
 )
 
 
@@ -180,6 +180,18 @@ async def test_model_command_api_error(mock_app):
     assert "Could not fetch models" in result.message
 
 
+@pytest.mark.asyncio
+async def test_model_command_tui_opens_picker(mock_app):
+    cmd = ModelCommand()
+    mock_app.command_ui = "tui"
+    ctx = CommandContext(app=mock_app, args=[], raw_input="/models")
+
+    result = await cmd.execute(ctx)
+
+    assert result.success is True
+    assert result.actions[0].type == "open_model_picker"
+
+
 # AuthCommand tests
 @pytest.mark.asyncio
 async def test_auth_command_start(mock_app):
@@ -195,6 +207,31 @@ async def test_auth_command_start(mock_app):
     
     assert result.require_input is True
     assert "API Key" in result.prompt
+
+
+@pytest.mark.asyncio
+async def test_auth_command_tui_opens_endpoint_manager(mock_app):
+    cmd = AuthCommand()
+    mock_app.command_ui = "tui"
+    ctx = CommandContext(app=mock_app, args=[], raw_input="/auth")
+
+    result = await cmd.execute(ctx)
+
+    assert result.success is True
+    assert result.require_input is False
+    assert result.actions[0].type == "open_endpoint_manager"
+
+
+@pytest.mark.asyncio
+async def test_endpoints_command_tui_opens_endpoint_manager(mock_app):
+    cmd = EndpointsCommand()
+    mock_app.command_ui = "tui"
+    ctx = CommandContext(app=mock_app, args=[], raw_input="/endpoints")
+
+    result = await cmd.execute(ctx)
+
+    assert result.success is True
+    assert result.actions[0].type == "open_endpoint_manager"
 
 
 @pytest.mark.asyncio

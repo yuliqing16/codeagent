@@ -59,6 +59,10 @@ def _string(value, default):
     return value if isinstance(value, str) else default
 
 
+def _dict(value, default=None):
+    return value if isinstance(value, dict) else ({} if default is None else default)
+
+
 def _tool_timeout_ms(settings: Settings) -> int:
     value = getattr(getattr(settings, "tools", None), "default_timeout_ms", 300000)
     return int(_number(value, 300000))
@@ -99,6 +103,11 @@ def _retry_settings(settings: Settings):
     return None
 
 
+def _model_endpoints(settings: Settings):
+    endpoints = getattr(getattr(settings, "model", None), "endpoints", None)
+    return endpoints if isinstance(endpoints, list) else None
+
+
 def build_runtime(
     settings: Settings,
     cwd: Optional[str] = None,
@@ -130,8 +139,13 @@ def build_runtime(
         base_url=settings.model.base_url,
         api_key=settings.model.api_key,
         retry_settings=_retry_settings(settings),
-        request_params=getattr(settings.model, "request_params", None),
+        request_params=_dict(getattr(settings.model, "request_params", None)),
         usage_recorder=record_model_usage,
+        endpoints=_model_endpoints(settings),
+        current_endpoint=_string(
+            getattr(settings.model, "current_endpoint", None),
+            "default",
+        ),
     )
     model_client.current_model = settings.model.current_model
 

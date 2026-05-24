@@ -43,9 +43,26 @@ class HeadlessRunner:
     def action_clear_context(self):
         self.agent.context.clear()
 
+    def sync_model_client_from_settings(self):
+        sync_active = getattr(type(self.settings.model), "sync_active_endpoint", None)
+        if callable(sync_active):
+            self.settings.model.sync_active_endpoint()
+        configure = getattr(self.model_client, "configure_endpoints", None)
+        endpoints = getattr(self.settings.model, "endpoints", None)
+        if callable(configure) and isinstance(endpoints, list):
+            configure(
+                endpoints,
+                current_endpoint=getattr(self.settings.model, "current_endpoint", "default"),
+            )
+        self.model_client.current_model = getattr(self.settings.model, "current_model", "")
+
     def set_current_model(self, model_id: str):
-        self.model_client.current_model = model_id
-        self.settings.model.current_model = model_id
+        set_current_model = getattr(type(self.settings.model), "set_current_model", None)
+        if callable(set_current_model):
+            self.settings.model.set_current_model(model_id)
+        else:
+            self.settings.model.current_model = model_id
+        self.sync_model_client_from_settings()
 
     def exit(self):
         pass
@@ -117,7 +134,7 @@ class HeadlessRunner:
                 if action_output:
                     output_parts.append(action_output)
 
-            if execution.command is not None and execution.command.name in {"auth", "model"}:
+            if execution.command is not None and execution.command.name in {"auth", "model", "endpoints"}:
                 save_settings(self.settings)
 
             content = "\n".join(part for part in output_parts if part)
@@ -188,6 +205,11 @@ class HeadlessRunner:
             print(message)
             return message
 
+        if action.type == "open_endpoint_manager":
+            message = "Endpoint manager is not available in headless mode. Use /auth or edit config.yaml."
+            print(message)
+            return message
+
         return ""
 
     async def _run_agent_message(
@@ -207,6 +229,7 @@ class HeadlessRunner:
 
         original_model = self.model_client.current_model
         original_settings_model = getattr(self.settings.model, "current_model", None)
+        original_settings_endpoint = getattr(self.settings.model, "current_endpoint", None)
         if model:
             self.set_current_model(model)
 
@@ -261,8 +284,11 @@ class HeadlessRunner:
             return HeadlessResult(success=False, content="", error=str(e), exit_code=1)
         finally:
             if model:
-                self.model_client.current_model = original_model
                 self.settings.model.current_model = original_settings_model
+                if original_settings_endpoint is not None:
+                    self.settings.model.current_endpoint = original_settings_endpoint
+                self.sync_model_client_from_settings()
+                self.model_client.current_model = original_model
 
     async def run(self, message: str) -> HeadlessResult:
         """Run a message or slash command and return the final response."""

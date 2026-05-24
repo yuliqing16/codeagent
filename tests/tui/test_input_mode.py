@@ -114,6 +114,12 @@ class InputTestApp(App):
         yield UserInput()
 
 
+def _submit_input(input_widget: UserInput, text: str, mode: InputMode = InputMode.PROMPT):
+    input_widget.current_mode = mode
+    input_widget.value = text
+    input_widget.on_input_submitted(Input.Submitted(input_widget, text))
+
+
 class TestInputModeAsync:
     """Async tests for input mode with app context"""
     
@@ -147,7 +153,7 @@ class TestInputModeAsync:
 
             await pilot.click(UserInput)
             await pilot.press("/", "h", "e", "l", "p")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
 
             assert input_widget.current_mode == InputMode.COMMAND
             assert input_widget.value == "help"
@@ -160,7 +166,7 @@ class TestInputModeAsync:
 
             await pilot.click(UserInput)
             await pilot.press("!", "l", "s")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
 
             assert input_widget.current_mode == InputMode.SHELL
             assert input_widget.value == "ls"
@@ -171,22 +177,20 @@ class TestInputModeAsync:
         async with InputTestApp().run_test() as pilot:
             input_widget = pilot.app.query_one(UserInput)
 
-            await pilot.click(UserInput)
-            await pilot.press("f", "i", "r", "s", "t", "enter")
-            await pilot.pause(delay=0.1)
-            await pilot.press("s", "e", "c", "o", "n", "d", "enter")
-            await pilot.pause(delay=0.1)
+            _submit_input(input_widget, "first")
+            _submit_input(input_widget, "second")
+            input_widget.focus()
 
             await pilot.press("up")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             assert input_widget.value == "second"
 
             await pilot.press("up")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             assert input_widget.value == "first"
 
             await pilot.press("down")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             assert input_widget.value == "second"
 
     @pytest.mark.asyncio
@@ -195,18 +199,16 @@ class TestInputModeAsync:
         async with InputTestApp().run_test() as pilot:
             input_widget = pilot.app.query_one(UserInput)
 
-            await pilot.click(UserInput)
-            await pilot.press("f", "i", "r", "s", "t", "enter")
-            await pilot.pause(delay=0.1)
-            await pilot.press("d", "r", "a", "f", "t")
-            await pilot.pause(delay=0.1)
+            _submit_input(input_widget, "first")
+            input_widget.value = "draft"
+            input_widget.focus()
 
             await pilot.press("up")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             assert input_widget.value == "first"
 
             await pilot.press("down")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             assert input_widget.value == "draft"
 
     @pytest.mark.asyncio
@@ -215,34 +217,31 @@ class TestInputModeAsync:
         async with InputTestApp().run_test() as pilot:
             input_widget = pilot.app.query_one(UserInput)
 
-            await pilot.click(UserInput)
-            await pilot.press("/", "h", "e", "l", "p", "enter")
-            await pilot.pause(delay=0.1)
-            await pilot.press("p", "r", "o", "m", "p", "t", "enter")
-            await pilot.pause(delay=0.1)
-            await pilot.press("!", "l", "s", "enter")
-            await pilot.pause(delay=0.1)
+            _submit_input(input_widget, "help", InputMode.COMMAND)
+            _submit_input(input_widget, "prompt")
+            _submit_input(input_widget, "ls", InputMode.SHELL)
+            input_widget.focus()
 
             await pilot.press("up")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             assert input_widget.current_mode == InputMode.PROMPT
             assert input_widget.value == "prompt"
 
             await pilot.press("escape")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             await pilot.press("/")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             await pilot.press("up")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             assert input_widget.current_mode == InputMode.COMMAND
             assert input_widget.value == "help"
 
             await pilot.press("escape")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             await pilot.press("!")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             await pilot.press("up")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             assert input_widget.current_mode == InputMode.SHELL
             assert input_widget.value == "ls"
 
@@ -266,15 +265,15 @@ class TestInputModeAsync:
             await pilot.press("/")
             completer.show("")
             await pilot.press("up")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             assert input_widget.value == "mock"
 
             await pilot.press("up")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             assert input_widget.value == "help"
 
             await pilot.press("down")
-            await pilot.pause(delay=0.1)
+            await pilot.pause()
             assert input_widget.value == "mock"
 
 
@@ -335,7 +334,7 @@ async def test_input_container_mode_hint_tracks_collaboration_and_input_modes():
 
         container.set_collaboration_mode(CollaborationMode.PLAN)
         input_widget.current_mode = InputMode.SHELL
-        await pilot.pause(delay=0.1)
+        await pilot.pause()
 
         hint_text = container.get_mode_hint_text()
 
@@ -363,7 +362,7 @@ async def test_input_container_prefix_updates_with_mode():
 
         await pilot.click(UserInput)
         await pilot.press("/")
-        await pilot.pause(delay=0.1)
+        await pilot.pause()
 
         assert "/" in str(prefix.render())
 

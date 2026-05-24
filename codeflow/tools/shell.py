@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import signal
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -184,12 +185,18 @@ Output format:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(resolved_workdir) if resolved_workdir else None,
+                start_new_session=True,
             )
 
             try:
                 stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
             except asyncio.TimeoutError:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                except OSError:
+                    proc.kill()
                 await proc.wait()
                 return f"Error: Command timed out after {timeout_seconds}s"
 

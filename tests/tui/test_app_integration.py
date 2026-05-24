@@ -11,7 +11,7 @@ import pytest
 import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from textual.widgets import Static
+from textual.widgets import Input, Static
 from textual.geometry import Size
 from codeflow.commands.base import CommandAction
 from codeflow.collaboration import CollaborationMode
@@ -27,6 +27,7 @@ from codeflow.tui.widgets.input import UserInput, InputMode, CommandCompleter, I
 from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.preview import PreviewWidget
 from codeflow.tui.widgets.sidebar import AgentSidebarWidget, SidebarTab
+from codeflow.tui.screens.model_select import EndpointManagerScreen
 
 
 @pytest.fixture
@@ -46,6 +47,45 @@ def mock_settings():
         tools=ToolSettings(shell=ShellToolSettings(timeout=5)),
         retry=RetrySettings(max_attempts=1)
     )
+
+
+async def _wait_until(pilot, predicate, *, attempts: int = 50):
+    for _ in range(attempts):
+        if predicate():
+            return
+        await pilot.pause()
+    assert predicate()
+
+
+async def _wait_for_messages(chat: ChatWidget, count: int, pilot, *, attempts: int = 50):
+    await _wait_until(pilot, lambda: len(chat._messages) >= count, attempts=attempts)
+
+
+async def _wait_for_request_finished(app: CodeFlowApp, pilot, *, attempts: int = 50):
+    for _ in range(attempts):
+        await pilot.pause()
+        if app._current_request_task is None and not app._is_running:
+            return
+    assert app._current_request_task is None
+    assert not app._is_running
+
+
+async def _wait_for_decision_widget(app: CodeFlowApp, pilot, *, attempts: int = 50):
+    widget = None
+    for _ in range(attempts):
+        widgets = list(app.query(DecisionSelectorWidget))
+        if widgets:
+            widget = widgets[0]
+            break
+        await pilot.pause()
+    assert widget is not None
+    return widget
+
+
+def _submit_input(input_widget: UserInput, text: str, mode: InputMode = InputMode.PROMPT):
+    input_widget.current_mode = mode
+    input_widget.value = text
+    input_widget.on_input_submitted(Input.Submitted(input_widget, text))
 
 
 class TestAppStartup:
@@ -240,6 +280,18 @@ class TestKeyBindings:
                     
                     # Action should be called
                     mock_action.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_model_picker_selection_persists_settings(self, mock_settings):
+        """Selecting a model from the picker should update and save settings."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings), \
+             patch('codeflow.tui.app.save_settings') as mock_save_settings:
+            app = CodeFlowApp()
+            async with app.run_test():
+                app._on_model_selected("test-endpoint/test-model-2")
+
+            assert mock_settings.model.current_model == "test-endpoint/test-model-2"
+            mock_save_settings.assert_called_once_with(mock_settings)
     
     @pytest.mark.asyncio
     async def test_skills_binding(self, mock_settings):
@@ -278,7 +330,7 @@ class TestInputModes:
                 await pilot.click(UserInput)
                 await pilot.press("/")
                 # Need to wait for input change events to process
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 
                 assert input_widget.current_mode == InputMode.COMMAND
                 assert input_widget.value == ""
@@ -293,7 +345,7 @@ class TestInputModes:
                 
                 await pilot.click(UserInput)
                 await pilot.press("!")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 
                 assert input_widget.current_mode == InputMode.SHELL
                 assert input_widget.value == ""
@@ -309,11 +361,11 @@ class TestInputModes:
                 # Type something
                 await pilot.click(UserInput)
                 await pilot.press("/", "h", "e", "l")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 
                 # Press Escape
                 await pilot.press("escape")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 
                 # Input should be cleared
                 assert input_widget.value == ""
@@ -342,7 +394,7 @@ class TestMessageSubmission:
                         UserInput.MessageSubmitted("hello")
                     )
                 )
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 try:
                     assert handler_task.done()
@@ -378,10 +430,10 @@ class TestMessageSubmission:
                 await app.on_user_input_message_submitted(
                     UserInput.MessageSubmitted("hello")
                 )
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 await pilot.press("escape")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 continue_streaming.set()
                 task = app._current_request_task
@@ -414,7 +466,7 @@ class TestMessageSubmission:
                     UserInput.MessageSubmitted("hello")
                 )
                 await pilot.press("escape")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 continue_streaming.set()
                 task = app._current_request_task
@@ -480,10 +532,43 @@ class TestCommandHandling:
                 input_widget.value = "help"
                 input_widget.current_mode = InputMode.COMMAND
                 input_widget.post_message(input_widget.CommandSubmitted("/help"))
-                await pilot.pause(delay=0.2)
+                await _wait_for_messages(chat, 1, pilot)
                 
                 # Help message should appear
                 assert len(chat._messages) > 0
+
+    @pytest.mark.asyncio
+    async def test_auth_endpoint_manager_accepts_keyboard_input(self, mock_settings):
+        """/auth should leave focus in the endpoint form so fields can be edited."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test(size=(120, 40)) as pilot:
+                input_widget = app.query_one(UserInput)
+                input_widget.current_mode = InputMode.COMMAND
+                input_widget.post_message(input_widget.CommandSubmitted("/auth"))
+
+                await _wait_until(
+                    pilot,
+                    lambda: any(
+                        isinstance(screen, EndpointManagerScreen)
+                        for screen in app.screen_stack
+                    ),
+                )
+                screen = next(
+                    screen
+                    for screen in app.screen_stack
+                    if isinstance(screen, EndpointManagerScreen)
+                )
+                endpoint_id = screen.query_one("#endpoint-id", Input)
+                await _wait_until(pilot, lambda: app.focused is endpoint_id)
+
+                original_value = endpoint_id.value
+                await pilot.press("x")
+                await pilot.pause()
+
+                assert endpoint_id.value != original_value
+                assert "x" in endpoint_id.value
+                assert input_widget.value == ""
     
     @pytest.mark.asyncio
     async def test_about_command(self, mock_settings):
@@ -498,7 +583,7 @@ class TestCommandHandling:
                 input_widget.value = "/about"
                 input_widget.current_mode = InputMode.COMMAND
                 input_widget.post_message(input_widget.CommandSubmitted("/about"))
-                await pilot.pause(delay=0.2)
+                await _wait_for_messages(chat, 1, pilot)
                 
                 assert len(chat._messages) > 0
                 # Check message contains about info
@@ -517,7 +602,7 @@ class TestCommandHandling:
                 input_widget.value = "/xyz"
                 input_widget.current_mode = InputMode.COMMAND
                 input_widget.post_message(input_widget.CommandSubmitted("/xyz"))
-                await pilot.pause(delay=0.2)
+                await _wait_for_messages(chat, 1, pilot)
                 
                 # Should show error or suggestions
                 assert len(chat._messages) > 0
@@ -535,7 +620,7 @@ class TestCommandHandling:
                 input_widget.post_message(
                     input_widget.CompletionRequested("hel", 3)
                 )
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 
                 # Completer should become visible
                 assert completer.is_visible()
@@ -553,7 +638,7 @@ class TestCommandHandling:
                 input_widget.post_message(
                     input_widget.CompletionRequested("", 0)
                 )
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 
                 if completer.is_visible() and completer._commands:
                     initial_index = completer._selected_index
@@ -562,7 +647,7 @@ class TestCommandHandling:
                     input_widget.post_message(
                         input_widget.CompletionNavigate("down")
                     )
-                    await pilot.pause(delay=0.1)
+                    await pilot.pause()
                     
                     # Selection should change (unless only 1 command)
                     if len(completer._commands) > 1:
@@ -581,14 +666,14 @@ class TestCommandHandling:
                 input_widget.post_message(
                     input_widget.CompletionRequested("", 0)
                 )
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 
                 if completer.is_visible() and completer._commands:
                     # Select completion
                     selected = completer.get_selected()
                     if selected:
                         input_widget.apply_completion(selected)
-                        await pilot.pause(delay=0.1)
+                        await pilot.pause()
                         
                         assert not input_widget.value.startswith("/")
                         assert input_widget.value.endswith(" ")
@@ -605,11 +690,63 @@ class TestCommandHandling:
                 input_widget.value = "model "
                 input_widget.current_mode = InputMode.COMMAND
                 input_widget.post_message(input_widget.CompletionRequested("model ", 6))
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 assert completer.is_visible()
                 assert completer.get_selected_kind() == "argument"
                 assert completer.get_selected() == "test-model"
+
+    @pytest.mark.asyncio
+    async def test_argument_completion_shows_enabled_endpoint_default_models(self, mock_settings):
+        """Model argument completion should include enabled endpoint defaults."""
+        from codeflow.config.settings import ModelEndpointSettings
+
+        mock_settings.model.current_endpoint = "openai"
+        mock_settings.model.current_model = "openai/gpt-4o"
+        mock_settings.model.endpoints = [
+            ModelEndpointSettings(
+                id="openai",
+                name="OpenAI",
+                base_url="https://api.openai.test/v1",
+                api_key="openai-key",
+                default_model="gpt-4o",
+                enabled=True,
+            ),
+            ModelEndpointSettings(
+                id="local",
+                name="Local",
+                base_url="https://api.local.test/v1",
+                api_key="local-key",
+                default_model="llama3",
+                enabled=True,
+            ),
+            ModelEndpointSettings(
+                id="disabled",
+                name="Disabled",
+                base_url="https://disabled.test/v1",
+                api_key="disabled-key",
+                default_model="old-model",
+                enabled=False,
+            ),
+        ]
+        mock_settings.model.sync_active_endpoint()
+
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                completer = app.query_one("#command-completer", CommandCompleter)
+                input_widget = app.query_one(UserInput)
+
+                input_widget.value = "model "
+                input_widget.current_mode = InputMode.COMMAND
+                input_widget.cursor_position = len(input_widget.value)
+                input_widget.post_message(input_widget.CompletionRequested("model ", len("model ")))
+                await pilot.pause()
+
+                values = {item.value for item in completer._items}
+                assert "openai/gpt-4o" in values
+                assert "local/llama3" in values
+                assert "disabled/old-model" not in values
 
     @pytest.mark.asyncio
     async def test_tab_completes_current_argument_token(self, mock_settings):
@@ -624,11 +761,11 @@ class TestCommandHandling:
                 input_widget.current_mode = InputMode.COMMAND
                 input_widget.cursor_position = len(input_widget.value)
                 input_widget.post_message(input_widget.CompletionRequested("model test", len("model test")))
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 assert completer.is_visible()
                 input_widget.post_message(input_widget.CompletionSelect())
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 assert input_widget.value == "model test-model "
 
@@ -652,7 +789,7 @@ class TestCommandHandling:
                 input_widget.current_mode = InputMode.COMMAND
                 input_widget.cursor_position = len(input_widget.value)
                 input_widget.post_message(input_widget.CompletionRequested("mention ", len("mention ")))
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 assert completer.is_visible()
                 assert completer.get_selected_kind() == "argument"
@@ -675,7 +812,7 @@ class TestShellCommand:
                 input_widget.post_message(
                     input_widget.ShellSubmitted("echo hello")
                 )
-                await pilot.pause(delay=0.2)
+                await _wait_for_messages(chat, 2, pilot)
                 
                 # Command should appear in chat
                 assert len(chat._messages) > 0
@@ -691,7 +828,17 @@ class TestShellCommand:
 
                 input_widget = app.query_one(UserInput)
                 input_widget.post_message(input_widget.ShellSubmitted("echo hello"))
-                await pilot.pause(delay=0.2)
+                await _wait_until(
+                    pilot,
+                    lambda: (
+                        app.session_manager.get_current_session() is not None
+                        and len([
+                            message
+                            for message in app.session_manager.get_current_session().messages
+                            if getattr(message, "kind", "chat") == "shell"
+                        ]) >= 2
+                    ),
+                )
 
                 session = app.session_manager.get_current_session()
                 assert session is not None
@@ -916,6 +1063,8 @@ class TestErrorHandling:
     async def test_no_api_key_shows_error(self, mock_settings):
         """Test error shown when no API key configured"""
         mock_settings.model.api_key = ""
+        for endpoint in mock_settings.model.endpoints:
+            endpoint.api_key = ""
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
             async with app.run_test() as pilot:
@@ -925,7 +1074,7 @@ class TestErrorHandling:
                 # Submit a message
                 input_widget.value = "Hello"
                 input_widget.post_message(input_widget.MessageSubmitted("Hello"))
-                await pilot.pause(delay=0.2)
+                await _wait_for_request_finished(app, pilot)
                 
                 # Should show error about API key
                 assert len(chat._messages) > 0
@@ -945,7 +1094,7 @@ class TestErrorHandling:
                 # Submit a message
                 input_widget.value = "Hello"
                 input_widget.post_message(input_widget.MessageSubmitted("Hello"))
-                await pilot.pause(delay=0.2)
+                await _wait_for_request_finished(app, pilot)
                 
                 # Should show error about model
                 assert len(chat._messages) > 0
@@ -1066,10 +1215,10 @@ class TestShellToolProcessTermination:
         """Test that shell timeout properly kills process"""
         from codeflow.tools.shell import BashTool
         
-        tool = BashTool(timeout_ms=1000)
+        tool = BashTool(timeout_ms=50)
         
         # Run a command that will timeout
-        result = await tool.execute("sleep 10")
+        result = await tool.execute("sleep 60")
         
         # Should show timeout error
         assert "timed out" in result.lower()
@@ -1295,7 +1444,7 @@ class TestPilotInteractions:
                 input_widget.post_message(
                     input_widget.CompletionRequested("/", 1)
                 )
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 
                 # Completer should show
                 assert completer.is_visible()
@@ -1416,7 +1565,7 @@ class TestVisualAppearance:
 
                 await pilot.click(UserInput)
                 await pilot.press("/")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 assert "/" in str(prefix.render())
                 assert input_widget.value == ""
@@ -1559,27 +1708,28 @@ class TestExtendedPilotScenarios:
             async with app.run_test() as pilot:
                 input_widget = app.query_one(UserInput)
 
-                await pilot.click(UserInput)
-                await pilot.press("/", "h", "e", "l", "p")
-                await pilot.press("enter")
-                await pilot.pause(delay=0.2)
-                await pilot.press("/", "a", "b", "o", "u", "t")
-                await pilot.press("enter")
-                await pilot.pause(delay=0.2)
+                input_widget.current_mode = InputMode.COMMAND
+                input_widget.value = "help"
+                input_widget.on_input_submitted(Input.Submitted(input_widget, "help"))
+                input_widget.current_mode = InputMode.COMMAND
+                input_widget.value = "about"
+                input_widget.on_input_submitted(Input.Submitted(input_widget, "about"))
 
-                await pilot.press("/")
-                await pilot.pause(delay=0.1)
+                input_widget.current_mode = InputMode.COMMAND
+                input_widget.value = ""
+                input_widget.focus()
+                await pilot.pause()
                 await pilot.press("up")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 assert input_widget.current_mode == InputMode.COMMAND
                 assert input_widget.value == "about"
 
                 await pilot.press("up")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 assert input_widget.value == "help"
 
                 await pilot.press("down")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 assert input_widget.value == "about"
 
     @pytest.mark.asyncio
@@ -1595,18 +1745,17 @@ class TestExtendedPilotScenarios:
             async with app.run_test() as pilot:
                 input_widget = app.query_one(UserInput)
 
-                await pilot.click(UserInput)
-                await pilot.press("h", "e", "l", "l", "o", "enter")
-                await pilot.pause(delay=0.2)
-                await pilot.press("d", "r", "a", "f", "t")
-                await pilot.pause(delay=0.1)
+                _submit_input(input_widget, "hello")
+                await _wait_for_request_finished(app, pilot)
+                input_widget.value = "draft"
+                input_widget.focus()
 
                 await pilot.press("up")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 assert input_widget.value == "hello"
 
                 await pilot.press("down")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 assert input_widget.value == "draft"
 
     @pytest.mark.asyncio
@@ -1620,13 +1769,13 @@ class TestExtendedPilotScenarios:
 
                 await pilot.click(UserInput)
                 await pilot.press("/", "h")
-                await pilot.pause(delay=0.2)
+                await _wait_until(pilot, completer.is_visible)
 
                 assert completer.is_visible()
                 initial_index = completer._selected_index
 
                 await pilot.press("down")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 if len(completer._commands) > 1:
                     assert completer._selected_index != initial_index
@@ -1643,11 +1792,11 @@ class TestExtendedPilotScenarios:
 
                 await pilot.click(UserInput)
                 await pilot.press("/", "h")
-                await pilot.pause(delay=0.2)
+                await _wait_until(pilot, completer.is_visible)
                 assert completer.is_visible()
 
                 await pilot.press("enter")
-                await pilot.pause(delay=0.2)
+                await _wait_until(pilot, lambda: not completer.is_visible())
                 assert not completer.is_visible()
                 await pilot.pause()
     
@@ -1722,7 +1871,7 @@ class TestExtendedPilotScenarios:
                 # Add many messages
                 for i in range(20):
                     chat.add_message("user", f"Message {i}")
-                    await pilot.pause()
+                await pilot.pause()
                 
                 assert len(chat._messages) == 20
                 
@@ -1751,13 +1900,13 @@ class TestCollaborationModes:
                 assert "Build" in input_container.get_mode_hint_text()
 
                 await pilot.press("shift+tab")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 assert app.collaboration_mode == CollaborationMode.PLAN
                 assert "Plan" in input_container.get_mode_hint_text()
 
                 await pilot.press("shift+tab")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 assert app.collaboration_mode == CollaborationMode.BUILD
                 assert "Build" in input_container.get_mode_hint_text()
@@ -1782,9 +1931,9 @@ class TestCollaborationModes:
             app.collaboration_mode = CollaborationMode.PLAN
 
             async with app.run_test() as pilot:
-                await pilot.click(UserInput)
-                await pilot.press("p", "l", "a", "n", "enter")
-                await pilot.pause(delay=0.2)
+                input_widget = app.query_one(UserInput)
+                _submit_input(input_widget, "plan")
+                await _wait_for_request_finished(app, pilot)
 
         assert captured
         assert captured[0][0] == "plan"
@@ -1811,7 +1960,7 @@ class TestCollaborationModes:
             async with app.run_test() as pilot:
                 input_widget = app.query_one(UserInput)
                 input_widget.post_message(input_widget.CommandSubmitted("/review src/app.py"))
-                await pilot.pause(delay=0.3)
+                await _wait_for_request_finished(app, pilot)
 
         assert captured
         assert "Review the code" in captured[0][0]
@@ -1840,7 +1989,7 @@ class TestCollaborationModes:
                         },
                     )
                 )
-                await pilot.pause(delay=0.3)
+                await _wait_for_request_finished(app, pilot)
 
                 app.agent.run_command_subagent.assert_awaited_once_with(
                     "Inspect src/app.py",
@@ -1868,7 +2017,7 @@ class TestCollaborationModes:
                 input_container = app.query_one("#input-container", InputContainer)
 
                 app.agent.set_collaboration_mode(CollaborationMode.PLAN)
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
 
                 assert app.collaboration_mode is CollaborationMode.PLAN
                 assert "Plan" in input_container.get_mode_hint_text()
@@ -1891,15 +2040,14 @@ class TestCollaborationModes:
                         }
                     ])
                 )
-                await pilot.pause(delay=0.2)
+                decision_widget = await _wait_for_decision_widget(app, pilot)
 
-                decision_widget = app.query_one(DecisionSelectorWidget)
                 assert decision_widget is not None
 
                 await pilot.press("down")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 await pilot.press("enter")
-                await pilot.pause(delay=0.2)
+                await _wait_until(pilot, lambda: callback_task.done())
 
                 assert await callback_task == [{"header": "Choice", "answers": ["Option B"]}]
 
@@ -1959,17 +2107,16 @@ class TestPlanWidgets:
 
             async with app.run_test() as pilot:
                 chat = app.query_one("#chat-panel", ChatWidget)
+                input_widget = app.query_one(UserInput)
 
-                await pilot.click(UserInput)
-                await pilot.press("f", "i", "r", "s", "t", "enter")
-                await pilot.pause(delay=0.3)
+                _submit_input(input_widget, "first")
+                await _wait_for_request_finished(app, pilot)
 
                 assert chat.get_latest_plan_markdown() == "# First Plan\n1. One"
                 assert len(chat.query(PlanCardWidget)) == 1
 
-                await pilot.click(UserInput)
-                await pilot.press("s", "e", "c", "o", "n", "d", "enter")
-                await pilot.pause(delay=0.3)
+                _submit_input(input_widget, "second")
+                await _wait_for_request_finished(app, pilot)
 
                 assert chat.get_latest_plan_markdown() == "# Second Plan\n1. Two"
                 assert len(chat.query(PlanCardWidget)) == 1
@@ -2004,17 +2151,17 @@ class TestPlanWidgets:
             app.collaboration_mode = CollaborationMode.PLAN
 
             async with app.run_test() as pilot:
-                await pilot.click(UserInput)
-                await pilot.press("s", "t", "a", "r", "t", "enter")
-                await pilot.pause(delay=0.3)
+                input_widget = app.query_one(UserInput)
+                _submit_input(input_widget, "start")
+                await _wait_for_request_finished(app, pilot)
 
-                decision_widget = app.query_one(DecisionSelectorWidget)
+                decision_widget = await _wait_for_decision_widget(app, pilot)
                 assert decision_widget is not None
 
                 await pilot.press("down")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 await pilot.press("enter")
-                await pilot.pause(delay=0.3)
+                await _wait_until(pilot, lambda: calls == ["start", "完整版"])
 
         assert calls == ["start", "完整版"]
 
@@ -2048,19 +2195,21 @@ class TestPlanWidgets:
             app.collaboration_mode = CollaborationMode.PLAN
 
             async with app.run_test() as pilot:
-                await pilot.click(UserInput)
-                await pilot.press("s", "t", "a", "r", "t", "enter")
-                await pilot.pause(delay=0.3)
+                input_widget = app.query_one(UserInput)
+                _submit_input(input_widget, "start")
+                await _wait_for_request_finished(app, pilot)
 
-                decision_widget = app.query_one(DecisionSelectorWidget)
+                decision_widget = await _wait_for_decision_widget(app, pilot)
                 assert decision_widget is not None
 
                 await pilot.press("down")
                 await pilot.press("down")
-                await pilot.pause(delay=0.1)
+                await pilot.pause()
                 await pilot.press("enter")
-                await pilot.pause(delay=0.2)
-                await pilot.press("c", "u", "s", "t", "o", "m", "enter")
-                await pilot.pause(delay=0.3)
+                await pilot.pause()
+                custom_input = decision_widget.query_one(Input)
+                custom_input.value = "custom"
+                decision_widget.on_input_submitted(Input.Submitted(custom_input, "custom"))
+                await _wait_until(pilot, lambda: calls == ["start", "custom"])
 
         assert calls == ["start", "custom"]

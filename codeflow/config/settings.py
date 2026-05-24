@@ -3,10 +3,11 @@
 import copy
 import os
 import re
+import tomllib
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 # Model context window limits (tokens)
@@ -212,6 +213,36 @@ def get_model_context_limit(model_id: str, default: int = 100000) -> int:
     return default
 
 
+class ModelEndpointSettings(BaseModel):
+    """Configuration for one OpenAI-compatible model endpoint."""
+
+    id: str = "default"
+    name: str = "Default"
+    base_url: str = "https://api.openai.com/v1"
+    api_key: str = Field(default_factory=lambda: os.environ.get("OPENAI_API_KEY", ""))
+    protocol: Literal["chat", "responses"] = "chat"
+    default_model: str = ""
+    enabled: bool = True
+    request_params: dict = Field(default_factory=dict)
+
+    @field_validator("id")
+    @classmethod
+    def _clean_id(cls, value: str) -> str:
+        value = (value or "default").strip().lower()
+        value = re.sub(r"[^a-z0-9_.-]+", "-", value).strip("-")
+        return value or "default"
+
+    @field_validator("base_url")
+    @classmethod
+    def _clean_base_url(cls, value: str) -> str:
+        return (value or "").strip().rstrip("/")
+
+    @field_validator("name")
+    @classmethod
+    def _clean_name(cls, value: str) -> str:
+        return (value or "").strip() or "Default"
+
+
 class ModelSettings(BaseModel):
     base_url: str = "https://api.openai.com/v1"
     api_key: str = Field(default_factory=lambda: os.environ.get("OPENAI_API_KEY", ""))
@@ -220,6 +251,177 @@ class ModelSettings(BaseModel):
     # top_p, max_tokens, stop, presence_penalty). Reserved core fields
     # (model, messages, stream, tools) are ignored.
     request_params: dict = Field(default_factory=dict)
+    current_endpoint: str = "default"
+    endpoints: list[ModelEndpointSettings] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_endpoint_tables(cls, data):
+        """Accept TOML keyed endpoint tables as endpoint records."""
+        if not isinstance(data, dict):
+            return data
+        endpoints = data.get("endpoints")
+        if not isinstance(endpoints, dict):
+            return data
+
+        normalized: list[dict] = []
+        for endpoint_id, endpoint_data in endpoints.items():
+            if not isinstance(endpoint_data, dict):
+                continue
+            item = dict(endpoint_data)
+            item.setdefault("id", str(endpoint_id))
+            normalized.append(item)
+
+        data = dict(data)
+        data["endpoints"] = normalized
+        return data
+
+    @staticmethod
+    def _is_placeholder_default_endpoint(endpoint: ModelEndpointSettings) -> bool:
+        return (
+            endpoint.id == "default"
+            and endpoint.base_url in {"", "https://api.openai.com/v1"}
+            and not endpoint.api_key
+            and not endpoint.default_model
+            and not endpoint.request_params
+        )
+
+    @model_validator(mode="after")
+    def _ensure_endpoint_list(self):
+        self.ensure_endpoint_list()
+        self.sync_active_endpoint()
+        return self
+
+    def ensure_endpoint_list(self) -> None:
+        """Ensure endpoint records exist without losing legacy single-endpoint values."""
+        if not self.endpoints:
+            self.endpoints = [
+                ModelEndpointSettings(
+                    id=self.current_endpoint or "default",
+                    name="Default",
+                    base_url=self.base_url,
+                    api_key=self.api_key,
+                    protocol="chat",
+                    default_model=self.current_model,
+                    enabled=True,
+                    request_params=dict(self.request_params or {}),
+                )
+            ]
+        else:
+            for index, endpoint in enumerate(self.endpoints):
+                if not self._is_placeholder_default_endpoint(endpoint):
+                    continue
+                self.endpoints[index] = endpoint.model_copy(
+                    update={
+                        "base_url": self.base_url,
+                        "api_key": self.api_key,
+                        "default_model": self.current_model,
+                        "request_params": dict(self.request_params or {}),
+                    }
+                )
+                break
+
+        seen: set[str] = set()
+        unique: list[ModelEndpointSettings] = []
+        for index, endpoint in enumerate(self.endpoints):
+            endpoint_id = endpoint.id or f"endpoint-{index + 1}"
+            if endpoint_id in seen:
+                suffix = 2
+                base = endpoint_id
+                while f"{base}-{suffix}" in seen:
+                    suffix += 1
+                endpoint = endpoint.model_copy(update={"id": f"{base}-{suffix}"})
+            seen.add(endpoint.id)
+            unique.append(endpoint)
+        self.endpoints = unique
+
+    def _sync_model_reference_endpoint(self) -> tuple[Optional[str], str]:
+        model_endpoint_id, raw_model = self.split_model_reference(self.current_model)
+        model_endpoint = self.endpoint_by_id(model_endpoint_id) if model_endpoint_id else None
+        if model_endpoint is not None and model_endpoint.enabled:
+            self.current_endpoint = model_endpoint_id
+            if raw_model:
+                model_endpoint.default_model = raw_model
+        return model_endpoint_id, raw_model
+
+    def sync_active_endpoint(self) -> None:
+        self.ensure_endpoint_list()
+        model_endpoint_id, _raw_model = self._sync_model_reference_endpoint()
+        active = self.endpoint_by_id(self.current_endpoint)
+        enabled = next((endpoint for endpoint in self.endpoints if endpoint.enabled), None)
+        if active is None or (active.enabled is False and enabled is not None):
+            active = enabled or (self.endpoints[0] if self.endpoints else None)
+            self.current_endpoint = active.id if active else "default"
+            if active is not None and active.default_model and (
+                model_endpoint_id or not self.current_model
+            ):
+                self.current_model = self.model_reference(active.id, active.default_model)
+            elif model_endpoint_id:
+                self.current_model = ""
+
+        if active is not None:
+            self.base_url = active.base_url
+            self.api_key = active.api_key
+            if not self.current_model and active.default_model:
+                self.current_model = active.default_model
+
+    @staticmethod
+    def model_reference(endpoint_id: str, model_id: str) -> str:
+        model_id = (model_id or "").strip()
+        endpoint_id = (endpoint_id or "").strip()
+        if not model_id:
+            return ""
+        if endpoint_id and not model_id.startswith(f"{endpoint_id}/"):
+            return f"{endpoint_id}/{model_id}"
+        return model_id
+
+    def split_model_reference(self, model_id: str) -> tuple[Optional[str], str]:
+        if "/" not in (model_id or ""):
+            return None, model_id or ""
+        endpoint_id, raw_model = model_id.split("/", 1)
+        if self.endpoint_by_id(endpoint_id) is None:
+            return None, model_id
+        return endpoint_id, raw_model
+
+    def endpoint_by_id(self, endpoint_id: str) -> Optional[ModelEndpointSettings]:
+        return next((endpoint for endpoint in self.endpoints if endpoint.id == endpoint_id), None)
+
+    def enabled_endpoints(self) -> list[ModelEndpointSettings]:
+        return [endpoint for endpoint in self.endpoints if endpoint.enabled]
+
+    def active_endpoint(self) -> Optional[ModelEndpointSettings]:
+        active = self.endpoint_by_id(self.current_endpoint)
+        if active is not None and (active.enabled or not self.enabled_endpoints()):
+            return active
+        enabled = next((endpoint for endpoint in self.endpoints if endpoint.enabled), None)
+        return enabled or (self.endpoints[0] if self.endpoints else None)
+
+    def set_current_model(self, model_id: str) -> None:
+        endpoint_id, raw_model = self.split_model_reference(model_id)
+        if endpoint_id:
+            endpoint = self.endpoint_by_id(endpoint_id)
+            if endpoint is not None and (endpoint.enabled or not self.enabled_endpoints()):
+                self.current_endpoint = endpoint_id
+            else:
+                self.sync_active_endpoint()
+                return
+        active = self.active_endpoint()
+        if active is not None and raw_model:
+            active.default_model = raw_model
+        self.current_model = model_id
+        self.sync_active_endpoint()
+
+    def upsert_endpoint(self, endpoint: ModelEndpointSettings) -> None:
+        for index, existing in enumerate(self.endpoints):
+            if existing.id == endpoint.id:
+                self.endpoints[index] = endpoint
+                break
+        else:
+            self.endpoints.append(endpoint)
+        if not self.current_endpoint:
+            self.current_endpoint = endpoint.id
+        if self.current_endpoint == endpoint.id:
+            self.sync_active_endpoint()
 
 
 class AgentSettings(BaseModel):
@@ -301,7 +503,19 @@ model:
   base_url: https://api.openai.com/v1
   api_key: ${OPENAI_API_KEY}
   current_model: ""
-  # Extra parameters forwarded to /chat/completions (optional)
+  current_endpoint: default
+  # Legacy single-endpoint fields above are still supported. For multiple
+  # providers, configure endpoints and select models as <endpoint-id>/<model>.
+  endpoints:
+    - id: default
+      name: OpenAI
+      base_url: https://api.openai.com/v1
+      api_key: ${OPENAI_API_KEY}
+      protocol: chat
+      default_model: ""
+      enabled: true
+      request_params: {}
+  # Extra parameters forwarded to /chat/completions or /responses (optional)
   # request_params:
   #   temperature: 0
   #   max_tokens: 8192
@@ -375,37 +589,78 @@ def load_settings(config_path: Optional[str] = None) -> Settings:
     
     Priority (later overrides earlier):
     1. Defaults
-    2. Global config: ~/.codeflow/config.yaml
-    3. Project config: ./.codeflow/config.yaml
+    2. Global config: ~/.codeflow/config.yaml or compatible TOML paths
+    3. Project config: ./.codeflow/config.yaml or config.toml
     4. Explicit config_path (if provided)
     """
     from codeflow.config.paths import get_global_config_path, get_project_config_path
     
     data = {}
     
-    # Load global config first
-    global_path = get_global_config_path()
-    if global_path.exists():
-        content = global_path.read_text()
-        global_data = yaml.safe_load(content) or {}
-        data = _deep_merge(data, _expand_env_vars(global_data))
+    # Load global config first. Keep the historical YAML path, but accept TOML
+    # and the legacy misspelled ~/.codflow path used by older local setups.
+    for global_path in _config_path_candidates(get_global_config_path(), include_legacy=True):
+        if global_path.exists():
+            global_data = _load_config_data(global_path)
+            data = _deep_merge(data, _expand_env_vars(global_data))
     
     # Then project config (overrides global)
-    project_path = get_project_config_path()
-    if project_path.exists():
-        content = project_path.read_text()
-        project_data = yaml.safe_load(content) or {}
-        data = _deep_merge(data, _expand_env_vars(project_data))
+    for project_path in _config_path_candidates(get_project_config_path()):
+        if project_path.exists():
+            project_data = _load_config_data(project_path)
+            data = _deep_merge(data, _expand_env_vars(project_data))
     
     # Finally explicit path (overrides all)
     if config_path and Path(config_path).exists():
-        content = Path(config_path).read_text()
-        explicit_data = yaml.safe_load(content) or {}
+        explicit_data = _load_config_data(Path(config_path))
         data = _deep_merge(data, _expand_env_vars(explicit_data))
     
     if data:
         return Settings(**data)
     return Settings()
+
+
+def _config_path_candidates(primary_path: Path, *, include_legacy: bool = False) -> list[Path]:
+    """Return supported config files for one config scope in merge order."""
+    candidates = [
+        primary_path,
+        primary_path.with_suffix(".yml"),
+        primary_path.with_suffix(".toml"),
+    ]
+    if include_legacy:
+        legacy_dir = Path.home() / ".codflow"
+        candidates.extend([
+            legacy_dir / "config.yaml",
+            legacy_dir / "config.yml",
+            legacy_dir / "config.toml",
+        ])
+
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for path in candidates:
+        if path in seen:
+            continue
+        seen.add(path)
+        unique.append(path)
+    return unique
+
+
+def _load_config_data(path: Path) -> dict:
+    content = path.read_text(encoding="utf-8")
+    if path.suffix.lower() == ".toml":
+        return tomllib.loads(content) or {}
+    return yaml.safe_load(content) or {}
+
+
+def _default_config_save_path() -> Path:
+    """Prefer writing back to the existing global config file format."""
+    from codeflow.config.paths import get_global_config_path
+
+    candidates = _config_path_candidates(get_global_config_path(), include_legacy=True)
+    for path in reversed(candidates):
+        if path.exists():
+            return path
+    return get_global_config_path()
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -414,28 +669,184 @@ def _deep_merge(base: dict, override: dict) -> dict:
     for key, value in override.items():
         if key in result and isinstance(result[key], dict) and isinstance(value, dict):
             result[key] = _deep_merge(result[key], value)
+            if key == "model":
+                _sync_legacy_model_overrides_into_endpoint(result[key], value)
         else:
             result[key] = value
     return result
 
 
+def _sync_legacy_model_overrides_into_endpoint(model_data: dict, override_model: dict) -> None:
+    legacy_keys = {"base_url", "api_key", "current_model", "request_params"}
+    if "endpoints" in override_model or not legacy_keys.intersection(override_model):
+        return
+
+    endpoints = model_data.get("endpoints")
+    if not isinstance(endpoints, list) or not endpoints:
+        return
+
+    current_endpoint = model_data.get("current_endpoint") or "default"
+    endpoint = next(
+        (
+            item
+            for item in endpoints
+            if isinstance(item, dict) and item.get("id") == current_endpoint
+        ),
+        None,
+    )
+    if endpoint is None:
+        endpoint = next(
+            (
+                item
+                for item in endpoints
+                if isinstance(item, dict) and item.get("id") == "default"
+            ),
+            None,
+        )
+    if endpoint is None:
+        endpoint = endpoints[0] if isinstance(endpoints[0], dict) else None
+    if endpoint is None:
+        return
+
+    if "base_url" in override_model:
+        endpoint["base_url"] = model_data.get("base_url", override_model["base_url"])
+    if "api_key" in override_model:
+        endpoint["api_key"] = model_data.get("api_key", override_model["api_key"])
+    if "request_params" in override_model:
+        endpoint["request_params"] = copy.deepcopy(
+            model_data.get("request_params", override_model["request_params"]) or {}
+        )
+    if "current_model" in override_model:
+        model_id = str(model_data.get("current_model", override_model["current_model"]) or "")
+        endpoint_id = str(endpoint.get("id") or "")
+        if endpoint_id and model_id.startswith(f"{endpoint_id}/"):
+            model_id = model_id.split("/", 1)[1]
+        endpoint["default_model"] = model_id
+
+
 def _mask_api_keys(data):
     if isinstance(data, dict):
-        return {k: ("${OPENAI_API_KEY}" if k == "api_key" and isinstance(v, str) and v and not v.startswith("${") else _mask_api_keys(v)) for k, v in data.items()}
+        masked = {}
+        env_key = os.environ.get("OPENAI_API_KEY", "")
+        for key, value in data.items():
+            if (
+                key == "api_key"
+                and isinstance(value, str)
+                and value
+                and env_key
+                and value == env_key
+            ):
+                masked[key] = "${OPENAI_API_KEY}"
+            else:
+                masked[key] = _mask_api_keys(value)
+        return masked
     elif isinstance(data, list):
         return [_mask_api_keys(item) for item in data]
     return data
 
 
-def save_settings(settings: Settings, config_path: Optional[Path] = None) -> None:
-    from codeflow.config.paths import get_global_config_path
+def _toml_key(key: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        return key
+    return _toml_string(key)
 
+
+def _toml_string(value: str) -> str:
+    escaped = (
+        value
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+    return f'"{escaped}"'
+
+
+def _toml_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, str):
+        return _toml_string(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        parts = [
+            f"{_toml_key(str(key))} = {_toml_value(item)}"
+            for key, item in value.items()
+            if item is not None
+        ]
+        return "{ " + ", ".join(parts) + " }"
+    if value is None:
+        return '""'
+    return _toml_string(str(value))
+
+
+def _toml_scalar_items(table: dict):
+    for key, value in table.items():
+        if key == "request_params":
+            yield key, value
+            continue
+        if isinstance(value, dict):
+            continue
+        if isinstance(value, list) and any(isinstance(item, dict) for item in value):
+            continue
+        yield key, value
+
+
+def _toml_child_tables(table: dict):
+    for key, value in table.items():
+        if key == "request_params":
+            continue
+        if isinstance(value, dict):
+            yield key, value
+
+
+def _toml_array_tables(table: dict):
+    for key, value in table.items():
+        if isinstance(value, list) and all(isinstance(item, dict) for item in value):
+            yield key, value
+
+
+def _write_toml_table(lines: list[str], table: dict, prefix: list[str]) -> None:
+    for key, value in _toml_scalar_items(table):
+        lines.append(f"{_toml_key(str(key))} = {_toml_value(value)}")
+
+    for key, value in _toml_child_tables(table):
+        if lines and lines[-1]:
+            lines.append("")
+        section = prefix + [str(key)]
+        lines.append(f"[{'.'.join(_toml_key(part) for part in section)}]")
+        _write_toml_table(lines, value, section)
+
+    for key, values in _toml_array_tables(table):
+        section = prefix + [str(key)]
+        for item in values:
+            if lines and lines[-1]:
+                lines.append("")
+            lines.append(f"[[{'.'.join(_toml_key(part) for part in section)}]]")
+            _write_toml_table(lines, item, section)
+
+
+def _dump_toml(data: dict) -> str:
+    lines: list[str] = []
+    _write_toml_table(lines, data, [])
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def save_settings(settings: Settings, config_path: Optional[Path] = None) -> None:
     if config_path is None:
-        config_path = get_global_config_path()
+        config_path = _default_config_save_path()
 
     config_path.parent.mkdir(parents=True, exist_ok=True)
 
     data = _mask_api_keys(settings.model_dump())
-
-    content = yaml.dump(data, default_flow_style=False, sort_keys=False)
-    config_path.write_text(content)
+    if config_path.suffix.lower() == ".toml":
+        content = _dump_toml(data)
+    else:
+        content = yaml.dump(data, default_flow_style=False, sort_keys=False)
+    config_path.write_text(content, encoding="utf-8")

@@ -4,7 +4,7 @@
 
 ## 功能特性
 
-- **OpenAI 兼容 API** - 支持任意 OpenAI 风格的 API 接口
+- **OpenAI 兼容 API** - 支持多端点管理，兼容 Chat Completions 与 Responses 协议
 - **工具调用** - 文件读写、搜索、Shell、后台任务、验证、diff/patch/revert、轻量格式化
 - **Harness 运行策略** - 只读工具同轮并发，文件修改和进程工具按模型顺序串行，并统一受超时保护
 - **验证与 Eval** - 自动发现常见测试命令，记录最后一次验证状态，并支持 JSON/JSONL 任务评测
@@ -38,9 +38,16 @@ pip install -e . --break-system-packages
 
 ```yaml
 model:
-  base_url: https://api.openai.com/v1  # 或任意 OpenAI 兼容 API
-  api_key: your-api-key
-  current_model: gpt-4o
+  current_endpoint: openai
+  current_model: openai/gpt-4o
+  endpoints:
+    - id: openai
+      name: OpenAI
+      base_url: https://api.openai.com/v1
+      api_key: ${OPENAI_API_KEY}
+      protocol: responses   # chat 或 responses
+      default_model: gpt-4o
+      enabled: true
 
 agent:
   max_context_tokens: 100000
@@ -56,7 +63,7 @@ tools:
       - "mkfs"
 ```
 
-> **提示**: `base_url` 支持带或不带 `/v1` 后缀，两种格式均可正常工作。
+> **提示**: TUI 中可用 `/auth` 或 `/endpoints` 打开端点管理弹窗；`base_url` 支持带或不带 `/v1` 后缀。
 
 ### 运行
 
@@ -116,7 +123,8 @@ python3 -m codeflow -d -m "分析代码结构"  # 带调试日志
 | 操作 | 方式 |
 |--------|------|
 | 查看状态 | `/status` |
-| 选择模型 | `/model` |
+| 选择模型 | `/model`、`/models` |
+| 管理模型端点 | `/auth`、`/endpoints` |
 | 查看 Skills | `/skills` |
 | 进入规划 | `/plan [prompt]` |
 | 审查代码 | `/review [target]` |
@@ -136,22 +144,23 @@ python3 -m codeflow -d -m "分析代码结构"  # 带调试日志
 
 ### 基本使用流程
 
-1. **选择模型** - 输入 `/model`，从列表中选择要使用的模型
-2. **输入消息** - 在底部输入框输入你的问题或任务
+1. **配置端点** - 输入 `/auth` 或 `/endpoints`，添加/编辑 API Key、Base URL、协议、默认模型和启用状态
+2. **选择模型** - 输入 `/model` 或 `/models`，从所有启用端点聚合出的模型列表中选择要使用的模型
+3. **输入消息** - 在底部输入框输入你的问题或任务
    - 普通提问直接输入
    - 输入 `/` 进入命令模式
    - 输入 `!` 进入 Shell 模式
    - 按 `Shift+Tab` 在 `Build` / `Plan` 间切换；这不会改变当前的 `prompt` / `command` / `shell` 输入通道
    - 按 `↑` / `↓` 回翻当前模式的历史输入；在 Slash 命令补全展开时，方向键仍优先用于补全导航
    - Slash 命令支持别名和参数补全，例如 `/compact` 等同 `/compress`，`/ps` 等同 `/monitor list`
-3. **查看响应** - Agent 会调用 LLM 并在对话面板显示响应
+4. **查看响应** - Agent 会调用 LLM 并在对话面板显示响应
    - 请求运行期间仍可滚动聊天区、调整终端大小；按 `Esc` 可中断当前请求
-4. **工具执行** - Agent 会自动调用工具（如读取文件、执行命令）
+5. **工具执行** - Agent 会自动调用工具（如读取文件、执行命令）
    - 聊天区只显示紧凑摘要，例如 `✓ Read /path/file.py 12.0ms · 42 lines, 1200 chars`
    - 已完成工具调用可点击展开完整结果
    - `TodoWrite` 除紧凑摘要外，还会在聊天区显示 `Updated Plan` 树形待办卡片，方便直接查看当前任务进度
    - 只读工具（如 `Read` / `LS` / `Grep` / `Glob` / `RepoMap` / `Diff`）可在同一轮并发执行；文件修改和进程工具会按模型请求顺序串行执行
-5. **验证结果** - 修改后可运行 `/verify` 或让 Agent 调用 `Verify`，状态条和右侧 `Overview` 会显示最近一次验证状态
+6. **验证结果** - 修改后可运行 `/verify` 或让 Agent 调用 `Verify`，状态条和右侧 `Overview` 会显示最近一次验证状态
 
 ### Plan / Build 协作模式
 
@@ -235,11 +244,29 @@ python3 -m codeflow -t
 ```yaml
 # 模型配置
 model:
-  base_url: https://api.openai.com/v1  # API 基础 URL
-  api_key: ${OPENAI_API_KEY}           # 支持环境变量
-  current_model: gpt-4o                # 当前使用的模型
-  # request_params 可透传给 /chat/completions；流式请求默认会附加
-  # stream_options.include_usage 以便退出报告统计真实输入/输出和缓存命中。
+  current_endpoint: openai
+  current_model: openai/gpt-4o         # 多端点时使用 <endpoint-id>/<model>
+  endpoints:
+    - id: openai
+      name: OpenAI Responses
+      base_url: https://api.openai.com/v1
+      api_key: ${OPENAI_API_KEY}       # 支持环境变量
+      protocol: responses              # responses 使用 /v1/responses
+      default_model: gpt-4o
+      enabled: true
+      request_params:
+        reasoning:
+          effort: low
+    - id: local
+      name: Local Chat
+      base_url: http://localhost:11434/v1
+      api_key: ollama
+      protocol: chat                   # chat 使用 /v1/chat/completions
+      default_model: llama3
+      enabled: false
+      request_params: {}
+  # 兼容旧配置的 base_url/api_key/request_params 字段仍可使用；
+  # 保存配置时会和 current_endpoint 对应端点保持同步。
 
 # Agent 配置
 agent:
@@ -271,44 +298,27 @@ ui:
 
 ### 支持的 API
 
-CodeFlow 支持所有 OpenAI 兼容的 API：
+CodeFlow 支持所有 OpenAI 兼容的 API。端点 `protocol` 可设为 `chat` 或 `responses`，`/models` 只列出启用端点的模型：
 
 ```yaml
-# OpenAI 官方
 model:
-  base_url: https://api.openai.com/v1
-  api_key: sk-xxx
-  current_model: gpt-4o
-
-# ChatAnywhere（国内代理）
-model:
-  base_url: https://api.chatanywhere.tech/v1
-  api_key: sk-xxx
-  current_model: gpt-4o
-
-# DeepSeek
-model:
-  base_url: https://api.deepseek.com/v1
-  api_key: sk-xxx
-  current_model: deepseek-chat
-
-# 智谱 AI
-model:
-  base_url: https://open.bigmodel.cn/api/paas/v4
-  api_key: xxx
-  current_model: glm-4
-
-# Ollama 本地模型
-model:
-  base_url: http://localhost:11434/v1
-  api_key: ollama
-  current_model: llama3
-
-# Azure OpenAI
-model:
-  base_url: https://your-resource.openai.azure.com/openai/deployments/your-deployment
-  api_key: xxx
-  current_model: gpt-4
+  current_endpoint: deepseek
+  current_model: deepseek/deepseek-chat
+  endpoints:
+    - id: deepseek
+      name: DeepSeek
+      base_url: https://api.deepseek.com/v1
+      api_key: sk-xxx
+      protocol: chat
+      default_model: deepseek-chat
+      enabled: true
+    - id: ollama
+      name: Ollama
+      base_url: http://localhost:11434/v1
+      api_key: ollama
+      protocol: chat
+      default_model: llama3
+      enabled: true
 ```
 
 ## Skill 插件
@@ -541,7 +551,7 @@ Agent 会：
 Error: No API key configured
 ```
 
-解决：设置环境变量或配置文件中的 `api_key`
+解决：设置环境变量，或在 `/auth` / `/endpoints` 中给已启用端点配置 `api_key`
 
 ### 模型未选择
 
@@ -549,7 +559,7 @@ Error: No API key configured
 Error: No model selected
 ```
 
-解决：输入 `/model` 选择模型，或在配置中设置 `current_model`
+解决：输入 `/models` 选择模型，或在配置中设置 `current_model`
 
 ### 连接超时
 

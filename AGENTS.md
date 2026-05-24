@@ -17,7 +17,7 @@
 
 CodeFlow is a modular Python application built with Textual for the TUI. It follows a layered architecture:
 
-- **model**: API client for OpenAI-compatible services
+- **model**: API client for OpenAI-compatible services; supports multiple configured endpoints, enabled-endpoint model aggregation, and both OpenAI Chat Completions and Responses protocols
 - **agent**: Core agent logic, context management, subagent execution
 - **tools**: File operations, shell execution, search, web fetch, todo management, verification, repository mapping, eval support
   - File tools: `Read` (2000-line default, binary-safe), `Write` (simple overwrite by default; strict mode restores read-before-write/mtime guards), `Edit` (unique-string replace), `MultiEdit` (atomic multi-edit), `LS`, `Diff`, `PatchApply`, `RevertOwnChanges`, `Format`
@@ -28,7 +28,7 @@ CodeFlow is a modular Python application built with Textual for the TUI. It foll
 - **tui**: Textual UI components, screens, widgets
 - **commands**: Slash command system
   - Shared command metadata and execution live in `codeflow/commands/base.py`, `registry.py`, and `service.py`; TUI, REPL, and headless entrypoints should use `CommandService` rather than hand-rolling command behavior.
-  - Built-ins are registered through `build_builtin_command_registry(cwd=..., agent=...)`, including aliases such as `/compact`, `/ps`, and `/stop`.
+  - Built-ins are registered through `build_builtin_command_registry(cwd=..., agent=...)`, including aliases such as `/models`, `/endpoint`, `/compact`, `/ps`, and `/stop`.
   - Markdown commands load from `./.codeflow/commands/*.md` and `~/.codeflow/commands/*.md`; frontmatter can define `description`, `aliases`, `category`, `argument-hint`, `allowed-tools`, `mode`, `model`, and `subagent`.
   - Loaded skills are also exposed as direct slash commands when their names do not conflict with built-ins.
 
@@ -41,6 +41,7 @@ Current TUI layout is chat-first:
 - **focus**: main TUI keeps the bottom input focused by default and after routine interactions; chat/preview clicks should not steal keyboard focus from typing
 - **narrow screens**: automatically hide the right sidebar to avoid crowding
 - **active requests**: prompt requests run as cancellable background tasks so resize, scroll, and key handling remain responsive; `Esc` cancels the active request while preserving already streamed assistant content
+- **model endpoints**: `/auth` and `/endpoints` open the endpoint manager modal in TUI; endpoints include ID, name, base URL, API key, protocol (`chat` or `responses`), default model, enabled state, and JSON request params. `/models` aggregates models from all enabled endpoints and uses `endpoint/model` references when needed.
 
 Current collaboration behavior:
 - **Build**: default execution-oriented mode
@@ -54,6 +55,7 @@ Runtime consistency notes:
 - `.codeflow/SYSTEM.md` 可替换默认 system prompt，`.codeflow/APPEND_SYSTEM.md` 可追加项目级 system prompt 规则
 - 文件和搜索工具默认支持工作区相对路径，并限制在当前工作区内；`tools.security_level: simple` 是默认轻量安全，`strict` 恢复读前写/mtime 防护；`tools.allow_workspace_escape: true` 可显式允许工作区外路径
 - Slash commands should parse quoted arguments consistently with `CommandRegistry.parse`; commands that need UI/runtime side effects should return `CommandAction` entries instead of calling TUI-only methods directly.
+- Model endpoint configuration lives under `model.endpoints`; legacy `model.base_url` / `api_key` / `request_params` fields remain supported and synchronize with the active endpoint. Disabled endpoints must not be selected while any enabled endpoint exists.
 - `/plan` and Markdown commands can start agent turns with explicit collaboration mode, model, and allowed-tool restrictions; `/review` uses a read/search/diff-only tool set.
 - `/mention` loads UTF-8 files or bounded directory expansions into both active agent context and session file context.
 - `Bash` 工具是单次 shell 调用，不提供持久 shell session；支持显式 `workdir`，后台任务通过 `Monitor` 读取 stdout/stderr、列出和停止

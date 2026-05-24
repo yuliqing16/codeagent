@@ -17,6 +17,16 @@ from codeflow.config.settings import (
     Settings, ModelSettings, AgentSettings,
     ToolSettings, ShellToolSettings, RetrySettings
 )
+
+
+async def _wait_until(pilot, predicate, *, attempts: int = 50):
+    for _ in range(attempts):
+        if predicate():
+            return
+        await pilot.pause()
+    assert predicate()
+
+
 @pytest.fixture
 def mock_settings():
     """Create mock settings for testing"""
@@ -97,7 +107,7 @@ def test_with_messages(snap_compare, mock_settings):
 def test_command_completer_visible(snap_compare, mock_settings):
     """Snapshot test: Command completer dropdown visible"""
     from codeflow.tui.app import CodeFlowApp
-    from codeflow.tui.widgets.input import UserInput
+    from codeflow.tui.widgets.input import CommandCompleter, UserInput
     
     async def show_completer(pilot):
         """Show command completer before taking snapshot"""
@@ -105,7 +115,8 @@ def test_command_completer_visible(snap_compare, mock_settings):
         input_widget.post_message(
             input_widget.CompletionRequested("he", 2)
         )
-        await pilot.pause(delay=0.2)
+        completer = pilot.app.query_one("#command-completer", CommandCompleter)
+        await _wait_until(pilot, completer.is_visible)
     
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
         assert snap_compare(
@@ -127,7 +138,7 @@ def test_status_bar_with_context(snap_compare, mock_settings):
         status_bar = input_container.query_one("#status-bar", StatusBarWidget)
         status_bar.update_context(50000, 128000)  # 50k / 128k
         status_bar.start("thinking", "思考中...")
-        await pilot.pause(delay=0.1)
+        await pilot.pause()
         status_bar.stop()  # 停止动画以避免时间显示导致 snapshot 不稳定
     
     with patch('codeflow.tui.app.load_settings', return_value=mock_settings):

@@ -3,11 +3,36 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from textual.app import App
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
-from textual.widgets import ListView, ListItem, Label, Button, Input, Static
+from textual.widgets import ListView, ListItem, Label, Button, Input, Static, Select, Checkbox, TextArea
 
 from codeflow.model.client import ModelInfo
-from codeflow.tui.screens.model_select import ModelSelectScreen
+from codeflow.tui.screens.model_select import EndpointManagerScreen, ModelSelectScreen
+
+
+async def _wait_until(pilot, predicate, *, attempts: int = 50):
+    for _ in range(attempts):
+        if predicate():
+            return
+        await pilot.pause()
+    assert predicate()
+
+
+async def _wait_for_model_items(screen: ModelSelectScreen, pilot, count: int):
+    list_view = None
+    for _ in range(50):
+        try:
+            list_view = screen.query_one("#model-list", ListView)
+        except NoMatches:
+            await pilot.pause()
+            continue
+        if len(list_view.query(ListItem)) == count:
+            return list_view
+        await pilot.pause()
+    assert list_view is not None
+    assert len(list_view.query(ListItem)) == count
+    return list_view
 
 
 @pytest.fixture
@@ -15,6 +40,7 @@ def mock_model_client():
     client = MagicMock()
     client.api_key = "test-key"
     client.current_model = "test-model"
+    client.enabled_endpoints = MagicMock(return_value=[MagicMock(api_key="test-key")])
     client.list_models = AsyncMock(return_value=[
         ModelInfo(id="gpt-4o"),
         ModelInfo(id="gpt-3.5-turbo"),
@@ -57,111 +83,330 @@ class TestModelSelectScreenInit:
         assert screen.on_selected is None
 
 
+class TestEndpointManagerScreen:
+
+    @pytest.mark.asyncio
+    async def test_loads_active_endpoint_into_form(self):
+        settings = _endpoint_settings()
+        saved = MagicMock()
+        app = App()
+
+        async with app.run_test() as pilot:
+            screen = EndpointManagerScreen(settings, on_saved=saved)
+            app.push_screen(screen)
+            await pilot.pause()
+
+            assert screen.query_one("#endpoint-id", Input).value == "work"
+            assert screen.query_one("#endpoint-name", Input).value == "Work"
+            assert screen.query_one("#endpoint-base-url", Input).value == "https://work.example.com/v1"
+            assert screen.query_one("#endpoint-protocol", Select).value == "responses"
+            assert screen.query_one("#endpoint-default-model", Input).value == "gpt-5"
+            assert screen.query_one("#endpoint-enabled", Checkbox).value is True
+            assert '"reasoning"' in screen.query_one("#endpoint-request-params", TextArea).text
+
+    @pytest.mark.asyncio
+    async def test_endpoint_form_fields_do_not_overlap_and_accept_input(self):
+        settings = _endpoint_settings()
+        app = App()
+
+        async with app.run_test(size=(120, 40)) as pilot:
+            screen = EndpointManagerScreen(settings)
+            app.push_screen(screen)
+            await pilot.pause()
+
+            fields = [
+                screen.query_one("#endpoint-id", Input),
+                screen.query_one("#endpoint-name", Input),
+                screen.query_one("#endpoint-base-url", Input),
+                screen.query_one("#endpoint-api-key", Input),
+                screen.query_one("#endpoint-default-model", Input),
+                screen.query_one("#endpoint-params-inline", Input),
+            ]
+            for previous, current in zip(fields, fields[1:]):
+                assert previous.region.y + previous.region.height <= current.region.y
+
+            api_key = screen.query_one("#endpoint-api-key", Input)
+            api_key.focus()
+            api_key.value = ""
+            await pilot.press("n", "e", "w")
+            await pilot.pause()
+
+            assert api_key.value == "new"
+
+    @pytest.mark.asyncio
+    async def test_loads_legacy_defaults_when_default_endpoint_is_placeholder(self):
+        from codeflow.config.settings import Settings, ModelEndpointSettings, ModelSettings
+
+        settings = Settings(
+            model=ModelSettings(
+                base_url="https://legacy.example.com/v1",
+                api_key="legacy-key",
+                current_model="legacy-model",
+                request_params={"temperature": 0},
+                current_endpoint="default",
+                endpoints=[
+                    ModelEndpointSettings(
+                        id="default",
+                        name="OpenAI",
+                        base_url="https://api.openai.com/v1",
+                        api_key="",
+                        default_model="",
+                        request_params={},
+                    )
+                ],
+            )
+        )
+        app = App()
+
+        async with app.run_test() as pilot:
+            screen = EndpointManagerScreen(settings)
+            app.push_screen(screen)
+            await pilot.pause()
+
+            assert screen.query_one("#endpoint-id", Input).value == "default"
+            assert screen.query_one("#endpoint-base-url", Input).value == "https://legacy.example.com/v1"
+            assert screen.query_one("#endpoint-api-key", Input).value == "legacy-key"
+            assert screen.query_one("#endpoint-default-model", Input).value == "legacy-model"
+            assert '"temperature": 0' in screen.query_one("#endpoint-request-params", TextArea).text
+
+    @pytest.mark.asyncio
+    async def test_loads_legacy_defaults_when_default_endpoint_is_blank(self):
+        from codeflow.config.settings import Settings, ModelEndpointSettings, ModelSettings
+
+        settings = Settings(
+            model=ModelSettings(
+                base_url="https://legacy.example.com/v1",
+                api_key="legacy-key",
+                current_model="legacy-model",
+                request_params={"temperature": 0},
+                current_endpoint="default",
+                endpoints=[
+                    ModelEndpointSettings(
+                        id="default",
+                        name="Default",
+                        base_url="",
+                        api_key="",
+                        default_model="",
+                        request_params={},
+                    )
+                ],
+            )
+        )
+        app = App()
+
+        async with app.run_test() as pilot:
+            screen = EndpointManagerScreen(settings)
+            app.push_screen(screen)
+            await pilot.pause()
+
+            assert screen.query_one("#endpoint-id", Input).value == "default"
+            assert screen.query_one("#endpoint-base-url", Input).value == "https://legacy.example.com/v1"
+            assert screen.query_one("#endpoint-api-key", Input).value == "legacy-key"
+            assert screen.query_one("#endpoint-default-model", Input).value == "legacy-model"
+            assert screen.query_one("#endpoint-params-inline", Input).value == '{"temperature": 0}'
+
+    @pytest.mark.asyncio
+    async def test_save_updates_endpoint_configuration(self):
+        settings = _endpoint_settings()
+        saved = MagicMock()
+        app = App()
+
+        async with app.run_test() as pilot:
+            screen = EndpointManagerScreen(settings, on_saved=saved)
+            app.push_screen(screen)
+            await pilot.pause()
+
+            screen.query_one("#endpoint-base-url", Input).value = "https://new.example.com/v1"
+            screen.query_one("#endpoint-api-key", Input).value = "new-key"
+            screen.query_one("#endpoint-protocol", Select).value = "chat"
+            screen.query_one("#endpoint-default-model", Input).value = "gpt-4o"
+            screen.query_one("#endpoint-enabled", Checkbox).value = False
+            screen.query_one("#endpoint-params-inline", Input).value = '{"temperature": 0}'
+            screen.query_one("#save-endpoint", Button).press()
+            await pilot.pause()
+
+        endpoint = settings.model.endpoint_by_id("work")
+        assert endpoint.base_url == "https://new.example.com/v1"
+        assert endpoint.api_key == "new-key"
+        assert endpoint.protocol == "chat"
+        assert endpoint.default_model == "gpt-4o"
+        assert endpoint.enabled is False
+        assert endpoint.request_params == {"temperature": 0}
+        saved.assert_called()
+
+    @pytest.mark.asyncio
+    async def test_set_current_updates_current_endpoint_and_model_reference(self):
+        settings = _endpoint_settings()
+        saved = MagicMock()
+        app = App()
+
+        async with app.run_test() as pilot:
+            screen = EndpointManagerScreen(settings, on_saved=saved)
+            app.push_screen(screen)
+            await pilot.pause()
+
+            endpoint_list = screen.query_one("#endpoint-list", ListView)
+            endpoint_list.index = 1
+            screen.on_list_view_selected(ListView.Selected(endpoint_list, endpoint_list.children[1], 1))
+            await pilot.pause()
+            screen.query_one("#set-current-endpoint", Button).press()
+            await pilot.pause()
+
+        assert settings.model.current_endpoint == "local"
+        assert settings.model.current_model == "local/llama3"
+        assert settings.model.base_url == "https://local.example.com/v1"
+        saved.assert_called()
+
+    @pytest.mark.asyncio
+    async def test_renaming_current_endpoint_updates_model_reference(self):
+        settings = _endpoint_settings()
+        saved = MagicMock()
+        app = App()
+
+        async with app.run_test() as pilot:
+            screen = EndpointManagerScreen(settings, on_saved=saved)
+            app.push_screen(screen)
+            await pilot.pause()
+
+            screen.query_one("#endpoint-id", Input).value = "work-renamed"
+            screen.query_one("#save-endpoint", Button).press()
+            await pilot.pause()
+
+        assert settings.model.current_endpoint == "work-renamed"
+        assert settings.model.current_model == "work-renamed/gpt-5"
+        assert settings.model.endpoint_by_id("work") is None
+        assert settings.model.endpoint_by_id("work-renamed") is not None
+        saved.assert_called()
+
+    @pytest.mark.asyncio
+    async def test_deleting_current_endpoint_resets_model_reference(self):
+        settings = _endpoint_settings()
+        saved = MagicMock()
+        app = App()
+
+        async with app.run_test() as pilot:
+            screen = EndpointManagerScreen(settings, on_saved=saved)
+            app.push_screen(screen)
+            await pilot.pause()
+
+            screen.query_one("#delete-endpoint", Button).press()
+            await pilot.pause()
+
+        assert settings.model.current_endpoint == "local"
+        assert settings.model.current_model == "local/llama3"
+        assert settings.model.base_url == "https://local.example.com/v1"
+        assert settings.model.endpoint_by_id("work") is None
+        saved.assert_called()
+
+
 class TestModelSelectScreenWithApp:
 
     @pytest.mark.asyncio
     async def test_compose_has_search_input(self, mock_settings, mock_model_client):
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            app.model_client.list_models = mock_model_client.list_models
-            async with app.run_test() as pilot:
-                screen = ModelSelectScreen(app.model_client, on_selected=app.set_current_model)
-                app.push_screen(screen)
-                await pilot.pause()
-                search = screen.query_one("#model-search", Input)
-                assert search is not None
+        app = App()
+        async with app.run_test() as pilot:
+            screen = ModelSelectScreen(mock_model_client)
+            app.push_screen(screen)
+            await pilot.pause()
+            search = screen.query_one("#model-search", Input)
+            assert search is not None
 
     @pytest.mark.asyncio
     async def test_compose_has_list_view(self, mock_settings, mock_model_client):
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            app.model_client.list_models = mock_model_client.list_models
-            async with app.run_test() as pilot:
-                screen = ModelSelectScreen(app.model_client, on_selected=app.set_current_model)
-                app.push_screen(screen)
-                await pilot.pause()
-                lv = screen.query_one("#model-list", ListView)
-                assert lv is not None
+        app = App()
+        async with app.run_test() as pilot:
+            screen = ModelSelectScreen(mock_model_client)
+            app.push_screen(screen)
+            await pilot.pause()
+            lv = screen.query_one("#model-list", ListView)
+            assert lv is not None
 
     @pytest.mark.asyncio
     async def test_compose_has_cancel_button(self, mock_settings, mock_model_client):
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            app.model_client.list_models = mock_model_client.list_models
-            async with app.run_test() as pilot:
-                screen = ModelSelectScreen(app.model_client, on_selected=app.set_current_model)
-                app.push_screen(screen)
-                await pilot.pause()
-                btn = screen.query_one("#cancel", Button)
-                assert btn is not None
+        app = App()
+        async with app.run_test() as pilot:
+            screen = ModelSelectScreen(mock_model_client)
+            app.push_screen(screen)
+            await pilot.pause()
+            btn = screen.query_one("#cancel", Button)
+            assert btn is not None
 
     @pytest.mark.asyncio
     async def test_shows_loading_indicator(self, mock_settings, mock_model_client):
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            app.model_client.list_models = mock_model_client.list_models
-            async with app.run_test() as pilot:
-                screen = ModelSelectScreen(app.model_client, on_selected=app.set_current_model)
-                app.push_screen(screen)
-                await pilot.pause()
-                loading = screen.query_one("#model-loading", Static)
-                assert loading is not None
+        app = App()
+        async with app.run_test() as pilot:
+            screen = ModelSelectScreen(mock_model_client)
+            app.push_screen(screen)
+            await pilot.pause()
+            loading = screen.query_one("#model-loading", Static)
+            assert loading is not None
 
     @pytest.mark.asyncio
     async def test_loads_models_into_list(self, mock_settings, mock_model_client):
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            app.model_client.list_models = mock_model_client.list_models
-            async with app.run_test() as pilot:
-                screen = ModelSelectScreen(app.model_client, on_selected=app.set_current_model)
-                app.push_screen(screen)
-                await pilot.pause()
-                await pilot.pause()
-                await pilot.pause()
-                lv = screen.query_one("#model-list", ListView)
-                items = lv.query(ListItem)
-                assert len(items) == 3
+        app = App()
+        async with app.run_test() as pilot:
+            screen = ModelSelectScreen(mock_model_client)
+            app.push_screen(screen)
+            await _wait_for_model_items(screen, pilot, 3)
 
     @pytest.mark.asyncio
     async def test_search_filters_models(self, mock_settings, mock_model_client):
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            app.model_client.list_models = mock_model_client.list_models
-            async with app.run_test() as pilot:
-                screen = ModelSelectScreen(app.model_client, on_selected=app.set_current_model)
-                app.push_screen(screen)
-                await pilot.pause()
-                await pilot.pause()
-                await pilot.pause()
-                lv = screen.query_one("#model-list", ListView)
-                assert len(lv.query(ListItem)) == 3
+        app = App()
+        async with app.run_test() as pilot:
+            screen = ModelSelectScreen(mock_model_client)
+            app.push_screen(screen)
+            lv = await _wait_for_model_items(screen, pilot, 3)
 
-                search = screen.query_one("#model-search", Input)
-                search.focus()
-                await pilot.pause()
-                for ch in "gpt":
-                    await pilot.press(ch)
-                await pilot.pause()
-                await pilot.pause()
+            search = screen.query_one("#model-search", Input)
+            search.value = "gpt"
+            screen.on_input_changed(Input.Changed(search, "gpt"))
+            await _wait_until(pilot, lambda: len(lv.query(ListItem)) == 2)
 
-                filtered_items = lv.query(ListItem)
-                assert len(filtered_items) == 2
+            filtered_items = lv.query(ListItem)
+            assert len(filtered_items) == 2
 
     @pytest.mark.asyncio
     async def test_cancel_dismisses_screen(self, mock_settings, mock_model_client):
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            app.model_client.list_models = mock_model_client.list_models
-            async with app.run_test() as pilot:
-                screen = ModelSelectScreen(app.model_client, on_selected=app.set_current_model)
-                app.push_screen(screen)
-                await pilot.pause()
-                await pilot.pause()
-                btn = screen.query_one("#cancel", Button)
-                btn.press()
-                await pilot.pause()
-                screen_types = [type(s).__name__ for s in app.screen_stack]
-                assert "ModelSelectScreen" not in screen_types
+        app = App()
+        async with app.run_test() as pilot:
+            screen = ModelSelectScreen(mock_model_client)
+            app.push_screen(screen)
+            await _wait_until(pilot, lambda: screen.is_mounted)
+            btn = screen.query_one("#cancel", Button)
+            btn.press()
+            await _wait_until(
+                pilot,
+                lambda: "ModelSelectScreen" not in [type(s).__name__ for s in app.screen_stack],
+            )
 
 
-from codeflow.tui.app import CodeFlowApp
+def _endpoint_settings():
+    from codeflow.config.settings import Settings, ModelSettings, ModelEndpointSettings
+
+    return Settings(
+        model=ModelSettings(
+            current_endpoint="work",
+            current_model="work/gpt-5",
+            endpoints=[
+                ModelEndpointSettings(
+                    id="work",
+                    name="Work",
+                    base_url="https://work.example.com/v1",
+                    api_key="work-key",
+                    protocol="responses",
+                    default_model="gpt-5",
+                    enabled=True,
+                    request_params={"reasoning": {"effort": "low"}},
+                ),
+                ModelEndpointSettings(
+                    id="local",
+                    name="Local",
+                    base_url="https://local.example.com/v1",
+                    api_key="local-key",
+                    protocol="chat",
+                    default_model="llama3",
+                    enabled=True,
+                ),
+            ],
+        )
+    )

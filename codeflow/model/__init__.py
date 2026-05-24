@@ -1,5 +1,5 @@
 """Model layer for OpenAI-compatible APIs"""
 
-from codeflow.model.client import OpenAIClient, ModelInfo
+from codeflow.model.client import ModelInfo, OpenAIClient, StreamChunk, TokenUsage
 
-__all__ = ["OpenAIClient", "ModelInfo"]
+__all__ = ["ModelInfo", "OpenAIClient", "StreamChunk", "TokenUsage"]

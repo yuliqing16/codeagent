@@ -7,6 +7,22 @@ from codeflow.tools.monitor import BackgroundTaskManager
 from codeflow.tools.shell import ShellExecTool
 
 
+async def _read_until_contains(
+    mgr: BackgroundTaskManager,
+    task_id: str,
+    expected: str,
+    *,
+    attempts: int = 50,
+) -> str:
+    result = ""
+    for _ in range(attempts):
+        result = await mgr.read(task_id)
+        if expected in result:
+            return result
+        await asyncio.sleep(0.01)
+    return result
+
+
 @pytest.mark.asyncio
 async def test_shell_echo():
     tool = ShellExecTool(blocked_commands=[])
@@ -23,8 +39,8 @@ async def test_shell_blocked():
 
 @pytest.mark.asyncio
 async def test_shell_timeout():
-    tool = ShellExecTool(timeout_ms=1000, blocked_commands=[])
-    result = await tool.execute(command="sleep 10")
+    tool = ShellExecTool(timeout_ms=50, blocked_commands=[])
+    result = await tool.execute(command="sleep 60")
     assert "timeout" in result.lower() or "error" in result.lower()
 
 
@@ -66,7 +82,7 @@ async def test_shell_blocks_obvious_dangerous_variants():
 @pytest.mark.asyncio
 async def test_shell_honors_execute_timeout_in_milliseconds():
     tool = ShellExecTool(timeout_ms=5000, blocked_commands=[])
-    result = await tool.execute(command="sleep 1", timeout=100)
+    result = await tool.execute(command="sleep 60", timeout=50)
 
     assert "timed out" in result.lower()
 
@@ -112,12 +128,13 @@ async def test_shell_run_in_background():
 async def test_shell_background_task_readable_via_manager():
     mgr = BackgroundTaskManager()
     tool = ShellExecTool(blocked_commands=[], bg_manager=mgr)
-    result = await tool.execute(command="echo bg_content", run_in_background=True)
-    task_id = result.split(": ", 1)[1].strip()
-    await asyncio.sleep(0.5)
-    read_result = await mgr.read(task_id)
-    assert "bg_content" in read_result
-    await mgr.cleanup()
+    try:
+        result = await tool.execute(command="echo bg_content", run_in_background=True)
+        task_id = result.split(": ", 1)[1].strip()
+        read_result = await _read_until_contains(mgr, task_id, "bg_content")
+        assert "bg_content" in read_result
+    finally:
+        await mgr.cleanup()
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,7 @@ from pathlib import Path
 from codeflow import __version__
 from codeflow.commands.base import BaseCommand, CommandAction, CommandContext, CommandResult
 from codeflow.collaboration import CollaborationMode
+from codeflow.config.settings import ModelEndpointSettings
 from codeflow.eval.runner import (
     format_eval_report,
     load_eval_tasks,
@@ -581,6 +582,7 @@ class ModelCommand(BaseCommand):
     
     name = "model"
     description = "Select AI model"
+    aliases = ("models",)
     category = "Model"
     argument_hint = "[model_id]"
     
@@ -625,6 +627,40 @@ class ModelCommand(BaseCommand):
             )
 
 
+class EndpointsCommand(BaseCommand):
+    """Manage model API endpoints."""
+
+    name = "endpoints"
+    description = "Manage model API endpoints"
+    aliases = ("endpoint",)
+    category = "Model"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        if getattr(ctx.app, "command_ui", "") == "tui":
+            return CommandResult(
+                success=True,
+                message="Manage model endpoints",
+                actions=[CommandAction(type="open_endpoint_manager")],
+            )
+
+        settings = getattr(ctx.app, "settings", None)
+        endpoints = getattr(getattr(settings, "model", None), "endpoints", []) or []
+        if not endpoints:
+            return CommandResult(success=True, message="No endpoints configured. Use /auth to add one.")
+
+        active_id = getattr(getattr(settings, "model", None), "current_endpoint", "")
+        lines = ["Model endpoints:"]
+        for endpoint in endpoints:
+            marker = "*" if endpoint.id == active_id else " "
+            status = "enabled" if endpoint.enabled else "disabled"
+            lines.append(
+                f"  {marker} {endpoint.id} ({endpoint.protocol}, {status}) - {endpoint.base_url}"
+            )
+        lines.append("")
+        lines.append("TUI endpoint editing is available with /endpoints. In terminal mode, use /auth.")
+        return CommandResult(success=True, message="\n".join(lines))
+
+
 class AuthCommand(BaseCommand):
     """Configure API authentication"""
     
@@ -635,10 +671,57 @@ class AuthCommand(BaseCommand):
     def __init__(self):
         self._pending_state: dict = {}
         self._pending_models: dict = {}
+
+    def _sync_active_endpoint(self, app) -> None:
+        settings = app.settings
+        model_settings = settings.model
+        active_endpoint = None
+        if callable(getattr(type(model_settings), "active_endpoint", None)):
+            active_endpoint = model_settings.active_endpoint()
+            if active_endpoint is None:
+                active_endpoint = ModelEndpointSettings(
+                    base_url=model_settings.base_url,
+                    api_key=model_settings.api_key,
+                    default_model=model_settings.current_model,
+                )
+                model_settings.endpoints = [active_endpoint]
+                model_settings.current_endpoint = active_endpoint.id
+            active_endpoint.base_url = model_settings.base_url
+            active_endpoint.api_key = model_settings.api_key
+            active_endpoint.enabled = True
+            if model_settings.current_model:
+                _endpoint_id, raw_model = model_settings.split_model_reference(
+                    model_settings.current_model
+                )
+                active_endpoint.default_model = raw_model
+            model_settings.sync_active_endpoint()
+
+        sync_runtime = getattr(app, "sync_model_client_from_settings", None)
+        if callable(sync_runtime):
+            sync_runtime()
+            return
+
+        configure = getattr(app.model_client, "configure_endpoints", None)
+        endpoints = getattr(model_settings, "endpoints", None)
+        if callable(configure) and isinstance(endpoints, list):
+            configure(
+                endpoints,
+                current_endpoint=getattr(model_settings, "current_endpoint", "default"),
+            )
+        app.model_client.api_key = model_settings.api_key
+        app.model_client.base_url = str(model_settings.base_url).rstrip("/")
+        app.model_client.current_model = getattr(model_settings, "current_model", "")
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
         app = ctx.app
         session_id = id(app)
+
+        if getattr(app, "command_ui", "") == "tui":
+            return CommandResult(
+                success=True,
+                message="Configure model endpoint",
+                actions=[CommandAction(type="open_endpoint_manager")],
+            )
         
         # Check if we're in a multi-step flow
         state = self._pending_state.get(session_id)
@@ -661,6 +744,7 @@ class AuthCommand(BaseCommand):
         if state == "api_key":
             settings.model.api_key = user_input
             app.model_client.api_key = user_input
+            self._sync_active_endpoint(app)
             self._pending_state[session_id] = "base_url"
             return CommandResult(
                 success=True,
@@ -671,6 +755,7 @@ class AuthCommand(BaseCommand):
         elif state == "base_url":
             settings.model.base_url = user_input.rstrip("/")
             app.model_client.base_url = settings.model.base_url
+            self._sync_active_endpoint(app)
             self._pending_state[session_id] = "model"
             
             # Try to fetch models

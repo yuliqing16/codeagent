@@ -31,7 +31,7 @@ from codeflow.tui.widgets.input import (
 from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.sidebar import AgentSidebarWidget, build_sidebar_state
 from codeflow.tui.widgets.tool_call import ToolCallWidget
-from codeflow.tui.screens.model_select import ModelSelectScreen
+from codeflow.tui.screens.model_select import EndpointManagerScreen, ModelSelectScreen
 from codeflow.commands.setup import build_builtin_command_registry
 from codeflow.commands.base import CommandAction
 from codeflow.commands.service import CommandService
@@ -210,13 +210,13 @@ class CodeFlowApp(App):
 
     def set_current_model(self, model_id: str):
         """Synchronize selected model across settings, client, and context budget."""
-        self.model_client.current_model = model_id
-        self.settings.model.current_model = model_id
+        self.settings.model.set_current_model(model_id)
+        self.sync_model_client_from_settings()
         self.agent.context.max_tokens = self.settings.get_max_context_tokens()
 
         session = self.session_manager.get_current_session()
         if session is not None:
-            session.model = model_id
+            session.model = self.settings.model.current_model
 
         if self.is_running:
             input_container = self.query_one("#input-container", InputContainer)
@@ -226,6 +226,15 @@ class CodeFlowApp(App):
                 self.settings.get_max_context_tokens(),
             )
         self._refresh_sidebar()
+
+    def sync_model_client_from_settings(self):
+        """Apply model endpoint settings to the live API client."""
+        self.settings.model.sync_active_endpoint()
+        self.model_client.configure_endpoints(
+            self.settings.model.endpoints,
+            current_endpoint=self.settings.model.current_endpoint,
+        )
+        self.model_client.current_model = self.settings.model.current_model
 
     def resume_session(self, session_id: str) -> bool:
         """Restore a saved session into both UI and agent context."""
@@ -380,6 +389,8 @@ class CodeFlowApp(App):
     def _focus_input(self):
         """Keep the main chat input ready for direct typing."""
         try:
+            if any(screen.is_modal for screen in self.screen_stack[1:]):
+                return
             decision_widgets = list(self.query(DecisionSelectorWidget))
             if decision_widgets:
                 return
@@ -505,7 +516,27 @@ class CodeFlowApp(App):
     
     def action_select_model(self):
         """Open model selection dialog"""
-        self.push_screen(ModelSelectScreen(self.model_client, on_selected=self.set_current_model))
+        self.push_screen(ModelSelectScreen(self.model_client, on_selected=self._on_model_selected))
+
+    def _on_model_selected(self, model_id: str):
+        """Persist model choices made through the modal picker."""
+        self.set_current_model(model_id)
+        save_settings(self.settings)
+
+    def action_manage_endpoints(self):
+        """Open endpoint management dialog."""
+        self.push_screen(
+            EndpointManagerScreen(
+                self.settings,
+                on_saved=self._on_endpoints_saved,
+            )
+        )
+
+    def _on_endpoints_saved(self):
+        self.sync_model_client_from_settings()
+        save_settings(self.settings)
+        self.agent.context.max_tokens = self.settings.get_max_context_tokens()
+        self._refresh_sidebar()
     
     def action_manage_skills(self):
         """Show available skills"""
@@ -875,6 +906,10 @@ class CodeFlowApp(App):
             self.action_select_model()
             return
 
+        if action.type == "open_endpoint_manager":
+            self.action_manage_endpoints()
+            return
+
         if action.type == "set_mode":
             mode_value = str(payload.get("mode", ""))
             try:
@@ -938,7 +973,7 @@ class CodeFlowApp(App):
             chat.add_message("system", result.prompt)
         for action in result.actions or []:
             await self._render_command_action(action)
-        if command.name in ("auth", "model") and not result.require_input:
+        if command.name in ("auth", "model", "endpoints") and not result.require_input:
             save_settings(self.settings)
 
     async def on_user_input_command_submitted(self, event: UserInput.CommandSubmitted):
@@ -1061,6 +1096,31 @@ class CodeFlowApp(App):
                 )
                 if value
             }
+            endpoints = []
+            enabled_endpoints = getattr(getattr(self.settings, "model", None), "enabled_endpoints", None)
+            if callable(enabled_endpoints):
+                endpoints = enabled_endpoints()
+            elif isinstance(getattr(getattr(self.settings, "model", None), "endpoints", None), list):
+                endpoints = [
+                    endpoint
+                    for endpoint in self.settings.model.endpoints
+                    if getattr(endpoint, "enabled", False)
+                ]
+            prefix_models = (
+                len(endpoints) > 1
+                or any(getattr(endpoint, "id", "default") != "default" for endpoint in endpoints)
+            )
+            model_reference = getattr(getattr(self.settings, "model", None), "model_reference", None)
+            for endpoint in endpoints:
+                default_model = getattr(endpoint, "default_model", "")
+                if not default_model:
+                    continue
+                if prefix_models and callable(model_reference):
+                    model_ids.add(model_reference(endpoint.id, default_model))
+                elif prefix_models:
+                    model_ids.add(f"{endpoint.id}/{default_model}")
+                else:
+                    model_ids.add(default_model)
             items.extend(
                 CompletionItem(
                     value=model_id,

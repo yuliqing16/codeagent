@@ -64,8 +64,9 @@ python3 -m codeflow -m "your message"
 | `/help` | List available commands | Uses metadata from the active command registry |
 | `/status` | Show runtime status | Includes model, context usage, verification, and skill count |
 | `/about` | Show CodeFlow, Python, platform, and model info | Useful for debugging environment issues |
-| `/auth` | Configure API key, base URL, and model | Interactive multi-step flow |
-| `/model [model_id]` | Select or list models | TUI opens the model picker when no model ID is provided |
+| `/auth` | Configure model endpoints | TUI opens the endpoint manager; REPL/headless keep the interactive auth flow |
+| `/endpoints` or `/endpoint` | Manage model API endpoints | TUI opens the endpoint manager for key, base URL, protocol, default model, and enabled state |
+| `/model [model_id]` or `/models` | Select or list models | TUI opens the model picker when no model ID is provided |
 | `/tools` | List registered tools | Reflects the active runtime |
 | `/skills` | List available skills | Reads loaded SKILL.md files |
 | `/skill <name> [input]` | Manually activate a skill | Runs inline or as configured by the skill |
@@ -99,6 +100,41 @@ Slash commands share the same parser and executor in TUI, REPL, and headless mod
 The TUI command completer works in two stages:
 - Command name completion after `/`, including aliases, categories, argument hints, and command source.
 - Argument completion after the first space for common commands. It suggests model IDs, skill names, session IDs, background task IDs, and paths for `/diff`, `/format`, `/revert`, `/review`, `/eval`, and `/mention`.
+
+## Model Endpoints
+
+CodeFlow can keep multiple OpenAI-compatible endpoints in `model.endpoints`. Each endpoint has its own API key, base URL, enabled flag, default model, request parameters, and protocol:
+
+- `protocol: chat` sends requests to `/v1/chat/completions` with `messages` and Chat Completions tool schemas.
+- `protocol: responses` sends requests to `/v1/responses` with `input` and Responses-style function tools.
+- `/models` aggregates models from every enabled endpoint. When more than one endpoint is available, model IDs are shown as `<endpoint-id>/<model-id>`.
+- Selecting `endpoint/model` switches the active endpoint and persists that model as the endpoint default.
+
+Example:
+
+```yaml
+model:
+  current_endpoint: openai
+  current_model: openai/gpt-4o
+  endpoints:
+    - id: openai
+      name: OpenAI
+      base_url: https://api.openai.com/v1
+      api_key: ${OPENAI_API_KEY}
+      protocol: responses
+      default_model: gpt-4o
+      enabled: true
+      request_params:
+        reasoning:
+          effort: low
+    - id: local
+      name: Local
+      base_url: http://localhost:11434/v1
+      api_key: ollama
+      protocol: chat
+      default_model: llama3
+      enabled: true
+```
 
 ## Custom Markdown Commands
 

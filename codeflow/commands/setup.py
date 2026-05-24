@@ -12,6 +12,7 @@ from codeflow.commands.builtin import (
     CompressCommand,
     CopyCommand,
     DiffCommand,
+    EndpointsCommand,
     EvalCommand,
     ExportCommand,
     FormatCommand,
@@ -83,6 +84,7 @@ def build_builtin_command_registry(
     registry.register(SkillCommand())
     registry.register(QuitCommand())
     registry.register(ModelCommand())
+    registry.register(EndpointsCommand())
     registry.register(AuthCommand())
     registry.register(ChatCommand())
     registry.register(NewCommand())

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shlex
+import signal
 import sys
 import time
 from dataclasses import dataclass
@@ -83,6 +85,7 @@ class VerifyTool(BaseTool):
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(resolved_workdir),
+                start_new_session=True,
             )
             try:
                 stdout, stderr = await asyncio.wait_for(
@@ -90,7 +93,12 @@ class VerifyTool(BaseTool):
                     timeout=timeout_ms / 1000,
                 )
             except asyncio.TimeoutError:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                except OSError:
+                    proc.kill()
                 await proc.wait()
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 output = f"Error: Verification timed out after {timeout_ms}ms"

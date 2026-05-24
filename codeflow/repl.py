@@ -66,9 +66,26 @@ class ReplRunner:
     def action_clear_context(self):
         self.agent.context.clear()
 
+    def sync_model_client_from_settings(self):
+        sync_active = getattr(type(self.settings.model), "sync_active_endpoint", None)
+        if callable(sync_active):
+            self.settings.model.sync_active_endpoint()
+        configure = getattr(self.model_client, "configure_endpoints", None)
+        endpoints = getattr(self.settings.model, "endpoints", None)
+        if callable(configure) and isinstance(endpoints, list):
+            configure(
+                endpoints,
+                current_endpoint=getattr(self.settings.model, "current_endpoint", "default"),
+            )
+        self.model_client.current_model = getattr(self.settings.model, "current_model", "")
+
     def set_current_model(self, model_id: str):
-        self.model_client.current_model = model_id
-        self.settings.model.current_model = model_id
+        set_current_model = getattr(type(self.settings.model), "set_current_model", None)
+        if callable(set_current_model):
+            self.settings.model.set_current_model(model_id)
+        else:
+            self.settings.model.current_model = model_id
+        self.sync_model_client_from_settings()
 
     def exit(self):
         self.running = False
@@ -232,7 +249,7 @@ class ReplRunner:
         self._pending_command = None
         for action in result.actions or []:
             await self._render_command_action(action)
-        if command is not None and command.name in {"auth", "model"}:
+        if command is not None and command.name in {"auth", "model", "endpoints"}:
             save_settings(self.settings)
         return command is None or command.name != "quit"
 
@@ -275,6 +292,10 @@ class ReplRunner:
             content = str(payload.get("content", ""))
             if content:
                 print(content)
+        elif action.type == "open_model_picker":
+            print("Model picker is not available in REPL mode. Use /model <model_id>.")
+        elif action.type == "open_endpoint_manager":
+            print("Endpoint manager is not available in REPL mode. Use /auth or edit config.yaml.")
 
     async def _handle_pending_command(self, user_input: str) -> bool:
         if self._pending_command is None:
@@ -347,6 +368,7 @@ class ReplRunner:
 
         original_model = self.model_client.current_model
         original_settings_model = getattr(self.settings.model, "current_model", None)
+        original_settings_endpoint = getattr(self.settings.model, "current_endpoint", None)
         if model:
             self.set_current_model(model)
 
@@ -424,8 +446,11 @@ class ReplRunner:
             print(f"\n  {C.RED}Error: {str(e)}{C.RESET}\n")
         finally:
             if model:
-                self.model_client.current_model = original_model
                 self.settings.model.current_model = original_settings_model
+                if original_settings_endpoint is not None:
+                    self.settings.model.current_endpoint = original_settings_endpoint
+                self.sync_model_client_from_settings()
+                self.model_client.current_model = original_model
 
     async def run(self):
         """Run the REPL loop."""
