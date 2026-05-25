@@ -160,7 +160,7 @@ async def test_ls_lists_without_emoji_and_respects_ignore(tmp_path: Path):
     (tmp_path / "folder").mkdir()
 
     tool = LSTool(workspace_root=tmp_path)
-    result = await tool.execute(path=str(tmp_path), ignore=["*.log"])
+    result = await tool.execute(path=str(tmp_path), ignore=["*.log", "home"])
 
     assert result.splitlines() == ["folder/", "keep.txt"]
 
