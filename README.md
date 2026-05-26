@@ -545,6 +545,28 @@ Agent 会：
 
 ## 故障排除
 
+### SSL 证书问题（企业代理环境）
+
+在使用企业代理（SSL 检测/中间人代理）的受限网络环境中，可能会遇到 SSL 证书验证失败的问题。可通过环境变量控制 SSL 行为：
+
+```bash
+# 方式1：关闭 SSL 验证（适用于企业代理 SSL 检测场景）
+export CODEFLOW_SSL_VERIFY=false
+
+# 方式2：使用企业自签 CA 证书包
+export CODEFLOW_SSL_CERT=/path/to/corp-ca-bundle.crt
+```
+
+**影响范围：**
+
+| 组件 | 用途 | 环境变量效果 |
+|------|------|-------------|
+| httpx | API 调用（模型请求） | `verify=False` 或使用自签证书 |
+| aiohttp | WebFetch / WebSearch 工具 | `ssl=False` 或加载自签证书上下文 |
+| tiktoken | Token 估算（启动时下载编码文件） | 通过 `REQUESTS_CA_BUNDLE` 等传递 |
+
+> **提示**：`CODEFLOW_SSL_VERIFY=false` 会同时设置 `PYTHONHTTPSVERIFY=0`、`REQUESTS_CA_BUNDLE` 等环境变量，确保 tiktoken 等依赖库也能正常工作。建议仅在生产环境的受限网络中使用，开发环境保持默认即可。
+
 ### API Key 未设置
 
 ```

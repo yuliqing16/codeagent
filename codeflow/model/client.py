@@ -7,7 +7,6 @@ import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Optional
 import httpx
-import tiktoken
 from codeflow.config.settings import ModelEndpointSettings, RetrySettings
 
 from codeflow import __version__ as _CODEFLOW_VERSION
@@ -65,7 +64,7 @@ class OpenAIClient:
         self.retry_settings = retry_settings or RetrySettings()
         self.request_params: dict[str, Any] = dict(request_params or {})
         self.usage_recorder = usage_recorder
-        self._encoder = tiktoken.get_encoding("cl100k_base")
+        self._encoder = None  # Lazy-loaded after SSL env is configured
         self.endpoints: list[ModelEndpointSettings] = []
         self.current_endpoint = current_endpoint or "default"
         self.configure_endpoints(
@@ -93,6 +92,16 @@ class OpenAIClient:
         endpoint_id, _model_id = self._split_model_reference(self._current_model)
         if endpoint_id:
             self.set_current_endpoint(endpoint_id)
+
+    @property
+    def encoder(self):
+        """Lazy-load tiktoken encoder after SSL env vars are configured."""
+        if self._encoder is None:
+            from codeflow.config.ssl_config import apply_tiktoken_env
+            apply_tiktoken_env()
+            import tiktoken
+            self._encoder = tiktoken.get_encoding("cl100k_base")
+        return self._encoder
 
     def configure_endpoints(
         self,
@@ -160,16 +169,18 @@ class OpenAIClient:
     @property
     def client(self) -> httpx.AsyncClient:
         if self._client is None:
+            from codeflow.config.ssl_config import get_httpx_verify
             # Set read_timeout to handle stalled API responses
             # This prevents infinite waiting when server sends data but then stalls
             self._client = httpx.AsyncClient(
+                verify=get_httpx_verify(),
                 timeout=httpx.Timeout(
                     timeout=120.0,  # Global timeout
                     connect=30.0,   # Connection timeout
                     read=60.0,      # Read timeout (between chunks)
                     write=30.0,     # Write timeout
                     pool=10.0       # Pool acquisition timeout
-                )
+                ),
             )
         return self._client
     
@@ -874,12 +885,12 @@ class OpenAIClient:
         payload = {"messages": messages}
         if tools:
             payload["tools"] = tools
-        return len(self._encoder.encode(json.dumps(payload, ensure_ascii=False)))
+        return len(self.encoder.encode(json.dumps(payload, ensure_ascii=False)))
 
     def _estimate_text_tokens(self, text: str) -> int:
         if not text:
             return 0
-        return len(self._encoder.encode(text))
+        return len(self.encoder.encode(text))
 
     def _estimate_chunk_output_tokens(self, chunk: StreamChunk) -> int:
         total = self._estimate_text_tokens(chunk.content)

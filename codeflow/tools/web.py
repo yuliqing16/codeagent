@@ -15,6 +15,17 @@ except ImportError:
     _WEB_DEPS_AVAILABLE = False
 
 
+def _get_aiohttp_connector() -> "_aiohttp.TCPConnector | None":
+    """Create a TCPConnector with SSL settings from environment variables."""
+    if _aiohttp is None:
+        return None
+    from codeflow.config.ssl_config import get_aiohttp_ssl
+    ssl_param = get_aiohttp_ssl()
+    if ssl_param is None:
+        return None  # Use default
+    return _aiohttp.TCPConnector(ssl=ssl_param)
+
+
 _DEFAULT_CACHE_TTL = 15 * 60  # 15 minutes, as advertised in the description
 
 
@@ -120,7 +131,8 @@ Usage notes:
             if cached is not None:
                 return cached
 
-            async with _aiohttp.ClientSession() as session:
+            connector = _get_aiohttp_connector()
+            async with _aiohttp.ClientSession(connector=connector) as session:
                 async with session.get(url, timeout=_aiohttp.ClientTimeout(total=30)) as response:
                     if not (200 <= response.status < 300):
                         return f"Error: Failed to fetch URL. Status code: {response.status}"
@@ -215,7 +227,8 @@ Usage notes:
                 encoded_query = _urllib_parse.quote_plus(query)
                 url = f"https://www.googleapis.com/customsearch/v1?key={google_api_key}&cx={google_engine_id}&q={encoded_query}&num={num_results}"
 
-                async with _aiohttp.ClientSession() as session:
+                connector = _get_aiohttp_connector()
+                async with _aiohttp.ClientSession(connector=connector) as session:
                     async with session.get(url, timeout=_aiohttp.ClientTimeout(total=15)) as response:
                         if not (200 <= response.status < 300):
                             return f"Error: Google Search API failed with status {response.status}"
@@ -309,7 +322,8 @@ async def _search_duckduckgo(
 
     encoded_query = _urllib_parse.quote_plus(query)
 
-    async with _aiohttp.ClientSession() as session:
+    connector = _get_aiohttp_connector()
+    async with _aiohttp.ClientSession(connector=connector) as session:
         async with session.post(
             "https://html.duckduckgo.com/html/",
             data=f"q={encoded_query}",
@@ -394,7 +408,8 @@ async def _search_bing_rss(
         ),
     }
 
-    async with _aiohttp.ClientSession(headers=headers) as session:
+    connector = _get_aiohttp_connector()
+    async with _aiohttp.ClientSession(headers=headers, connector=connector) as session:
         async with session.get(
             "https://www.bing.com/search",
             params=params,
