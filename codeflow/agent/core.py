@@ -224,6 +224,10 @@ class Agent:
                 return
 
             if is_tool_turn:
+                # Log model response for tool turns (reasoning + any text content)
+                if full_content or full_reasoning:
+                    debug.log_model_response(full_content, full_reasoning)
+
                 if not ordered_tool_calls:
                     if full_content:
                         self.context.add_message("assistant", full_content)
@@ -274,7 +278,11 @@ class Agent:
                 # 3. Continue to let the model see the results
                 if full_content:
                     debug.log_model_response(full_content, full_reasoning)
-                    self.context.add_message("assistant", full_content)
+                    self.context.add_message(
+                        "assistant",
+                        full_content,
+                        reasoning_content=full_reasoning or None,
+                    )
                     self.context.record_response_length(
                         len(self.context.system_layer._encoder.encode(full_content))
                     )

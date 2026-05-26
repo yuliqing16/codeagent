@@ -377,6 +377,8 @@ class ConversationLayer(ContextLayer):
             d = {"role": msg.role}
             if msg.content:
                 d["content"] = msg.content
+            if msg.reasoning_content:
+                d["reasoning_content"] = msg.reasoning_content
             return d
             
     def clear(self):

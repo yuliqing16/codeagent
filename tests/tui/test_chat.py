@@ -1,6 +1,7 @@
 import pytest
 import re
 from unittest.mock import MagicMock, patch
+from rich.text import Text
 from codeflow.tui.widgets.chat import (
     ChatWidget,
     DecisionPrompt,
@@ -74,12 +75,14 @@ def test_chat_widget_finish_streaming():
     widget._streaming_widget = mock_streaming
     widget._messages = []
     widget.scroll_end = MagicMock()
+    widget.mount = MagicMock()
     
     widget.finish_streaming()
     
     assert widget._streaming_widget is None
     assert len(widget._messages) == 1
     assert widget._messages[0] == ("assistant", "Response content")
+    mock_streaming.remove.assert_called_once()
 
 
 def test_chat_widget_finish_streaming_with_thinking():
@@ -91,11 +94,13 @@ def test_chat_widget_finish_streaming_with_thinking():
     widget._streaming_widget = mock_streaming
     widget._messages = []
     widget.scroll_end = MagicMock()
+    widget.mount = MagicMock()
     
     widget.finish_streaming()
     
     expected_content = "[Thinking]\nThinking...\n\n[Response]\nResponse"
     assert widget._messages[0] == ("assistant", expected_content)
+    mock_streaming.remove.assert_called_once()
 
 
 def test_chat_widget_clear():
@@ -240,7 +245,12 @@ def test_streaming_message_widget_update_content():
     widget.update_content("Hello **world**!")
     
     assert widget._content == "Hello **world**!"
-    widget._content_widget.update.assert_called_once_with("Hello **world**!")
+    # Now uses Text object to avoid Rich markup parsing issues
+    call_args = widget._content_widget.update.call_args
+    assert call_args is not None
+    arg = call_args[0][0]
+    assert isinstance(arg, Text)
+    assert str(arg) == "Hello **world**!"
 
 
 def test_streaming_message_widget_append_content():

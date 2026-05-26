@@ -486,7 +486,7 @@ class StreamingMessageWidget(Static):
             return
         self._content = text
         if text and self._content_widget is not None:
-            self._content_widget.update(text)
+            self._content_widget.update(Text(text))
 
     def append_thinking(self, chunk: str):
         self.update_thinking(self._thinking_content + chunk)
@@ -632,6 +632,8 @@ class ChatWidget(ScrollableContainer):
             streaming_widget.remove()
             self._mount_assistant_response(content)
         else:
+            streaming_widget.remove()
+            self._mount_message_widget("assistant", content)
             self._messages.append(("assistant", full_content))
         self._streaming_widget = None
         self.scroll_end(animate=False)

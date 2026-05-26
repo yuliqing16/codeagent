@@ -200,7 +200,11 @@ class SubAgent:
                 continue
 
             if full_content:
-                self.context.add_message("assistant", full_content)
+                self.context.add_message(
+                    "assistant",
+                    full_content,
+                    reasoning_content=full_reasoning or None,
+                )
 
             self._status = "completed"
             return SubAgentResult(task_id=self.task_id, content=full_content, success=True)
