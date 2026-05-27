@@ -488,7 +488,7 @@ class CodeFlowApp(App):
                 render_as_tree=True,
             )
 
-        # Update context token count
+        # Update context token count and reset status bar
         input_container = self.query_one("#input-container", InputContainer)
         status_bar = input_container.get_status_bar()
         status_bar.update_context(
@@ -497,6 +497,15 @@ class CodeFlowApp(App):
             ),
             self.settings.get_max_context_tokens(),
         )
+
+        # After a tool finishes, switch the status bar back to "thinking"
+        # so it does not keep showing the completed tool's name while the
+        # agent is waiting for the next API response.  The next API stream
+        # will update the status to "streaming" when content arrives, or
+        # the next on_tool_start will set it back to "tool_call".
+        status_bar.update_status("thinking")
+        status_bar.update_operation("Thinking...")
+
         if name == "Verify":
             status_bar.update_verification(
                 getattr(self.agent.verification_status, "last_status", "not_run")

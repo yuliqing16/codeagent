@@ -86,6 +86,14 @@ async def run_tool(
         except Exception as exc:
             debug.log_error(exc, f"Error in on_tool_call callback for {name}")
 
+    # Yield control to the event loop so that UI updates triggered by
+    # on_tool_start (e.g. mounting a ToolCallWidget, updating the status
+    # bar) have a chance to render before the potentially synchronous
+    # tool.execute() runs.  Without this, tools whose execute() method
+    # never awaits (like WriteTool) complete within the same event-loop
+    # iteration, and the "running" state is never painted.
+    await asyncio.sleep(0)
+
     start_time = time.perf_counter()
     try:
         timeout_ms = (
