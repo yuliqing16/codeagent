@@ -12,6 +12,7 @@ from codeflow.bootstrap import build_runtime
 from codeflow.collaboration import CollaborationMode
 from codeflow.commands.setup import build_builtin_command_registry
 from codeflow.commands.service import CommandService
+from codeflow.stats import SessionStats
 
 
 @dataclass(eq=True)
@@ -27,6 +28,7 @@ class HeadlessRunner:
     
     def __init__(self, debug: bool = False):
         self.debug = debug
+        self.stats = SessionStats()
         self.settings = load_settings()
         runtime = build_runtime(
             settings=self.settings,
@@ -90,6 +92,14 @@ class HeadlessRunner:
             print(f"  \033[90mResult:\033[0m")
             print(f"  \033[37m{result}\033[0m")
         sys.stdout.flush()
+        
+        # Record stats
+        self.stats.record_tool_call(
+            name=name,
+            call_id=call_id,
+            elapsed_ms=elapsed_ms,
+            is_error=is_error,
+        )
     
     def _format_args(self, args: dict) -> str:
         """Format args for display"""
@@ -292,9 +302,15 @@ class HeadlessRunner:
 
     async def run(self, message: str) -> HeadlessResult:
         """Run a message or slash command and return the final response."""
-        if message.strip().startswith("/"):
-            return await self._run_command(message)
-        return await self._run_agent_message(message)
+        try:
+            if message.strip().startswith("/"):
+                return await self._run_command(message)
+            return await self._run_agent_message(message)
+        finally:
+            # Output summary report
+            self.stats.finish()
+            report = self.stats.format_report()
+            print(report, file=sys.stderr)
     
     async def close(self):
         """Clean up resources"""
