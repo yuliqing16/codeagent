@@ -13,6 +13,7 @@ from codeflow.collaboration import CollaborationMode
 from codeflow.commands.setup import build_builtin_command_registry
 from codeflow.commands.service import CommandService
 from codeflow.stats import get_stats
+from codeflow.utils.clipboard import copy_to_clipboard
 
 
 @dataclass(eq=True)
@@ -206,8 +207,8 @@ class HeadlessRunner:
         if action.type == "copy_to_clipboard":
             text = str(payload.get("text", ""))
             if text:
-                print(text)
-            return text
+                if not copy_to_clipboard(text):
+                    print(text)
 
         if action.type == "open_model_picker":
             message = "Model picker is not available in headless mode. Use /model <model_id>."

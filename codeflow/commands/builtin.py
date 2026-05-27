@@ -55,11 +55,15 @@ class AboutCommand(BaseCommand):
     category = "Help"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
+        model_client = getattr(ctx.app, "model_client", None)
+        if model_client is None and getattr(ctx.app, "agent", None) is not None:
+            model_client = getattr(ctx.app.agent, "model_client", None)
+        model = getattr(model_client, "current_model", None) or "Not selected"
         info = [
             f"CodeFlow v{__version__}",
             f"Python {sys.version.split()[0]}",
             f"Platform: {platform.system()} {platform.release()}",
-            f"Model: {ctx.app.model_client.current_model or 'Not selected'}",
+            f"Model: {model}",
         ]
         return CommandResult(success=True, message="\n".join(info))
 
@@ -128,6 +132,27 @@ class StatusCommand(BaseCommand):
             f"  Skills: {len(skills)} loaded",
         ]
         return CommandResult(success=True, message="\n".join(lines))
+
+
+class BuildCommand(BaseCommand):
+    """Switch to Build (default) collaboration mode."""
+
+    name = "build"
+    description = "Switch to Build mode"
+    category = "Workflow"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        actions = [
+            CommandAction(
+                type="set_mode",
+                payload={"mode": CollaborationMode.BUILD.value},
+            )
+        ]
+        return CommandResult(
+            success=True,
+            message="Build mode enabled",
+            actions=actions,
+        )
 
 
 class PlanCommand(BaseCommand):
@@ -205,8 +230,12 @@ class VerifyCommand(BaseCommand):
         if tool is None:
             return CommandResult(success=False, message="Verify tool is not available")
         command = " ".join(ctx.args).strip() or None
-        result = await tool.execute(command=command)
-        return CommandResult(success=not result.startswith("Verification: error"), message=result)
+        try:
+            result = await tool.execute(command=command)
+        except Exception as exc:
+            return CommandResult(success=False, message=f"Verification error: {exc}")
+        is_error = isinstance(result, str) and result.lower().startswith(("verification: error", "error:"))
+        return CommandResult(success=not is_error, message=result)
 
 
 class DiffCommand(BaseCommand):
@@ -222,8 +251,12 @@ class DiffCommand(BaseCommand):
         if tool is None:
             return CommandResult(success=False, message="Diff tool is not available")
         file_path = ctx.args[0] if ctx.args else None
-        result = await tool.execute(file_path=file_path)
-        return CommandResult(success=not result.startswith("Error:"), message=result)
+        try:
+            result = await tool.execute(file_path=file_path)
+        except Exception as exc:
+            return CommandResult(success=False, message=f"Diff error: {exc}")
+        is_error = isinstance(result, str) and result.lower().startswith("error:")
+        return CommandResult(success=not is_error, message=result)
 
 
 class FormatCommand(BaseCommand):
@@ -240,8 +273,12 @@ class FormatCommand(BaseCommand):
         tool = ctx.app.tools.get("Format")
         if tool is None:
             return CommandResult(success=False, message="Format tool is not available")
-        result = await tool.execute(file_path=ctx.args[0])
-        return CommandResult(success=not result.startswith("Error:"), message=result)
+        try:
+            result = await tool.execute(file_path=ctx.args[0])
+        except Exception as exc:
+            return CommandResult(success=False, message=f"Format error: {exc}")
+        is_error = isinstance(result, str) and result.lower().startswith("error:")
+        return CommandResult(success=not is_error, message=result)
 
 
 class RevertCommand(BaseCommand):
@@ -258,8 +295,12 @@ class RevertCommand(BaseCommand):
         tool = ctx.app.tools.get("RevertOwnChanges")
         if tool is None:
             return CommandResult(success=False, message="RevertOwnChanges tool is not available")
-        result = await tool.execute(file_path=ctx.args[0])
-        return CommandResult(success=not result.startswith("Error:"), message=result)
+        try:
+            result = await tool.execute(file_path=ctx.args[0])
+        except Exception as exc:
+            return CommandResult(success=False, message=f"Revert error: {exc}")
+        is_error = isinstance(result, str) and result.lower().startswith("error:")
+        return CommandResult(success=not is_error, message=result)
 
 
 class EvalCommand(BaseCommand):
@@ -309,13 +350,15 @@ class MonitorCommand(BaseCommand):
             return CommandResult(success=False, message="Monitor tool is not available")
         if ctx.input_name == "ps":
             result = await tool.execute(action="list")
-            return CommandResult(success=not result.startswith("Error:"), message=result)
+            is_error = isinstance(result, str) and result.lower().startswith("error:")
+            return CommandResult(success=not is_error, message=result)
         if ctx.input_name == "stop":
             if not ctx.args:
                 return CommandResult(success=True, message="Usage: /stop <task_id> [SIGTERM|SIGINT|SIGKILL]")
             signal = ctx.args[1] if len(ctx.args) >= 2 else "SIGTERM"
             result = await tool.execute(action="stop", task_id=ctx.args[0], sig=signal)
-            return CommandResult(success=not result.startswith("Error:"), message=result)
+            is_error = isinstance(result, str) and result.lower().startswith("error:")
+            return CommandResult(success=not is_error, message=result)
         if not ctx.args:
             return CommandResult(
                 success=True,
@@ -336,7 +379,8 @@ class MonitorCommand(BaseCommand):
             result = await tool.execute(action="stop", task_id=ctx.args[1], sig=signal)
         else:
             return CommandResult(success=True, message=f"Unknown monitor action: {action}")
-        return CommandResult(success=not result.startswith("Error:"), message=result)
+        is_error = isinstance(result, str) and result.lower().startswith("error:")
+        return CommandResult(success=not is_error, message=result)
 
 
 class SkillsCommand(BaseCommand):
@@ -347,7 +391,13 @@ class SkillsCommand(BaseCommand):
     category = "Skills"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
-        skills = ctx.app.agent.list_skills()
+        agent = getattr(ctx.app, "agent", None)
+        if agent is None or not hasattr(agent, "list_skills"):
+            return CommandResult(success=True, message="No skills available (agent not initialized)")
+        try:
+            skills = agent.list_skills()
+        except Exception:
+            skills = []
         if skills:
             lines = ["Available skills:"]
             for skill in skills:
@@ -484,7 +534,10 @@ class MentionCommand(BaseCommand):
                     skipped.append(f"{path} ({exc})")
                     continue
                 path_str = str(path.resolve(strict=False))
-                ctx.app.agent.context.add_file(path_str, content, mtime)
+                agent = getattr(ctx.app, "agent", None)
+                context = getattr(agent, "context", None) if agent else None
+                if context is not None:
+                    context.add_file(path_str, content, mtime)
                 session_manager = getattr(ctx.app, "session_manager", None)
                 if session_manager is not None:
                     session_manager.add_file(path_str, content, mtime)
@@ -499,6 +552,8 @@ class MentionCommand(BaseCommand):
         if skipped:
             message += f"\nSkipped {len(skipped)} item(s)."
         return CommandResult(success=True, message=message)
+
+    _SKIP_DIRS = {"node_modules", "__pycache__", ".tox", "venv", ".venv", "dist", "build", ".mypy_cache"}
 
     def _expand_paths(self, path: Path) -> list[Path]:
         if not path.is_absolute():
@@ -519,7 +574,10 @@ class MentionCommand(BaseCommand):
                 seen_realpaths.add(real)
                 if child.is_symlink():
                     continue
-                if child.is_file() and not any(part.startswith(".") for part in child.relative_to(path).parts):
+                parts = child.relative_to(path).parts
+                if any(part.startswith(".") or part in self._SKIP_DIRS for part in parts):
+                    continue
+                if child.is_file():
                     results.append(child)
                     if len(results) >= self.MAX_FILES:
                         break
@@ -536,8 +594,13 @@ class CompressCommand(BaseCommand):
     category = "Context"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
-        context = ctx.app.agent.context
-        client = ctx.app.agent.model_client
+        agent = getattr(ctx.app, "agent", None)
+        if agent is None:
+            return CommandResult(success=False, message="Agent not initialized")
+        context = getattr(agent, "context", None)
+        client = getattr(agent, "model_client", None)
+        if context is None or client is None:
+            return CommandResult(success=False, message="Context or model client not available")
         
         current_tokens = context.count_rendered_tokens()
         max_tokens = ctx.app.settings.get_max_context_tokens()
@@ -850,7 +913,7 @@ class ChatCommand(BaseCommand):
             resume = getattr(ctx.app, "resume_session", None)
             if resume and resume(name):
                 return CommandResult(success=True, message=f"Session resumed: {name}")
-            return CommandResult(success=True, message=f"Session not found: {name}")
+            return CommandResult(success=False, message=f"Session not found: {name}")
         
         elif subcommand == "delete":
             if len(ctx.args) < 2:
@@ -858,7 +921,7 @@ class ChatCommand(BaseCommand):
             name = ctx.args[1]
             if sm.delete_session(name):
                 return CommandResult(success=True, message=f"Session deleted: {name}")
-            return CommandResult(success=True, message=f"Session not found: {name}")
+            return CommandResult(success=False, message=f"Session not found: {name}")
         
         else:
             return CommandResult(

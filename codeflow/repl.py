@@ -19,6 +19,7 @@ from codeflow.commands.base import BaseCommand
 from codeflow.commands.service import CommandService
 from codeflow.commands.setup import build_builtin_command_registry
 from codeflow.stats import get_stats
+from codeflow.utils.clipboard import copy_to_clipboard
 
 
 # ANSI color codes
@@ -295,7 +296,8 @@ class ReplRunner:
         elif action.type == "copy_to_clipboard":
             text = str(payload.get("text", ""))
             if text:
-                print(text)
+                if not copy_to_clipboard(text):
+                    print(text)
         elif action.type == "append_message":
             content = str(payload.get("content", ""))
             if content:

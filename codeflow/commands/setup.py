@@ -23,6 +23,7 @@ from codeflow.commands.builtin import (
     MonitorCommand,
     NewCommand,
     PlanCommand,
+    BuildCommand,
     QuitCommand,
     ResumeCommand,
     RevertCommand,
@@ -73,6 +74,7 @@ def build_builtin_command_registry(
     registry.register(ToolsCommand())
     registry.register(StatusCommand())
     registry.register(PlanCommand())
+    registry.register(BuildCommand())
     registry.register(ReviewCommand())
     registry.register(VerifyCommand())
     registry.register(DiffCommand())
