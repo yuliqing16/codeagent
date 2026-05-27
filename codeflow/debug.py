@@ -149,6 +149,17 @@ class DebugLogger:
         cls._write(f"Traceback:\n{traceback.format_exc()}\n")
         cls._write("-" * 40 + "\n\n")
 
+    @classmethod
+    def log_model_usage(cls, usage: dict) -> None:
+        """Log model usage information from API response"""
+        if not cls._enabled:
+            return
+        timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        cls._write(f"[{timestamp}] 📊 MODEL USAGE:\n")
+        cls._write("-" * 40 + "\n")
+        cls._write(f"{json.dumps(usage, ensure_ascii=False, indent=2)}\n")
+        cls._write("-" * 40 + "\n\n")
+
 
 # Convenience functions
 def enable_debug(work_dir: str = ".") -> None:
@@ -192,8 +203,13 @@ def log_tool_result(name: str, result: str, elapsed_ms: float, call_id: str = ""
 
 
 def log_error(error: Exception, message: str = "") -> None:
-    """Log error with full traceback"""
+    """Log error"""
     DebugLogger.log_error(error, message)
+
+
+def log_model_usage(usage: dict) -> None:
+    """Log model usage information"""
+    DebugLogger.log_model_usage(usage)
 
 
 def log_separator() -> None:

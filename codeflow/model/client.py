@@ -607,7 +607,12 @@ class OpenAIClient:
         """Parse SSE chunk into StreamChunk"""
         try:
             data = json.loads(data_str)
-            usage = self._parse_usage(data.get("usage"))
+            raw_usage = data.get("usage")
+            if raw_usage:
+                from codeflow import debug
+                if debug.is_debug_enabled():
+                    debug.log_model_usage(raw_usage)
+            usage = self._parse_usage(raw_usage)
             # Handle null values from API: use or instead of .get default
             # because .get(key, default) returns None when key exists but value is null
             choices = data.get("choices") or [{}]
