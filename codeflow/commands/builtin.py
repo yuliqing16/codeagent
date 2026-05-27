@@ -970,6 +970,48 @@ class StatsCommand(BaseCommand):
         return CommandResult(success=True, message="\n".join(lines))
 
 
+INIT_PROMPT = """Generate a file named AGENTS.md that serves as a contributor guide for this repository.
+Your goal is to produce a clear, concise, and well-structured document with descriptive headings and actionable explanations for each section.
+Follow the outline below, but adapt as needed — add sections if relevant, and omit those that do not apply to this project.
+
+Document Requirements
+
+- Title the document "Repository Guidelines".
+- Use Markdown headings (#, ##, etc.) for structure.
+- Keep the document concise. 200-400 words is optimal.
+- Keep explanations short, direct, and specific to this repository.
+- Provide examples where helpful (commands, directory paths, naming patterns).
+- Maintain a professional, instructional tone.
+
+Recommended Sections
+
+Project Structure & Module Organization
+
+- Outline the project structure, including where the source code, tests, and assets are located.
+
+Build, Test, and Development Commands
+
+- List key commands for building, testing, and running locally (e.g., npm test, make build).
+- Briefly explain what each command does.
+
+Coding Style & Naming Conventions
+
+- Specify indentation rules, language-specific style preferences, and naming patterns.
+- Include any formatting or linting tools used.
+
+Testing Guidelines
+
+- Identify testing frameworks and coverage requirements.
+- State test naming conventions and how to run tests.
+
+Commit & Pull Request Guidelines
+
+- Summarize commit message conventions found in the project's Git history.
+- Outline pull request requirements (descriptions, linked issues, screenshots, etc.).
+
+(Optional) Add other sections if relevant, such as Security & Configuration Tips, Architecture Overview, or Agent-Specific Instructions."""
+
+
 class InitCommand(BaseCommand):
     """Initialize project with AGENTS.md documentation"""
     
@@ -978,36 +1020,23 @@ class InitCommand(BaseCommand):
     category = "Workflow"
     
     async def execute(self, ctx: CommandContext) -> CommandResult:
-        status_bar = None
-        try:
-            has_tui = hasattr(ctx.app, "query_one")
-            
-            if has_tui:
-                from codeflow.tui.widgets.chat import ChatWidget
-                from codeflow.tui.widgets.input import InputContainer
-                chat = ctx.app.query_one("#chat-panel", ChatWidget)
-                input_container = ctx.app.query_one("#input-container", InputContainer)
-                status_bar = input_container.get_status_bar()
-                
-                chat.add_message("system", "🚀 Project initialization started...")
-                status_bar.update_status("thinking")
-                status_bar.update_operation("Analyzing project...")
-            
-            tool = ActivateSkillTool(ctx.app.agent)
-            working_dir = "."
-            result = await tool.execute(
-                "project-initialization",
-                f"Initialize project documentation for: {working_dir}"
-            )
-            
-            if status_bar:
-                status_bar.stop()
-            
-            return CommandResult(success=True, message=result)
-        except Exception as e:
-            if status_bar:
-                status_bar.stop()
-            return CommandResult(
-                success=False,
-                message=f"Failed to initialize project: {e}"
-            )
+        agents_md_path = Path.cwd() / "AGENTS.md"
+        
+        if agents_md_path.exists():
+            message = "AGENTS.md already exists. Running /init will regenerate it."
+        else:
+            message = ""
+        
+        return CommandResult(
+            success=True,
+            message=message,
+            actions=[
+                CommandAction(
+                    type="start_agent_turn",
+                    payload={
+                        "prompt": INIT_PROMPT,
+                        "allowed_tools": ["Read", "LS", "Glob", "Grep", "Write"],
+                    },
+                )
+            ],
+        )
