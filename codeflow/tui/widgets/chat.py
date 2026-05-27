@@ -124,6 +124,14 @@ class MessageWidget(Static):
         margin-bottom: 0;
     }
 
+    MessageWidget .thinking {
+        color: #95a2b5;
+        background: #0f1723;
+        text-style: italic;
+        padding: 0 1;
+        margin: 0;
+    }
+
     MessageWidget Markdown {
         margin: 0;
         padding: 0;
@@ -135,10 +143,11 @@ class MessageWidget(Static):
     }
     """
 
-    def __init__(self, role: str, content: str, **kwargs):
+    def __init__(self, role: str, content: str, thinking: str = "", **kwargs):
         super().__init__(**kwargs)
         self.role = role
         self.content = content
+        self.thinking = thinking
         self.add_class("message")
         self.add_class(f"{role}-message")
 
@@ -156,6 +165,13 @@ class MessageWidget(Static):
         if self.role in {"system", "tool"}:
             yield Static(self.content or "", classes="message-body", markup=False)
             return
+        if self.role == "assistant" and self.thinking:
+            thinking_text = Text()
+            thinking_text.append("思考过程\n", style="bold dim")
+            thinking_text.append("─" * 40 + "\n", style="dim")
+            thinking_text.append(self.thinking, style="dim italic")
+            thinking_text.append("\n" + "─" * 40, style="dim")
+            yield Static(thinking_text, classes="thinking")
         yield Markdown(self.content or "")
 
 
@@ -551,8 +567,8 @@ class ChatWidget(ScrollableContainer):
     def compose(self):
         yield from []
 
-    def _mount_message_widget(self, role: str, content: str):
-        self.mount(MessageWidget(role, content))
+    def _mount_message_widget(self, role: str, content: str, thinking: str = ""):
+        self.mount(MessageWidget(role, content, thinking=thinking))
 
     def _mount_assistant_response(self, content: str):
         prose, plan = extract_plan_block(content)
@@ -633,7 +649,7 @@ class ChatWidget(ScrollableContainer):
             self._mount_assistant_response(content)
         else:
             streaming_widget.remove()
-            self._mount_message_widget("assistant", content)
+            self._mount_message_widget("assistant", content, thinking=thinking)
             self._messages.append(("assistant", full_content))
         self._streaming_widget = None
         self.scroll_end(animate=False)

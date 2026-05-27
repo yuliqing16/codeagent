@@ -2,6 +2,7 @@ import pytest
 import re
 from unittest.mock import MagicMock, patch
 from rich.text import Text
+from textual.widgets import Markdown as TextualMarkdown, Static as TextualStatic
 from codeflow.tui.widgets.chat import (
     ChatWidget,
     DecisionPrompt,
@@ -540,3 +541,153 @@ def test_chat_widget_no_progress_bar_css():
     
     # Should not have #chat-progress in CSS
     assert '#chat-progress' not in widget.DEFAULT_CSS
+
+
+# ============================================================
+# Thinking Content Tests
+# ============================================================
+
+def test_message_widget_thinking_parameter():
+    """Test MessageWidget accepts thinking parameter"""
+    widget = MessageWidget("assistant", "Response content", thinking="Thinking content")
+    
+    assert widget.thinking == "Thinking content"
+    assert widget.content == "Response content"
+    assert widget.role == "assistant"
+
+
+def test_message_widget_thinking_default_empty():
+    """Test MessageWidget thinking defaults to empty string"""
+    widget = MessageWidget("assistant", "Response content")
+    
+    assert widget.thinking == ""
+
+
+def test_message_widget_compose_with_thinking():
+    """Test MessageWidget compose includes thinking panel when thinking is provided"""
+    widget = MessageWidget("assistant", "Response content", thinking="Thinking content")
+    
+    # Get composed children
+    children = list(widget.compose())
+    
+    # Should have: header, thinking panel, markdown content
+    assert len(children) == 3
+    
+    # First child is header
+    header = children[0]
+    assert isinstance(header, TextualStatic)
+    
+    # Second child is thinking panel
+    thinking_panel = children[1]
+    assert isinstance(thinking_panel, TextualStatic)
+    assert thinking_panel.has_class("thinking")
+    
+    # Third child is markdown content
+    markdown = children[2]
+    assert isinstance(markdown, TextualMarkdown)
+
+
+def test_message_widget_compose_without_thinking():
+    """Test MessageWidget compose does not include thinking panel when thinking is empty"""
+    widget = MessageWidget("assistant", "Response content", thinking="")
+    
+    # Get composed children
+    children = list(widget.compose())
+    
+    # Should have: header, markdown content (no thinking panel)
+    assert len(children) == 2
+    
+    # First child is header
+    header = children[0]
+    assert isinstance(header, TextualStatic)
+    
+    # Second child is markdown content
+    markdown = children[1]
+    assert isinstance(markdown, TextualMarkdown)
+
+
+def test_message_widget_compose_user_no_thinking():
+    """Test MessageWidget compose for user role does not include thinking panel"""
+    widget = MessageWidget("user", "User message", thinking="This should not appear")
+    
+    # Get composed children
+    children = list(widget.compose())
+    
+    # Should have: header, markdown content (no thinking panel for user)
+    assert len(children) == 2
+    
+    # First child is header
+    header = children[0]
+    assert isinstance(header, TextualStatic)
+    
+    # Second child is markdown content
+    markdown = children[1]
+    assert isinstance(markdown, TextualMarkdown)
+
+
+def test_message_widget_thinking_css():
+    """Test MessageWidget has thinking CSS class"""
+    widget = MessageWidget("assistant", "test")
+    
+    # Check that thinking CSS is defined
+    assert '.thinking' in widget.DEFAULT_CSS
+
+
+def test_finish_streaming_preserves_thinking():
+    """Test that finish_streaming preserves thinking content in the final widget"""
+    widget = ChatWidget()
+    mock_streaming = MagicMock()
+    mock_streaming.get_content.return_value = "Response content"
+    mock_streaming.get_thinking.return_value = "Thinking content"
+    widget._streaming_widget = mock_streaming
+    widget._messages = []
+    widget.scroll_end = MagicMock()
+    widget.mount = MagicMock()
+    
+    widget.finish_streaming()
+    
+    # Verify that mount was called with a MessageWidget that has thinking
+    assert widget.mount.called
+    mounted_widget = widget.mount.call_args[0][0]
+    assert isinstance(mounted_widget, MessageWidget)
+    assert mounted_widget.thinking == "Thinking content"
+    assert mounted_widget.content == "Response content"
+
+
+def test_finish_streaming_no_thinking():
+    """Test that finish_streaming works correctly without thinking content"""
+    widget = ChatWidget()
+    mock_streaming = MagicMock()
+    mock_streaming.get_content.return_value = "Response content"
+    mock_streaming.get_thinking.return_value = ""
+    widget._streaming_widget = mock_streaming
+    widget._messages = []
+    widget.scroll_end = MagicMock()
+    widget.mount = MagicMock()
+    
+    widget.finish_streaming()
+    
+    # Verify that mount was called with a MessageWidget without thinking
+    assert widget.mount.called
+    mounted_widget = widget.mount.call_args[0][0]
+    assert isinstance(mounted_widget, MessageWidget)
+    assert mounted_widget.thinking == ""
+    assert mounted_widget.content == "Response content"
+
+
+def test_finish_streaming_messages_preserve_thinking():
+    """Test that finish_streaming preserves thinking in messages list"""
+    widget = ChatWidget()
+    mock_streaming = MagicMock()
+    mock_streaming.get_content.return_value = "Response"
+    mock_streaming.get_thinking.return_value = "Thinking..."
+    widget._streaming_widget = mock_streaming
+    widget._messages = []
+    widget.scroll_end = MagicMock()
+    widget.mount = MagicMock()
+    
+    widget.finish_streaming()
+    
+    # Verify messages list contains thinking
+    assert len(widget._messages) == 1
+    assert widget._messages[0] == ("assistant", "[Thinking]\nThinking...\n\n[Response]\nResponse")
