@@ -1,8 +1,10 @@
 """Model and endpoint management screens"""
 
+import asyncio
 import json
 
 from codeflow.config.settings import ModelEndpointSettings
+from codeflow.model.client import ModelInfo
 from textual.screen import ModalScreen
 from textual.widgets import (
     Static,
@@ -15,12 +17,12 @@ from textual.widgets import (
     Checkbox,
     TextArea,
 )
-from textual.containers import Container, Horizontal, Vertical
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.binding import Binding
 
 
 class ModelSelectScreen(ModalScreen):
-    """Modal screen for selecting model with search/filter support"""
+    """Modal screen for selecting model from the user-chosen models pool."""
 
     CSS = """
     ModelSelectScreen {
@@ -84,67 +86,70 @@ class ModelSelectScreen(ModalScreen):
         super().__init__(**kwargs)
         self.model_client = model_client
         self.on_selected = on_selected
-        self._models = []
-        self._filtered_models = []
+        self._filtered_models: list[ModelInfo] = []
 
     def compose(self):
         with Container(id="dialog"):
             yield Static("Select Model", classes="title")
             yield Input(placeholder="Search models...", id="model-search")
-            yield Static("Loading models...", id="model-loading")
-            yield Static("No models found", id="model-empty")
+            yield Static("No models selected yet. Use /auth to pick models first.", id="model-empty")
             yield ListView(id="model-list")
             yield Button("Cancel", variant="error", id="cancel")
 
-    async def on_mount(self):
-        """Load models on mount"""
-        try:
-            if not any(getattr(endpoint, "api_key", "") for endpoint in self.model_client.enabled_endpoints()):
-                self.notify("No API key configured", severity="error")
-                self._hide_loading()
-                self._show_empty()
-                return
+    def on_mount(self):
+        """Populate from pre-selected models in endpoints."""
+        self._populate_from_selected()
 
-            models = await self.model_client.list_models()
-            self._models = models
-            self._filtered_models = list(models)
-            self._hide_loading()
+    # ------------------------------------------------------------------
+    # Model pool helpers
+    # ------------------------------------------------------------------
 
-            if not models:
-                self._show_empty()
-                return
+    def _all_selected_models(self) -> list[ModelInfo]:
+        """Collect all selected models across every enabled endpoint."""
+        models: list[ModelInfo] = []
+        endpoints = self.model_client.enabled_endpoints()
+        if not endpoints and self.model_client.active_endpoint() is not None:
+            endpoints = [self.model_client.active_endpoint()]
 
-            self._populate_list(self._filtered_models)
+        multi = len(endpoints) > 1 or any(ep.id != "default" for ep in endpoints)
+
+        for endpoint in endpoints:
+            for raw_id in endpoint.selected_models:
+                display_id = f"{endpoint.id}/{raw_id}" if multi else raw_id
+                models.append(
+                    ModelInfo(
+                        id=display_id,
+                        owned_by="",
+                        endpoint_id=endpoint.id,
+                        endpoint_name=endpoint.name,
+                        raw_id=raw_id,
+                        protocol=endpoint.protocol,
+                    )
+                )
+        return models
+
+    def _populate_from_selected(self):
+        models = self._all_selected_models()
+        self._filtered_models = list(models)
+        self._populate_list(self._filtered_models)
+        empty = self.query_one("#model-empty", Static)
+        empty.display = len(models) == 0
+        if models:
             self._focus_list()
 
-        except Exception as e:
-            self._hide_loading()
-            self._show_empty()
-            self.notify(f"Error loading models: {e}", severity="error")
-
-    def _hide_loading(self):
-        try:
-            loading = self.query_one("#model-loading", Static)
-            loading.display = False
-        except Exception:
-            pass
-
-    def _show_empty(self):
-        try:
-            empty = self.query_one("#model-empty", Static)
-            empty.display = True
-        except Exception:
-            pass
+    # ------------------------------------------------------------------
+    # UI helpers
+    # ------------------------------------------------------------------
 
     def _populate_list(self, models):
-        """Populate the list view with given models"""
+        """Populate the list view with given models."""
         list_view = self.query_one("#model-list", ListView)
         list_view.clear()
         for model in models:
             list_view.mount(ListItem(Label(model.id)))
 
     def _focus_list(self):
-        """Focus the list view for keyboard navigation"""
+        """Focus the list view for keyboard navigation."""
         try:
             list_view = self.query_one("#model-list", ListView)
             list_view.focus()
@@ -152,22 +157,22 @@ class ModelSelectScreen(ModalScreen):
             pass
 
     def on_input_changed(self, event: Input.Changed):
-        """Filter models when search text changes"""
+        """Filter models when search text changes."""
         if event.input.id != "model-search":
             return
         query = event.value.strip().lower()
         if not query:
-            self._filtered_models = list(self._models)
+            self._filtered_models = list(self._all_selected_models())
         else:
             self._filtered_models = [
-                m for m in self._models if query in m.id.lower()
+                m for m in self._all_selected_models() if query in m.id.lower()
             ]
         self._populate_list(self._filtered_models)
         empty = self.query_one("#model-empty", Static)
         empty.display = len(self._filtered_models) == 0
 
     def on_list_view_selected(self, event: ListView.Selected):
-        """Handle model selection"""
+        """Handle model selection."""
         idx = event.list_view.index
         if idx is not None and idx < len(self._filtered_models):
             selected = self._filtered_models[idx]
@@ -183,14 +188,19 @@ class ModelSelectScreen(ModalScreen):
             self.dismiss(False)
 
     def on_key(self, event):
-        """Handle Escape to close and allow keyboard navigation in list"""
+        """Handle Escape to close and allow keyboard navigation in list."""
         if event.key == "escape":
             self.dismiss(False)
             event.prevent_default()
 
 
+# ======================================================================
+# Endpoint Manager
+# ======================================================================
+
+
 class EndpointManagerScreen(ModalScreen):
-    """Modal screen for managing model API endpoints."""
+    """Modal screen for managing model API endpoints with model discovery."""
 
     CSS = """
     EndpointManagerScreen {
@@ -198,8 +208,8 @@ class EndpointManagerScreen(ModalScreen):
     }
 
     #endpoint-dialog {
-        width: 80;
-        height: 26;
+        width: 82;
+        height: 34;
         border: thick $accent;
         padding: 1 2;
         background: $surface;
@@ -275,6 +285,35 @@ class EndpointManagerScreen(ModalScreen):
         border: round $panel;
     }
 
+    #models-section {
+        height: 1fr;
+        margin-top: 1;
+        border: round $panel;
+        padding: 0 1;
+    }
+
+    #models-header {
+        height: 1;
+    }
+
+    #models-header Static {
+        width: 1fr;
+    }
+
+    #models-discover-btn, #models-refresh-btn {
+        margin-left: 1;
+    }
+
+    #models-loading {
+        text-align: center;
+        color: $text-muted;
+        display: none;
+    }
+
+    #models-checkboxes {
+        height: 1fr;
+    }
+
     .bottom-buttons {
         height: 3;
         margin-top: 1;
@@ -295,12 +334,15 @@ class EndpointManagerScreen(ModalScreen):
         Binding("escape", "dismiss_screen", "Close"),
     ]
 
-    def __init__(self, settings, on_saved=None, **kwargs):
+    def __init__(self, settings, model_client=None, on_saved=None, **kwargs):
         super().__init__(**kwargs)
         self.settings = settings
+        self.model_client = model_client
         self.on_saved = on_saved
         self._selected_id = ""
         self._dirty = False
+        # Cache of discovered models per endpoint: {endpoint_id: [raw_model_id, ...]}
+        self._discovered_models: dict[str, list[str]] = {}
 
     def compose(self):
         with Container(id="endpoint-dialog"):
@@ -333,16 +375,25 @@ class EndpointManagerScreen(ModalScreen):
                             classes="form-input",
                             compact=True,
                         )
-                    with Horizontal(classes="form-row"):
-                        yield Static("Model", classes="form-label")
-                        yield Input(id="endpoint-default-model", classes="form-input", compact=True)
                     with Horizontal(classes="form-row", id="endpoint-enabled-row"):
                         yield Checkbox("Enabled", id="endpoint-enabled", compact=True)
+                    with Horizontal(classes="form-row"):
+                        yield Static("DefModel", classes="form-label")
+                        yield Input(id="endpoint-default-model", placeholder="auto", classes="form-input", compact=True)
                     with Horizontal(classes="form-row"):
                         yield Static("Params", classes="form-label")
                         yield Input(id="endpoint-params-inline", placeholder="{}", classes="form-input", compact=True)
                     with Vertical(id="endpoint-params-popup"):
                         yield TextArea("{}", id="endpoint-request-params", language="json")
+                    # ----- Model discovery & selection section -----
+                    with Vertical(id="models-section"):
+                        with Horizontal(id="models-header"):
+                            yield Static("Models", classes="form-label")
+                            yield Button("Discover", variant="primary", id="models-discover-btn")
+                            yield Button("Refresh", variant="default", id="models-refresh-btn")
+                        yield Static("Loading models...", id="models-loading")
+                        with VerticalScroll(id="models-checkboxes"):
+                            pass
             with Horizontal(classes="bottom-buttons"):
                 yield Button("Save", variant="success", id="save-endpoint")
                 yield Button("Activate", variant="primary", id="set-current-endpoint")
@@ -369,6 +420,10 @@ class EndpointManagerScreen(ModalScreen):
         self._dirty = False
         self.call_after_refresh(self._focus_initial_field)
 
+    # ------------------------------------------------------------------
+    # Endpoint list pane
+    # ------------------------------------------------------------------
+
     def _focus_initial_field(self):
         """Focus the first editable field when the endpoint manager opens."""
         try:
@@ -383,6 +438,10 @@ class EndpointManagerScreen(ModalScreen):
         for endpoint in self.settings.model.endpoints:
             marker = ">" if endpoint.id == active_id else " "
             list_view.mount(ListItem(Label(f"{marker} {endpoint.name or endpoint.id}")))
+
+    # ------------------------------------------------------------------
+    # Load / save form
+    # ------------------------------------------------------------------
 
     def _load_endpoint(self, endpoint_id: str):
         endpoint = self.settings.model.endpoint_by_id(endpoint_id)
@@ -401,7 +460,49 @@ class EndpointManagerScreen(ModalScreen):
         self.query_one("#endpoint-request-params", TextArea).load_text(
             json.dumps(endpoint.request_params or {}, indent=2, sort_keys=True)
         )
+        # Populate model checkboxes from the endpoint's selected_models
+        self._populate_model_checkboxes(endpoint)
         self._dirty = False
+
+    def _populate_model_checkboxes(self, endpoint: ModelEndpointSettings):
+        """Render checkbox list for the endpoint's selected (and discovered) models."""
+        container = self.query_one("#models-checkboxes", VerticalScroll)
+        container.remove_children()
+
+        selected_set = set(endpoint.selected_models)
+        discovered = self._discovered_models.get(endpoint.id, [])
+
+        if not discovered and not selected_set:
+            container.mount(Static("  No models discovered yet. Click Discover."))
+            return
+
+        # Merge: discovered first (preserving order), then any selected that aren't in discovered
+        all_model_ids: list[str] = []
+        seen: set[str] = set()
+        for mid in discovered:
+            if mid not in seen:
+                all_model_ids.append(mid)
+                seen.add(mid)
+        for mid in sorted(selected_set - seen):
+            all_model_ids.append(mid)
+
+        for mid in all_model_ids:
+            checked = mid in selected_set
+            # Do NOT use model-id as part of the widget id – model names can
+            # contain characters (e.g. '/') that Textual rejects.  The label
+            # is sufficient for reading back the selection via .label.
+            container.mount(Checkbox(mid, value=checked))
+
+    def _collect_selected_models_from_checkboxes(self) -> list[str]:
+        """Read the current state of model checkboxes and return selected model IDs."""
+        selected: list[str] = []
+        container = self.query_one("#models-checkboxes", VerticalScroll)
+        for child in container.children:
+            if isinstance(child, Checkbox) and child.value:
+                # id format: model-cb-{model_id}
+                mid = child.label
+                selected.append(str(mid))
+        return selected
 
     def _get_params_json(self) -> dict | None:
         popup = self.query_one("#endpoint-params-popup", Vertical)
@@ -441,15 +542,20 @@ class EndpointManagerScreen(ModalScreen):
         if protocol not in {"chat", "responses"}:
             protocol = "chat"
 
+        selected_models = self._collect_selected_models_from_checkboxes()
+        # Derive default_model from the first selected model if not already set
+        default_model = self.query_one("#endpoint-default-model", Input).value.strip()
+
         return ModelEndpointSettings(
             id=endpoint_id,
             name=self.query_one("#endpoint-name", Input).value,
             base_url=base_url,
             api_key=self.query_one("#endpoint-api-key", Input).value,
             protocol=protocol,
-            default_model=self.query_one("#endpoint-default-model", Input).value.strip(),
+            default_model=default_model,
             enabled=self.query_one("#endpoint-enabled", Checkbox).value,
             request_params=request_params,
+            selected_models=selected_models,
         )
 
     def _save_form(self) -> ModelEndpointSettings | None:
@@ -496,6 +602,74 @@ class EndpointManagerScreen(ModalScreen):
             index += 1
         return f"endpoint-{index}"
 
+    # ------------------------------------------------------------------
+    # Model discovery
+    # ------------------------------------------------------------------
+
+    async def _discover_models(self):
+        """Fetch models from the current endpoint's URL and populate checkboxes."""
+        base_url = self.query_one("#endpoint-base-url", Input).value.strip()
+        api_key = self.query_one("#endpoint-api-key", Input).value.strip()
+        endpoint_id = self.query_one("#endpoint-id", Input).value.strip()
+
+        if not base_url or not api_key:
+            self.notify("URL and API Key are required to discover models", severity="error")
+            return
+
+        loading = self.query_one("#models-loading", Static)
+        loading.display = True
+
+        try:
+            model_ids = await self._fetch_model_list(base_url, api_key)
+            self._discovered_models[endpoint_id] = model_ids
+
+            # Build a temporary endpoint-like object for the checkbox population
+            current_selected = self._collect_selected_models_from_checkboxes()
+            temp_endpoint = ModelEndpointSettings(
+                id=endpoint_id,
+                selected_models=current_selected,
+            )
+            self._populate_model_checkboxes(temp_endpoint)
+            self.notify(f"Found {len(model_ids)} model(s)")
+        except Exception as exc:
+            self.notify(f"Failed to discover models: {exc}", severity="error")
+        finally:
+            loading.display = False
+
+    @staticmethod
+    def _normalize_base_url(url: str) -> str:
+        """Strip trailing slash and trailing /v1 so paths can be appended consistently."""
+        url = url.rstrip("/")
+        if url.endswith("/v1"):
+            url = url[:-3]
+        return url
+
+    async def _fetch_model_list(self, base_url: str, api_key: str) -> list[str]:
+        """Call the /v1/models endpoint and return raw model ID list."""
+        base_url = self._normalize_base_url(base_url)
+        url = f"{base_url}/v1/models"
+        headers = {"Authorization": f"Bearer {api_key}"}
+
+        if self.model_client is not None:
+            client = self.model_client.client
+            resp = await client.get(url, headers=headers)
+        else:
+            import httpx
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.get(url, headers=headers)
+
+        resp.raise_for_status()
+        data = resp.json()
+        return [
+            m["id"]
+            for m in data.get("data", [])
+            if isinstance(m, dict) and m.get("id")
+        ]
+
+    # ------------------------------------------------------------------
+    # Event handlers
+    # ------------------------------------------------------------------
+
     def on_list_view_selected(self, event: ListView.Selected):
         if event.list_view.id != "endpoint-list":
             return
@@ -511,6 +685,12 @@ class EndpointManagerScreen(ModalScreen):
     def on_checkbox_changed(self, event: Checkbox.Changed):
         if event.checkbox.id == "endpoint-enabled":
             self._dirty = True
+        else:
+            # Model checkboxes (no id) live inside #models-checkboxes
+            for parent in event.checkbox.ancestors:
+                if getattr(parent, "id", None) == "models-checkboxes":
+                    self._dirty = True
+                    break
 
     def on_button_pressed(self, event: Button.Pressed):
         button_id = event.button.id
@@ -569,7 +749,13 @@ class EndpointManagerScreen(ModalScreen):
             if endpoint is None:
                 return
             self.settings.model.current_endpoint = endpoint.id
-            if endpoint.default_model:
+            # If there are selected models, pick the first as default
+            if endpoint.selected_models:
+                first_model = endpoint.selected_models[0]
+                self.settings.model.set_current_model(
+                    self.settings.model.model_reference(endpoint.id, first_model)
+                )
+            elif endpoint.default_model:
                 self.settings.model.set_current_model(
                     self.settings.model.model_reference(endpoint.id, endpoint.default_model)
                 )
@@ -579,6 +765,8 @@ class EndpointManagerScreen(ModalScreen):
                 self.on_saved()
             self._populate_endpoint_list()
             self.notify(f"Current endpoint: {endpoint.id}")
+        if button_id in ("models-discover-btn", "models-refresh-btn"):
+            self.run_worker(self._discover_models(), exclusive=True)
 
     def on_input_submitted(self, event: Input.Submitted):
         if event.input.id == "endpoint-params-inline":

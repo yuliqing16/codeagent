@@ -160,9 +160,16 @@ class OpenAIClient:
             "User-Agent": USER_AGENT,
         }
     
-    def _normalize_base_url(self, url: str) -> str:
+    @staticmethod
+    def _normalize_base_url(url: str) -> str:
+        """Strip trailing slash and trailing ``/v1`` so that path segments can be
+        appended consistently (e.g. ``{base}/v1/models``, ``{base}/v1/chat/completions``).
+
+        Users commonly configure ``base_url`` as ``https://host/v1`` or
+        ``https://host/v1/`` – both should normalise to ``https://host``.
+        """
         url = url.rstrip("/")
-        if url.endswith("/v1") and url.count("/") <= 3:
+        if url.endswith("/v1"):
             url = url[:-3]
         return url
     
@@ -465,13 +472,23 @@ class OpenAIClient:
             if resp.status_code >= 400:
                 error_body = (await resp.aread()).decode("utf-8", errors="replace")
                 from codeflow import debug
+                # Provide context-rich error messages for auth failures
+                if resp.status_code in (401, 403):
+                    hint = (
+                        f"Authentication failed for endpoint '{endpoint.id}' "
+                        f"({endpoint.name}) at {base_url}/v1/chat/completions. "
+                        f"Please verify the API key is correct and has access to the chat completions API. "
+                        f"Use /auth to update the key."
+                    )
+                else:
+                    hint = f"API error {resp.status_code} on endpoint '{endpoint.id}' at {base_url}/v1/chat/completions"
                 debug.log_error(
                     httpx.HTTPStatusError(
-                        f"HTTP {resp.status_code}: {error_body}",
+                        f"{hint}\n{error_body}",
                         request=resp.request,
                         response=resp,
                     ),
-                    f"API error {resp.status_code} on {base_url}/v1/chat/completions",
+                    hint,
                 )
                 resp.raise_for_status()
             async for line in resp.aiter_lines():
@@ -533,13 +550,22 @@ class OpenAIClient:
             if resp.status_code >= 400:
                 error_body = (await resp.aread()).decode("utf-8", errors="replace")
                 from codeflow import debug
+                if resp.status_code in (401, 403):
+                    hint = (
+                        f"Authentication failed for endpoint '{endpoint.id}' "
+                        f"({endpoint.name}) at {base_url}/v1/responses. "
+                        f"Please verify the API key is correct and has access. "
+                        f"Use /auth to update the key."
+                    )
+                else:
+                    hint = f"API error {resp.status_code} on endpoint '{endpoint.id}' at {base_url}/v1/responses"
                 debug.log_error(
                     httpx.HTTPStatusError(
-                        f"HTTP {resp.status_code}: {error_body}",
+                        f"{hint}\n{error_body}",
                         request=resp.request,
                         response=resp,
                     ),
-                    f"API error {resp.status_code} on {base_url}/v1/responses",
+                    hint,
                 )
                 resp.raise_for_status()
 

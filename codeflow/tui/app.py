@@ -528,6 +528,7 @@ class CodeFlowApp(App):
         self.push_screen(
             EndpointManagerScreen(
                 self.settings,
+                model_client=self.model_client,
                 on_saved=self._on_endpoints_saved,
             )
         )

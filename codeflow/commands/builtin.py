@@ -665,29 +665,58 @@ class ModelCommand(BaseCommand):
                 message="Select a model (use ↑↓ to navigate, Enter to select)",
                 actions=[CommandAction(type="open_model_picker")],
             )
-        
-        # Otherwise, fetch models from API
+
+        # Non-TUI: list models from pre-selected pool first, fall back to API
+        selected = self._collect_selected_models(ctx)
+        if selected:
+            lines = ["Selected models:"]
+            for i, m in enumerate(selected, 1):
+                lines.append(f"  {i}. {m}")
+            lines.append("")
+            lines.append("Use /model <model_id> to select a model")
+            return CommandResult(success=True, message="\n".join(lines))
+
+        # Fall back to fetching from API if no models pre-selected
         try:
             models = await ctx.app.model_client.list_models()
             if not models:
                 return CommandResult(
                     success=True,
-                    message="No models available. Use /model <model_id> to set manually."
+                    message="No models available. Use /auth to select models, or /model <model_id> to set manually."
                 )
-            
-            lines = ["Available models:"]
-            for i, m in enumerate(models[:20], 1):  # Limit to 20
+
+            lines = ["Available models (from API):"]
+            for i, m in enumerate(models[:20], 1):
                 lines.append(f"  {i}. {m.id}")
-            
+
             lines.append("")
             lines.append("Use /model <model_id> to select a model")
-            
+
             return CommandResult(success=True, message="\n".join(lines))
         except Exception as e:
             return CommandResult(
                 success=True,
                 message=f"Could not fetch models: {e}\nUse /model <model_id> to set manually."
             )
+
+    @staticmethod
+    def _collect_selected_models(ctx) -> list[str]:
+        """Gather all selected model IDs from every enabled endpoint."""
+        models: list[str] = []
+        model_settings = getattr(ctx.app, "settings", None)
+        if model_settings is not None:
+            model_settings = getattr(model_settings, "model", None)
+        if model_settings is None:
+            return models
+        endpoints = getattr(model_settings, "endpoints", [])
+        multi = len(endpoints) > 1 or any(getattr(ep, "id", "default") != "default" for ep in endpoints)
+        for ep in endpoints:
+            if not getattr(ep, "enabled", True):
+                continue
+            for raw_id in getattr(ep, "selected_models", []):
+                display = f"{ep.id}/{raw_id}" if multi else raw_id
+                models.append(display)
+        return models
 
 
 class EndpointsCommand(BaseCommand):

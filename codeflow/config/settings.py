@@ -224,6 +224,7 @@ class ModelEndpointSettings(BaseModel):
     default_model: str = ""
     enabled: bool = True
     request_params: dict = Field(default_factory=dict)
+    selected_models: list[str] = Field(default_factory=list)
 
     @field_validator("id")
     @classmethod
@@ -515,6 +516,8 @@ model:
       default_model: ""
       enabled: true
       request_params: {}
+      # Models selected from this endpoint (use /auth to discover and pick).
+      selected_models: []
   # Extra parameters forwarded to /chat/completions or /responses (optional)
   # request_params:
   #   temperature: 0
