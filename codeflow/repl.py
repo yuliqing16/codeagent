@@ -18,6 +18,7 @@ from codeflow.collaboration import CollaborationMode
 from codeflow.commands.base import BaseCommand
 from codeflow.commands.service import CommandService
 from codeflow.commands.setup import build_builtin_command_registry
+from codeflow.stats import SessionStats
 
 
 # ANSI color codes
@@ -62,6 +63,7 @@ class ReplRunner:
         self._command_app = ReplCommandApp(self)
         self._setup_readline()
         self._thinking_started = False
+        self.stats = SessionStats()
 
     def action_clear_context(self):
         self.agent.context.clear()
@@ -205,6 +207,13 @@ class ReplRunner:
             print(f"  {C.WHITE}{result}{C.RESET}")
         print()
         sys.stdout.flush()
+
+        self.stats.record_tool_call(
+            name=name,
+            call_id=call_id,
+            elapsed_ms=elapsed_ms,
+            is_error=is_error,
+        )
 
     def _format_args(self, args: dict) -> str:
         """Format args for display."""
@@ -490,6 +499,9 @@ class ReplRunner:
         finally:
             self.running = False
             self._save_history()
+            self.stats.finish()
+            report = self.stats.format_report()
+            print(report, file=sys.stderr)
             await self.close()
 
     async def close(self):
