@@ -71,27 +71,54 @@ class SubAgent:
         return self._status
     
     def create_bridge_summary(self) -> str:
-        """Create a summary of subagent work for parent context."""
+        """Create a compact summary of subagent work for parent context.
+
+        This is designed to be as small as possible while preserving the
+        key information the parent agent needs.  The parent's context
+        window is precious, and a verbose bridge summary would waste it.
+
+        Format: one line per key fact, no prose.
+        """
         messages = self.context.conversation_layer.messages
         if not messages:
-            return ""
-        
-        parts = [f"SubAgent [{self.task_id}] completed:"]
-        
-        tool_calls = []
+            return f"SubAgent [{self.task_id}]: no activity"
+
+        # Collect tool usage stats
+        tool_counts: dict[str, int] = {}
+        files_changed: list[str] = []
+        final_answer = ""
+
         for msg in messages:
             if msg.role == "assistant" and msg.tool_calls:
                 for tc in msg.tool_calls:
-                    tool_calls.append(tc.name)
-        
-        if tool_calls:
-            parts.append(f"Tools used: {', '.join(set(tool_calls))}")
-        
-        for msg in reversed(messages):
-            if msg.role == "assistant" and not msg.tool_calls and msg.content:
-                parts.append(f"Result: {msg.content[:200]}")
-                break
-        
+                    tool_counts[tc.name] = tool_counts.get(tc.name, 0) + 1
+            # Track file changes from facts
+            if msg.role == "assistant" and msg.content and not msg.tool_calls:
+                final_answer = msg.content
+
+        # Read session facts for file changes (more reliable than parsing)
+        for (cat, key), value in self.context.session_facts.items():
+            if cat == "file" and "changed" in value:
+                files_changed.append(key)
+
+        parts = [f"SubAgent [{self.task_id}]:"]
+        if tool_counts:
+            tool_summary = ", ".join(
+                f"{name}" + (f"×{count}" if count > 1 else "")
+                for name, count in sorted(tool_counts.items())
+            )
+            parts.append(f"tools: {tool_summary}")
+        if files_changed:
+            # Deduplicate and sort
+            unique_files = sorted(set(files_changed))
+            parts.append(f"files: {', '.join(unique_files)}")
+        if final_answer:
+            # Truncate to 300 chars to keep bridge compact
+            truncated = final_answer[:300]
+            if len(final_answer) > 300:
+                truncated += "..."
+            parts.append(f"result: {truncated}")
+
         return "\n".join(parts)
     
     def _get_tools(self) -> Optional[list[dict]]:

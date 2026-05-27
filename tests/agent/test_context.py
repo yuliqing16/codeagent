@@ -1,5 +1,5 @@
 import pytest
-from codeflow.agent.context import ContextManager, ConversationLayer, Message, ToolCall
+from codeflow.agent.context import ContextManager, ConversationLayer, Message, ToolCall, MICRO_COMPACT_PLACEHOLDER, PRUNE_PLACEHOLDER
 from codeflow.agent.prompt_builder import DEFAULT_SYSTEM_PROMPT
 
 def test_add_message():
@@ -17,23 +17,30 @@ def test_build_messages():
     ctx.add_message("user", "Hello")
     
     messages = ctx.build_messages()
-    assert len(messages) == 2  # system + user
+    # After merging: one merged system message + user message
+    # The merged system message contains the main prompt + env vars
+    assert len(messages) == 2
     assert messages[0]["role"] == "system"
+    # The merged system message should contain both the main prompt and env vars
+    assert "minimal terminal coding harness" in messages[0]["content"]
+    assert "Working directory" in messages[0]["content"]
 
 
 def test_default_system_prompt_matches_available_tools_and_policy():
     ctx = ContextManager()
 
-    prompt = ctx.build_messages()[0]["content"]
+    system_msg = ctx.build_messages()[0]["content"]
 
     assert ContextManager.SYSTEM_PROMPT == DEFAULT_SYSTEM_PROMPT
-    assert "Task tool" not in prompt
-    assert "minimal terminal coding harness" in prompt
-    assert "VERY frequently" not in prompt
-    assert "1% chance" not in prompt
-    assert "DO NOT ADD ***ANY*** COMMENTS" not in prompt
-    assert "permission popups" not in prompt.lower()
-    assert "Available skills" in prompt
+    assert "Task tool" not in system_msg
+    assert "minimal terminal coding harness" in system_msg
+    assert "VERY frequently" not in system_msg
+    assert "1% chance" not in system_msg
+    assert "DO NOT ADD ***ANY*** COMMENTS" not in system_msg
+    assert "permission popups" not in system_msg.lower()
+    assert "Available skills" in system_msg
+    # Environment variables are now merged into the same system message
+    assert "Working directory" in system_msg
 
 
 def test_add_file():
@@ -50,11 +57,11 @@ def test_structured_facts_render_as_system_context():
     ctx.record_fact("verification", "pytest", "failed: test_parser")
 
     messages = ctx.build_messages()
-    facts = [m for m in messages if "Session facts:" in m.get("content", "")]
+    # Facts are now merged into the system message
+    system_content = messages[0]["content"]
 
-    assert facts
-    assert "modified_file:/tmp/app.py = Edited parser" in facts[0]["content"]
-    assert "verification:pytest = failed: test_parser" in facts[0]["content"]
+    assert "modified_file:/tmp/app.py = Edited parser" in system_content
+    assert "verification:pytest = failed: test_parser" in system_content
 
 
 def test_structured_facts_replace_same_key():
@@ -74,11 +81,6 @@ def test_token_counting():
 
 def test_context_budget_allocation():
     """Test that budget is allocated correctly across layers"""
-    # Create a context manager with a small token limit
-    # System prompt is roughly ~1500 tokens usually. Let's say 2000.
-    # Output reserve is 4096.
-    # So max_tokens needs to be at least 2000 + 4096 + some buffer.
-    # Let's set it to 10000.
     ctx = ContextManager(max_tokens=10000)
     
     # Add a lot of files
@@ -91,54 +93,47 @@ def test_context_budget_allocation():
         
     messages = ctx.build_messages()
     
-    # System prompt should be there
+    # System prompt should be there (merged)
     assert messages[0]["role"] == "system"
     assert "minimal terminal coding harness" in messages[0]["content"]
     
-    # Check that we have files
-    file_msg = next((m for m in messages if "Loaded files:" in m.get("content", "")), None)
-    assert file_msg is not None
+    # Check that we have files in the merged system message
+    system_content = messages[0]["content"]
+    assert "Loaded files:" in system_content
     
     # Check that we have conversation messages
     user_msgs = [m for m in messages if m["role"] == "user"]
     assert len(user_msgs) > 0
 
-def test_project_layer_lru():
-    """Test that project layer evicts least recently used files"""
+def test_project_layer_deterministic_ordering():
+    """Test that project layer renders files in deterministic path order.
+    
+    Files are sorted by path (not last_accessed) to ensure stable
+    KV-cache / prefix-cache hit rates across requests.
+    """
     ctx = ContextManager(max_tokens=8000) # Small budget
     
-    # Add files until we likely hit the limit for project layer (30% of remaining)
-    # Available = 8000 - 4096 (output) - ~2000 (system) = ~1900
-    # Project budget = 1900 * 0.3 = ~570 tokens
+    # Add files in non-alphabetical order
+    ctx.add_file("z_file.txt", "Z" * 200)
+    ctx.add_file("a_file.txt", "A" * 200)
+    ctx.add_file("m_file.txt", "M" * 200)
     
-    # File 1
-    ctx.add_file("f1.txt", "A" * 200) # ~50 tokens
-    # Access it
-    _ = ctx.project_layer.get_file("f1.txt")
-    
-    # File 2
-    ctx.add_file("f2.txt", "B" * 200)
-    
-    # Render with strict budget
-    msgs = ctx.project_layer.render(budget=100)
+    # Render with budget large enough for all files
+    msgs = ctx.project_layer.render(budget=10000)
     content = msgs[0]["content"]
     
-    # Should contain f2 (most recently added) and f1 (accessed)
-    # If budget is tight, it should prioritize f2 (newest) or f1 (accessed)?
-    # Implementation sorts by last_accessed.
-    # f1 accessed after creation. f2 created after f1 access.
-    # So f2 is newer (created later) unless we access f1 again.
+    # Files should appear in alphabetical (path) order
+    pos_a = content.index("a_file.txt")
+    pos_m = content.index("m_file.txt")
+    pos_z = content.index("z_file.txt")
+    assert pos_a < pos_m < pos_z
     
-    # Let's be precise
-    import time
-    ctx.project_layer.files["f1.txt"].last_accessed = 100
-    ctx.project_layer.files["f2.txt"].last_accessed = 200
-    
-    msgs = ctx.project_layer.render(budget=100) # Budget for maybe 1 file
-    content = msgs[0]["content"]
-    
-    assert "f2.txt" in content
-    # If budget only allows one, f1 might be dropped
+    # With tight budget, files that fit are still in path order
+    msgs = ctx.project_layer.render(budget=200)
+    if msgs:
+        content = msgs[0]["content"]
+        # The first file alphabetically should be preferred
+        assert "a_file.txt" in content
     
 def test_conversation_layer_pruning():
     """Test that conversation layer prunes old messages when over budget"""
@@ -171,10 +166,9 @@ def test_compress_summarization():
     assert ctx.messages[0].content == "msg_5"
     assert ctx.messages[-1].content == "msg_14"
     
-    # Render should include summary
+    # Render should include summary in the merged system message
     msgs = ctx.build_messages()
-    assert "Previous conversation summary: Summary of the past" in msgs[-1]["content"] or \
-           any("Previous conversation summary" in m.get("content", "") for m in msgs)
+    assert any("Previous conversation summary" in m.get("content", "") for m in msgs)
 
 
 def test_conversation_layer_keeps_tool_call_pairs_atomic_under_budget():
@@ -226,6 +220,7 @@ def test_build_messages_includes_extra_system_prompts():
         extra_system_prompts=["PLAN MODE RULES", "SECOND OVERLAY"]
     )
 
+    # Extra system prompts are in a separate system message from the merged prefix
     system_contents = [message["content"] for message in messages if message["role"] == "system"]
 
     assert any("PLAN MODE RULES" in content for content in system_contents)
@@ -237,14 +232,12 @@ def test_project_docs_render_explains_instruction_priority():
     ctx.add_project_doc("AGENTS.md", "root instructions")
 
     messages = ctx.build_messages()
-    docs_message = next(
-        message for message in messages
-        if message["role"] == "system" and "## Project Documentation" in message["content"]
-    )
+    # Project docs are now merged into the system message
+    system_content = messages[0]["content"]
 
-    assert "lower priority than system, developer, and user instructions" in docs_message["content"]
-    assert "AGENTS.md or CLAUDE.md files" in docs_message["content"]
-    assert "deeper files override broader files" in docs_message["content"]
+    assert "lower priority than system, developer, and user instructions" in system_content
+    assert "AGENTS.md or CLAUDE.md files" in system_content
+    assert "deeper files override broader files" in system_content
 
 
 def test_should_compress_uses_rendered_tokens():
@@ -490,3 +483,152 @@ def test_system_var_substitution_does_not_eat_dollar_brace_in_values():
     layer.update_vars({"path": "/tmp/${KEEP}/end"})
     rendered = layer.render()[0]["content"]
     assert rendered == "hello /tmp/${KEEP}/end"
+
+
+# ──────────────────────────────────────────────────────────
+# New tests for KV-cache optimisations
+# ──────────────────────────────────────────────────────────
+
+def test_merged_system_message_reduces_fragmentation():
+    """All stable system content should be in a single system message."""
+    ctx = ContextManager()
+    ctx.add_project_doc("AGENTS.md", "root rules")
+    ctx.add_system_overlay("skill content", tag="skill:review")
+    ctx.record_fact("file", "/tmp/x.py", "changed")
+    ctx.add_file("a.py", "hello")
+    ctx.add_message("user", "hi")
+
+    messages = ctx.build_messages()
+    # Should have exactly: 1 merged system message + 1 user message
+    system_msgs = [m for m in messages if m["role"] == "system"]
+    assert len(system_msgs) == 1, f"Expected 1 merged system message, got {len(system_msgs)}"
+    content = system_msgs[0]["content"]
+    # All parts should be present in the merged message
+    assert "minimal terminal coding harness" in content  # main prompt
+    assert "root rules" in content  # project doc
+    assert "skill content" in content  # overlay
+    assert "Working directory" in content  # env
+    assert "Session facts" in content  # facts
+    assert "Loaded files" in content  # files
+
+
+def test_extra_system_prompts_are_separate():
+    """Extra system prompts are kept separate from the stable prefix."""
+    ctx = ContextManager()
+    messages = ctx.build_messages(extra_system_prompts=["PLAN MODE"])
+    system_msgs = [m for m in messages if m["role"] == "system"]
+    # At least 2: merged stable prefix + extra prompts
+    assert len(system_msgs) >= 2
+    # The first should be the merged stable prefix
+    assert "minimal terminal coding harness" in system_msgs[0]["content"]
+    # The last system msg should have the extra prompt
+    assert any("PLAN MODE" in m["content"] for m in system_msgs[1:])
+
+
+def test_micro_compact_replaces_old_tool_outputs():
+    """micro_compact should replace tool outputs older than the threshold."""
+    ctx = ContextManager(micro_compact_age=2)
+    # Turn 1: user + assistant tool call + tool result
+    ctx.add_message("user", "do something")
+    ctx.add_message("assistant", "calling tool",
+                    tool_calls=[ToolCall(id="1", name="Read", arguments='{}')])
+    ctx.add_message("tool", "big file content " * 50, tool_call_id="1")
+
+    # Turn 2: user + assistant tool call + tool result
+    ctx.add_message("assistant", "calling another",
+                    tool_calls=[ToolCall(id="2", name="Grep", arguments='{}')])
+    ctx.add_message("tool", "search result " * 50, tool_call_id="2")
+
+    # Turn 3 (recent): user + assistant tool call + tool result
+    ctx.add_message("assistant", "latest",
+                    tool_calls=[ToolCall(id="3", name="Bash", arguments='{}')])
+    ctx.add_message("tool", "command output", tool_call_id="3")
+
+    # micro_compact should replace tool results from turns older than 2
+    compacted = ctx.micro_compact()
+    assert compacted > 0
+    # Turn 1 tool result should be compacted
+    tool_msgs = [m for m in ctx.messages if m.role == "tool"]
+    assert tool_msgs[0].content == MICRO_COMPACT_PLACEHOLDER
+    # Turn 3 tool result should NOT be compacted (too recent)
+    assert tool_msgs[2].content == "command output"
+
+
+def test_micro_compact_respects_age_setting():
+    """micro_compact_age=1 means only the very latest turn is preserved."""
+    ctx = ContextManager(micro_compact_age=1)
+    ctx.add_message("assistant", tool_calls=[ToolCall(id="1", name="Read")])
+    ctx.add_message("tool", "old result", tool_call_id="1")
+    ctx.add_message("assistant", tool_calls=[ToolCall(id="2", name="Bash")])
+    ctx.add_message("tool", "new result", tool_call_id="2")
+
+    compacted = ctx.micro_compact()
+    assert compacted == 1
+    tool_msgs = [m for m in ctx.messages if m.role == "tool"]
+    assert tool_msgs[0].content == MICRO_COMPACT_PLACEHOLDER
+    assert tool_msgs[1].content == "new result"
+
+
+def test_micro_compact_not_enough_turns():
+    """If not enough turns, micro_compact does nothing."""
+    ctx = ContextManager(micro_compact_age=3)
+    ctx.add_message("assistant", tool_calls=[ToolCall(id="1", name="Read")])
+    ctx.add_message("tool", "result", tool_call_id="1")
+
+    compacted = ctx.micro_compact()
+    assert compacted == 0
+
+
+def test_project_docs_sorted_deterministically():
+    """Project docs should be sorted by name for stable KV-cache hits."""
+    ctx = ContextManager()
+    ctx.add_project_doc("z_rules.md", "Z rules")
+    ctx.add_project_doc("a_rules.md", "A rules")
+    ctx.add_project_doc("m_rules.md", "M rules")
+
+    messages = ctx.build_messages()
+    content = messages[0]["content"]
+    pos_a = content.index("a_rules.md")
+    pos_m = content.index("m_rules.md")
+    pos_z = content.index("z_rules.md")
+    assert pos_a < pos_m < pos_z
+
+
+def test_system_overlays_sorted_by_tag():
+    """Overlays should be sorted by tag for deterministic ordering."""
+    ctx = ContextManager()
+    ctx.add_system_overlay("z overlay", tag="skill:z")
+    ctx.add_system_overlay("a overlay", tag="skill:a")
+
+    overlays = ctx.system_overlays
+    assert overlays.index("a overlay") < overlays.index("z overlay")
+
+
+def test_prefix_stability_across_build_calls():
+    """Two consecutive build_messages calls should produce the same prefix."""
+    ctx = ContextManager()
+    ctx.add_project_doc("AGENTS.md", "rules")
+    ctx.add_file("a.py", "code")
+    ctx.add_message("user", "hello")
+
+    msgs1 = ctx.build_messages()
+    msgs2 = ctx.build_messages()
+
+    # The merged system message should be byte-identical
+    assert msgs1[0]["content"] == msgs2[0]["content"]
+
+
+def test_prune_tool_outputs_skips_micro_compacted():
+    """prune_tool_outputs should skip already micro-compacted messages."""
+    ctx = ContextManager(micro_compact_age=1)
+    # Create old tool result that's already been micro-compacted
+    ctx.add_message("assistant", tool_calls=[ToolCall(id="1", name="Read")])
+    ctx.add_message("tool", MICRO_COMPACT_PLACEHOLDER, tool_call_id="1")
+    # Recent messages
+    for i in range(5):
+        ctx.add_message("user", f"q{i}")
+        ctx.add_message("assistant", f"a{i}")
+
+    pruned = ctx.prune_tool_outputs(protect_tokens=20, min_prune_tokens=1)
+    # Should not prune the already-compacted placeholder
+    assert pruned == 0

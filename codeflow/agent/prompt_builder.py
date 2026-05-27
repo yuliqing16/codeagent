@@ -80,6 +80,10 @@ PROJECT_INSTRUCTIONS_SECTION = PromptSection(
 
 ENVIRONMENT_SECTION = PromptSection(
     key="environment",
+    # Dynamic environment variables are rendered into a separate system
+    # message placed just before conversation history so that the main
+    # system prompt stays byte-identical across requests and maximises
+    # KV-cache / prefix-cache hit rates.
     content="""# Environment
 <env>
 Working directory: ${Working directory}
@@ -96,7 +100,10 @@ CODE_REFERENCES_SECTION = PromptSection(
 When referencing specific functions or pieces of code, include `file_path:line_number` so the user can navigate to the source.""",
 )
 
-DEFAULT_PROMPT_SECTIONS: tuple[PromptSection, ...] = (
+# Sections that form the stable system prompt prefix.  Environment
+# variables are excluded so that the prefix stays byte-identical across
+# requests within a session, maximising KV-cache / prefix-cache hits.
+STABLE_PROMPT_SECTIONS: tuple[PromptSection, ...] = (
     IDENTITY_SECTION,
     SIMPLE_SAFETY_SECTION,
     TONE_SECTION,
@@ -104,8 +111,13 @@ DEFAULT_PROMPT_SECTIONS: tuple[PromptSection, ...] = (
     TOOL_POLICY_SECTION,
     PROJECT_INSTRUCTIONS_SECTION,
     SKILLS_SECTION,
-    ENVIRONMENT_SECTION,
     CODE_REFERENCES_SECTION,
+)
+
+# Kept for backward compatibility – includes the environment section.
+DEFAULT_PROMPT_SECTIONS: tuple[PromptSection, ...] = (
+    *STABLE_PROMPT_SECTIONS,
+    ENVIRONMENT_SECTION,
 )
 
 DEFAULT_SECTION_KEYS: tuple[str, ...] = tuple(
@@ -116,7 +128,7 @@ DEFAULT_SECTION_KEYS: tuple[str, ...] = tuple(
 class PromptBuilder:
     """Assemble system prompts from stable named sections."""
 
-    def __init__(self, sections: Sequence[PromptSection] = DEFAULT_PROMPT_SECTIONS):
+    def __init__(self, sections: Sequence[PromptSection] = STABLE_PROMPT_SECTIONS):
         self._sections = tuple(sections)
 
     @property
@@ -139,7 +151,12 @@ class PromptBuilder:
 
 
 def build_default_system_prompt() -> str:
+    """Build the stable (cache-friendly) system prompt without environment vars."""
     return PromptBuilder().build()
 
 
 DEFAULT_SYSTEM_PROMPT = build_default_system_prompt()
+
+# The environment section is rendered separately so it can be placed
+# near the conversation history instead of inside the stable prefix.
+ENVIRONMENT_TEMPLATE = ENVIRONMENT_SECTION.content

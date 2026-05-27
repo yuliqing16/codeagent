@@ -1,4 +1,23 @@
-"""Context management for conversation history and files"""
+"""Context management for conversation history and files
+
+Design principles (informed by Claude Code and Codex CLI architectures):
+
+1. **Prefix stability**: KV-cache / prefix-cache hits require byte-identical
+   prefixes across requests.  We merge all static system content into a
+   single ``system`` message so the prefix is as long and stable as possible.
+
+2. **Micro-compact** (Claude Code Layer 1): Tool results older than a
+   configurable turn threshold are silently replaced with a compact summary
+   *every turn*, preventing gradual context bloat without a full compress.
+
+3. **Fork-compact** (Claude Code Layer 2): When ``auto_compress`` fires it
+   preserves the stable system prefix and only replaces the conversation
+   tail with a summary, so the cached prefix is *not* invalidated.
+
+4. **Deterministic ordering**: Files, docs, tools, and overlays are all
+   sorted by stable keys (path, name) so the assembled prefix never
+   spontaneously reshuffles.
+"""
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -11,9 +30,21 @@ from datetime import datetime
 import tiktoken
 import json
 
-from codeflow.agent.prompt_builder import DEFAULT_SYSTEM_PROMPT
+from codeflow.agent.prompt_builder import DEFAULT_SYSTEM_PROMPT, ENVIRONMENT_TEMPLATE
 
 COMPRESS_RETAIN_COUNT = 10
+
+# How many conversation turns to keep tool results before micro-compacting.
+# A "turn" here = one (assistant + tool*) group.  Results older than this
+# are replaced with a one-line placeholder.
+MICRO_COMPACT_AGE_TURNS = 3
+
+# Placeholder used when micro-compact replaces an old tool output.
+MICRO_COMPACT_PLACEHOLDER = "[Previous tool output compacted]"
+
+# Placeholder used by the coarser prune_tool_outputs (keeps tool_call_id
+# linkage intact while freeing the bulk of tokens).
+PRUNE_PLACEHOLDER = "[Tool output pruned to save context]"
 
 COMPRESSION_PROMPT = """Create a detailed summary for continuing this coding session.
 
@@ -109,7 +140,7 @@ class SystemLayer(ContextLayer):
 
 
 class ProjectLayer(ContextLayer):
-    """Manages file context with LRU eviction"""
+    """Manages file context with deterministic path-based ordering"""
     
     def __init__(self):
         super().__init__()
@@ -140,8 +171,11 @@ class ProjectLayer(ContextLayer):
         return total
 
     def render(self, budget: Optional[int] = None) -> List[Dict]:
-        # Sort files by last_accessed (most recent first)
-        sorted_files = sorted(self.files.values(), key=lambda f: f.last_accessed, reverse=True)
+        # Sort files by path for deterministic ordering.  This is critical
+        # for KV-cache / prefix-cache hits: ordering by last_accessed would
+        # reshuffle files on every read, invalidating the entire cached
+        # prefix from the first reordered entry onward.
+        sorted_files = sorted(self.files.values(), key=lambda f: f.path)
         
         selected_files = []
         current_tokens = 0
@@ -167,7 +201,11 @@ class ProjectLayer(ContextLayer):
 
 
 class ProjectDocsLayer(ContextLayer):
-    """Manages permanent project documentation that survives context clear."""
+    """Manages permanent project documentation that survives context clear.
+    
+    Docs are sorted by name for deterministic ordering, which is essential
+    for KV-cache / prefix-cache stability.
+    """
     
     def __init__(self):
         super().__init__()
@@ -194,8 +232,9 @@ class ProjectDocsLayer(ContextLayer):
             "When multiple AGENTS.md or CLAUDE.md files apply, deeper files override broader files "
             "for files under their directory."
         ]
-        for name, content in self.docs.items():
-            content_parts.append(f"### {name}\n{content}")
+        # Deterministic ordering by doc name
+        for name in sorted(self.docs.keys()):
+            content_parts.append(f"### {name}\n{self.docs[name]}")
         
         content = "## Project Documentation\n\n" + "\n\n".join(content_parts)
         return [{"role": "system", "content": content}]
@@ -423,9 +462,41 @@ def _is_git_repo(path: str) -> bool:
 
 
 class ContextManager:
-    """Orchestrates System, Project, and Conversation layers"""
+    """Orchestrates System, Project, and Conversation layers
+
+    Message assembly strategy (inspired by Claude Code's prompt-caching
+    architecture):
+
+    **Prefix stability is paramount.**  KV-cache / prefix-cache requires
+    byte-identical prefixes.  We therefore merge all system-level content
+    into as few ``system`` messages as possible:
+
+    - **[STABLE PREFIX]** One merged system message containing:
+      1. Main system prompt (immutable across requests)
+      2. Project docs (AGENTS.md / CLAUDE.md – stable within a session)
+      3. System overlays (skill injections – sorted by tag for stability)
+      4. Environment variables (date may change at midnight)
+      5. Session facts (may grow with each tool call)
+      6. Loaded files (sorted by path for deterministic ordering)
+
+    - **[PER-REQUEST]** Extra system prompts (collaboration mode etc.)
+      Kept separate because they change per request and would break the
+      stable prefix.
+
+    - **[GROWING]** Conversation history (grows every turn)
+
+    Compression strategy (three layers, following Claude Code):
+    - **micro_compact** (silent, every turn): Tool outputs older than
+      ``MICRO_COMPACT_AGE_TURNS`` are replaced with a placeholder.
+    - **auto_compress** (LLM summarisation): Triggered when context
+      exceeds the compress threshold; uses fork-compact to preserve
+      the stable prefix.
+    - **prune_tool_outputs** (coarser): Replaces tool outputs outside
+      the protected tail with a minimal placeholder.
+    """
 
     SYSTEM_PROMPT = DEFAULT_SYSTEM_PROMPT
+    ENVIRONMENT_TEMPLATE = ENVIRONMENT_TEMPLATE
 
     def __init__(
         self,
@@ -434,12 +505,14 @@ class ContextManager:
         warn_threshold: float = 0.80,
         prune_protect_tokens: int = 40000,
         prune_minimum_tokens: int = 20000,
+        micro_compact_age: int = MICRO_COMPACT_AGE_TURNS,
     ):
         self.max_tokens = max_tokens
         self.compress_threshold = compress_threshold
         self.warn_threshold = warn_threshold
         self.prune_protect_tokens = prune_protect_tokens
         self.prune_minimum_tokens = prune_minimum_tokens
+        self.micro_compact_age = micro_compact_age
         
         # Initialize layers
         self.system_layer = SystemLayer()
@@ -451,10 +524,17 @@ class ContextManager:
         # overlays are tracked under the key None and accumulate as a list so
         # ad-hoc additions still work, while tagged overlays (e.g. "skill:foo")
         # replace any existing entry for the same tag and can be cleared.
+        # Sorted by tag for deterministic ordering.
         self._system_overlays: list[tuple[Optional[str], str]] = []
 
-        # Load default system prompt
+        # Load default system prompt (stable, without environment variables)
         self.system_layer.set_prompt(self.SYSTEM_PROMPT)
+
+        # Environment variables are rendered into the merged system message
+        # but only updated when values actually change, to avoid unnecessary
+        # cache invalidation.
+        self._env_vars: Dict[str, str] = {}
+        self._last_env_date: str = ""
 
         self._rendered_tokens_cache: Optional[int] = None
         self._recent_response_lengths: list[int] = []
@@ -509,6 +589,9 @@ class ContextManager:
 
         When `tag` is provided, any previous overlay with the same tag is
         replaced. Untagged overlays are deduplicated by content.
+
+        Overlays are kept sorted by tag for deterministic ordering in the
+        merged system message.
         """
         if not content:
             return
@@ -519,6 +602,8 @@ class ContextManager:
                 (t, c) for (t, c) in self._system_overlays if t != tag
             ]
             self._system_overlays.append((tag, content))
+            # Re-sort by tag for stable ordering
+            self._system_overlays.sort(key=lambda x: (x[0] or ""))
             return
         if any(t is None and c == content for (t, c) in self._system_overlays):
             return
@@ -537,7 +622,7 @@ class ContextManager:
 
     @property
     def system_overlays(self) -> list[str]:
-        """Read-only view of the active overlay contents."""
+        """Read-only view of the active overlay contents (in tag-sorted order)."""
         return [c for (_, c) in self._system_overlays]
     
     def remove_file(self, path: str):
@@ -560,13 +645,15 @@ class ContextManager:
         self._rendered_tokens_cache = None
         self.session_facts[(category, key)] = value
 
-    def _render_facts(self) -> list[dict]:
+    def _render_facts(self) -> str:
+        """Render session facts as a text block for inclusion in the merged
+        system message.  Returns empty string if no facts."""
         if not self.session_facts:
-            return []
+            return ""
         lines = ["Session facts:"]
         for (category, key), value in sorted(self.session_facts.items()):
             lines.append(f"- {category}:{key} = {value}")
-        return [{"role": "system", "content": "\n".join(lines)}]
+        return "\n".join(lines)
     
     def count_tokens(self) -> int:
         """Count total tokens in context"""
@@ -578,41 +665,161 @@ class ContextManager:
             len(self.system_layer._encoder.encode(f"{category}:{key} = {value}"))
             for (category, key), value in self.session_facts.items()
         )
+        env_tokens = len(self.system_layer._encoder.encode(
+            "".join(m["content"] for m in self._render_env_message())
+        ))
         return (
             self.system_layer.count_tokens()
             + overlay_tokens
+            + env_tokens
             + fact_tokens
             + self.project_layer.count_tokens()
             + self.project_docs_layer.count_tokens()
             + self.conversation_layer.count_tokens()
         )
     
+    def _update_env_vars(self) -> None:
+        """Update environment variables, but only when values actually change.
+
+        This avoids unnecessary cache invalidation: the environment message is
+        part of the prefix, so any byte-level change would break KV-cache hits.
+        """
+        new_vars = {
+            "Working directory": os.getcwd(),
+            "Today's date": datetime.now().strftime("%Y-%m-%d"),
+            "Is directory a git repo": "Yes" if _is_git_repo(os.getcwd()) else "No",
+            "Platform": platform.system().lower(),
+        }
+        if new_vars != self._env_vars:
+            self._env_vars = new_vars
+            self._rendered_tokens_cache = None
+
+    def _render_env_message(self) -> list[dict]:
+        """Render environment variables into a system message.
+
+        Returns a list with zero or one element, making it easy to extend
+        or omit.
+        """
+        if not self._env_vars:
+            return []
+        text = self.ENVIRONMENT_TEMPLATE
+        for k, v in self._env_vars.items():
+            text = text.replace(f"${{{k}}}", v)
+        return [{"role": "system", "content": text}]
+
+    def _render_env_text(self) -> str:
+        """Render environment variables as plain text for merging."""
+        msgs = self._render_env_message()
+        return msgs[0]["content"] if msgs else ""
+
+    # ------------------------------------------------------------------
+    # Micro-compact (Claude Code Layer 1)
+    # ------------------------------------------------------------------
+
+    def micro_compact(self) -> int:
+        """Replace old tool outputs with compact placeholders.
+
+        Tool results that belong to a conversation turn more than
+        ``micro_compact_age`` turns ago are silently replaced with a
+        one-line placeholder.  This prevents gradual context bloat
+        without the cost of a full LLM summarisation pass.
+
+        Returns the number of messages compacted.
+        """
+        messages = self.conversation_layer.messages
+        if not messages:
+            return 0
+
+        # Identify turn boundaries (assistant messages start a new turn).
+        # We count "tool-call turns" only: assistant+tool_calls followed
+        # by its tool results.
+        turn_starts: list[int] = []
+        for i, msg in enumerate(messages):
+            if msg.role == "assistant" and msg.tool_calls:
+                turn_starts.append(i)
+
+        if len(turn_starts) <= self.micro_compact_age:
+            return 0  # Not enough turns to compact
+
+        # Tool results before this turn index are eligible.
+        cutoff_turn_idx = len(turn_starts) - self.micro_compact_age
+        cutoff_msg_idx = turn_starts[cutoff_turn_idx]
+
+        compacted = 0
+        for i in range(cutoff_msg_idx):
+            msg = messages[i]
+            if (
+                msg.role == "tool"
+                and msg.content
+                and msg.content != MICRO_COMPACT_PLACEHOLDER
+                and msg.content != PRUNE_PLACEHOLDER
+            ):
+                msg.content = MICRO_COMPACT_PLACEHOLDER
+                compacted += 1
+
+        if compacted:
+            self._rendered_tokens_cache = None
+        return compacted
+
+    # ------------------------------------------------------------------
+    # build_messages – main assembly
+    # ------------------------------------------------------------------
+
     def build_messages(
         self,
         pending_messages: Optional[List[Message]] = None,
         extra_system_prompts: Optional[List[str]] = None,
     ) -> list[dict]:
-        """Build messages list for API call"""
-        # 1. Update System Vars
-        self.system_layer.update_vars({
-            "Working directory": os.getcwd(),
-            "Today's date": datetime.now().strftime("%Y-%m-%d"),
-            "Is directory a git repo": "Yes" if _is_git_repo(os.getcwd()) else "No",
-            "Platform": platform.system().lower(),
-        })
-        
+        """Build messages list for API call.
+
+        The assembly strategy is optimised for KV-cache / prefix-cache hit
+        rates.  All stable system content is **merged into a single system
+        message** so that the prefix is as long and stable as possible:
+
+        1. **[MERGED STABLE PREFIX]** – one ``system`` message containing:
+           - Main system prompt (immutable)
+           - Project docs (stable within a session)
+           - System overlays (sorted by tag, change infrequently)
+           - Environment variables (date may change at midnight)
+           - Session facts (may grow)
+           - Loaded files (sorted by path)
+
+        2. **[PER-REQUEST]** Extra system prompts (collaboration mode etc.)
+           Kept as a *separate* system message because they vary per
+           request and would otherwise break the stable prefix.
+
+        3. **[GROWING]** Conversation history (grows every turn)
+
+        Before assembling, we run micro-compact to silently shrink old
+        tool outputs.
+        """
+        # 0. Micro-compact old tool outputs (Claude Code Layer 1)
+        self.micro_compact()
+
+        # 1. Update environment variables (only when values actually change)
+        self._update_env_vars()
+
         # 2. Allocate Budget
         OUTPUT_RESERVE = self._get_output_reserve()
         available_input = self.max_tokens - OUTPUT_RESERVE
-        
+
         # System gets priority
         extra_system_prompts = [prompt for prompt in (extra_system_prompts or []) if prompt]
         system_overlays = [prompt for prompt in self.system_overlays if prompt]
+        env_text = self._render_env_text()
+        facts_text = self._render_facts()
+        env_tokens = len(self.system_layer._encoder.encode(env_text)) if env_text else 0
+        facts_tokens = len(self.system_layer._encoder.encode(facts_text)) if facts_text else 0
         extra_system_tokens = sum(
             len(self.system_layer._encoder.encode(prompt))
             for prompt in [*system_overlays, *extra_system_prompts]
         )
-        system_tokens = self.system_layer.count_tokens() + extra_system_tokens
+        system_tokens = (
+            self.system_layer.count_tokens()
+            + extra_system_tokens
+            + env_tokens
+            + facts_tokens
+        )
 
         # Project gets up to 30% of remaining
         remaining_after_system = max(0, available_input - system_tokens)
@@ -621,20 +828,54 @@ class ContextManager:
         # Conversation gets the rest
         conversation_budget = remaining_after_system - project_budget
 
-        # 3. Render Layers
-        messages = []
-        messages.extend(self.system_layer.render())
-        messages.extend(
-            {"role": "system", "content": prompt}
-            for prompt in system_overlays
-        )
-        messages.extend(
-            {"role": "system", "content": prompt}
-            for prompt in extra_system_prompts
-        )
-        messages.extend(self.project_docs_layer.render())
-        messages.extend(self._render_facts())
-        messages.extend(self.project_layer.render(budget=project_budget))
+        # 3. Merge all stable system content into a single system message.
+        #    This maximises the cacheable prefix length.
+        merged_parts: list[str] = []
+
+        # [STABLE] Main system prompt – byte-identical across requests
+        main_prompt = self.system_layer.render()[0]["content"]
+        if main_prompt:
+            merged_parts.append(main_prompt)
+
+        # [STABLE] Project docs – change only at session start
+        docs_msgs = self.project_docs_layer.render()
+        if docs_msgs:
+            merged_parts.append(docs_msgs[0]["content"])
+
+        # [SEMI-STABLE] System overlays – sorted by tag for determinism
+        for overlay in system_overlays:
+            merged_parts.append(overlay)
+
+        # [SEMI-STABLE] Environment – only changes at midnight or dir switch
+        if env_text:
+            merged_parts.append(env_text)
+
+        # [VOLATILE] Session facts – may grow with each tool call
+        if facts_text:
+            merged_parts.append(facts_text)
+
+        # [VOLATILE] Loaded files – may be added/removed
+        file_msgs = self.project_layer.render(budget=project_budget)
+        if file_msgs:
+            merged_parts.append(file_msgs[0]["content"])
+
+        messages: list[dict] = []
+        if merged_parts:
+            messages.append({
+                "role": "system",
+                "content": "\n\n".join(merged_parts),
+            })
+
+        # [PER-REQUEST] Extra system prompts – collaboration mode etc.
+        # Kept separate from the stable prefix so that varying
+        # collaboration-mode prompts don't invalidate the cache.
+        if extra_system_prompts:
+            messages.append({
+                "role": "system",
+                "content": "\n\n".join(extra_system_prompts),
+            })
+
+        # [GROWING] Conversation history
         source_messages = self.conversation_layer.messages
         if pending_messages:
             source_messages = [*source_messages, *pending_messages]
@@ -701,10 +942,10 @@ class ContextManager:
         protect_tokens: Optional[int] = None,
         min_prune_tokens: Optional[int] = None,
     ) -> int:
-        """Prune old tool outputs from conversation (OpenCode-style PRUNE mechanism).
-        
-        Scans backward through tool calls and prunes outputs beyond the protection
-        threshold if enough tokens can be freed.
+        """Prune old tool outputs from conversation (coarser than micro-compact).
+
+        Scans backward through tool calls and prunes outputs beyond the
+        protection threshold if enough tokens can be freed.
         
         Args:
             protect_tokens: Tokens to protect at end of conversation (default: 40000)
@@ -740,7 +981,10 @@ class ContextManager:
         
         for i in range(protected_boundary):
             msg = messages[i]
-            if msg.role == "tool" and msg.content and msg.content != "[Tool output pruned to save context]":
+            if msg.role == "tool" and msg.content and msg.content not in (
+                PRUNE_PLACEHOLDER,
+                MICRO_COMPACT_PLACEHOLDER,
+            ):
                 msg_tokens = self.conversation_layer._count_message_tokens(msg)
                 prunable_tokens += msg_tokens
                 prune_indices.append(i)
@@ -750,13 +994,13 @@ class ContextManager:
             return 0
         
         # Replace tool result content with placeholder to save tokens.
-        # We deliberately do NOT keep an in-memory backup: nothing in the
-        # codebase consumes one, and storing the original payload would defeat
-        # the purpose of pruning by holding the same bytes in another dict.
         for idx in prune_indices:
             msg = messages[idx]
-            if msg.content and msg.content != "[Tool output pruned to save context]":
-                msg.content = "[Tool output pruned to save context]"
+            if msg.content and msg.content not in (
+                PRUNE_PLACEHOLDER,
+                MICRO_COMPACT_PLACEHOLDER,
+            ):
+                msg.content = PRUNE_PLACEHOLDER
 
         # Force re-render so callers observe the smaller payload immediately.
         self._rendered_tokens_cache = None
@@ -849,9 +1093,12 @@ class ContextManager:
         max_retries: int = 3,
         add_continue_prompt: bool = True,
     ) -> str:
-        """Automatically compress context using LLM summarization.
-        
-        Implements OpenCode/Claude Code style compression with:
+        """Automatically compress context using LLM summarisation.
+
+        Implements fork-compact (Claude Code Layer 2): the stable system
+        prefix is *not* touched – only the conversation tail is replaced
+        with a summary, preserving the cacheable prefix.
+
         - Retry logic with exponential backoff
         - Custom compression instructions
         - Continue prompt after compression
@@ -872,8 +1119,8 @@ class ContextManager:
         if len(messages) <= 2:
             return ""
         
-        # Determine how many messages to keep
-        # Keep at most 50% of messages, but at least 2
+        # Determine how many messages to keep.
+        # Keep at most 50% of messages, but at least 2.
         keep_count = max(2, len(messages) // 2)
         
         if keep_count >= len(messages):
@@ -909,7 +1156,10 @@ class ContextManager:
                 debug.log_error(last_error, "Compression failed after retries")
             return ""
         
-        # Update conversation with summary
+        # Update conversation with summary.
+        # The summary is rendered as a system message at the start of
+        # the conversation layer, so the stable prefix above it remains
+        # byte-identical → fork-compact preserves KV-cache hits.
         existing = self.conversation_layer.summary or ""
         if existing:
             self.conversation_layer.summary = f"{existing}\n\n{summary}"

@@ -341,7 +341,18 @@ class Agent:
             self.context.record_fact("verification", str(command), first.replace("Verification: ", ""))
 
     def _create_subagent_context(self) -> ContextManager:
-        """Create an isolated context seeded with stable project state."""
+        """Create an isolated context seeded with the same stable prefix.
+
+        The subagent gets the same system prompt, project docs, overlays,
+        and environment as the parent.  This ensures the KV-cache prefix
+        from the parent session can be reused by the subagent session
+        when hitting the same model endpoint, and that the subagent has
+        all the project context it needs.
+
+        The subagent does NOT inherit conversation history or loaded
+        files – those would bloat the subagent's limited context window
+        and the parent already has them.
+        """
         sub_context = ContextManager(
             max_tokens=self.context.max_tokens,
             compress_threshold=self.context.compress_threshold,
@@ -349,10 +360,21 @@ class Agent:
             prune_protect_tokens=self.context.prune_protect_tokens,
             prune_minimum_tokens=self.context.prune_minimum_tokens,
         )
-        for name, content in self.context.project_docs_layer.docs.items():
-            sub_context.add_project_doc(name, content)
-        for tag, content in getattr(self.context, "_system_overlays", []):
+        # Share the same stable system prompt
+        sub_context.system_layer.set_prompt(self.context.system_layer.prompt)
+        sub_context.system_layer.dynamic_vars = dict(self.context.system_layer.dynamic_vars)
+
+        # Share project docs (sorted deterministically)
+        for name in sorted(self.context.project_docs_layer.docs.keys()):
+            sub_context.add_project_doc(name, self.context.project_docs_layer.docs[name])
+
+        # Share overlays (sorted by tag deterministically)
+        for tag, content in self.context._system_overlays:
             sub_context.add_system_overlay(content, tag=tag)
+
+        # Share environment variables (already stable)
+        sub_context._env_vars = dict(self.context._env_vars)
+
         return sub_context
 
     def _create_subagent_tool_registry(self, sub_context: ContextManager) -> ToolRegistry:

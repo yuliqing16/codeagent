@@ -1,6 +1,7 @@
 from codeflow.agent.prompt_builder import (
     DEFAULT_SECTION_KEYS,
     DEFAULT_SYSTEM_PROMPT,
+    ENVIRONMENT_TEMPLATE,
     PromptBuilder,
     PromptSection,
     build_default_system_prompt,
@@ -8,6 +9,8 @@ from codeflow.agent.prompt_builder import (
 
 
 def test_default_prompt_builder_uses_stable_section_order():
+    # DEFAULT_SECTION_KEYS still includes all sections (for backward compat)
+    # but the stable prompt builder excludes environment to maximise cache hits.
     assert DEFAULT_SECTION_KEYS == (
         "identity",
         "simple_safety",
@@ -16,19 +19,27 @@ def test_default_prompt_builder_uses_stable_section_order():
         "tool_policy",
         "project_instructions",
         "skills",
-        "environment",
         "code_references",
+        "environment",
     )
 
 
 def test_default_prompt_preserves_dynamic_placeholders():
     prompt = build_default_system_prompt()
 
+    # AVAILABLE_SKILLS is still in the stable system prompt
     assert "${AVAILABLE_SKILLS}" in prompt
-    assert "${Working directory}" in prompt
-    assert "${Is directory a git repo}" in prompt
-    assert "${Platform}" in prompt
-    assert "${Today's date}" in prompt
+    # Environment placeholders are now in the separate ENVIRONMENT_TEMPLATE,
+    # NOT in the stable system prompt (to maximise KV-cache hits).
+    assert "${Working directory}" not in prompt
+    assert "${Is directory a git repo}" not in prompt
+    assert "${Platform}" not in prompt
+    assert "${Today's date}" not in prompt
+    # But they must exist in the environment template
+    assert "${Working directory}" in ENVIRONMENT_TEMPLATE
+    assert "${Is directory a git repo}" in ENVIRONMENT_TEMPLATE
+    assert "${Platform}" in ENVIRONMENT_TEMPLATE
+    assert "${Today's date}" in ENVIRONMENT_TEMPLATE
 
 
 def test_prompt_builder_can_select_and_append_sections():
