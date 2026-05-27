@@ -18,7 +18,7 @@ from codeflow.collaboration import CollaborationMode
 from codeflow.commands.base import BaseCommand
 from codeflow.commands.service import CommandService
 from codeflow.commands.setup import build_builtin_command_registry
-from codeflow.stats import SessionStats
+from codeflow.stats import get_stats
 
 
 # ANSI color codes
@@ -63,7 +63,6 @@ class ReplRunner:
         self._command_app = ReplCommandApp(self)
         self._setup_readline()
         self._thinking_started = False
-        self.stats = SessionStats()
 
     def action_clear_context(self):
         self.agent.context.clear()
@@ -208,7 +207,7 @@ class ReplRunner:
         print()
         sys.stdout.flush()
 
-        self.stats.record_tool_call(
+        get_stats().record_tool_call(
             name=name,
             call_id=call_id,
             elapsed_ms=elapsed_ms,
@@ -499,8 +498,9 @@ class ReplRunner:
         finally:
             self.running = False
             self._save_history()
-            self.stats.finish()
-            report = self.stats.format_report()
+            stats = get_stats()
+            stats.finish()
+            report = stats.format_report()
             print(report, file=sys.stderr)
             await self.close()
 

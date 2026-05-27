@@ -292,22 +292,25 @@ class TestReplRunner:
     @pytest.mark.asyncio
     async def test_repl_runner_generates_summary_report(self, repl_runner):
         """Test that REPL runner generates summary report on exit."""
-        repl_runner.stats = MagicMock()
-        repl_runner.stats.format_report.return_value = "Test Report"
+        with patch("codeflow.repl.get_stats") as mock_get_stats:
+            mock_stats = MagicMock()
+            mock_stats.format_report.return_value = "Test Report"
+            mock_get_stats.return_value = mock_stats
 
-        async def mock_run():
-            repl_runner.running = True
-            try:
-                pass
-            finally:
-                repl_runner.running = False
-                repl_runner.stats.finish()
-                report = repl_runner.stats.format_report()
+            async def mock_run():
+                repl_runner.running = True
+                try:
+                    pass
+                finally:
+                    repl_runner.running = False
+                    stats = mock_get_stats()
+                    stats.finish()
+                    report = stats.format_report()
 
-        await mock_run()
+            await mock_run()
 
-        repl_runner.stats.finish.assert_called_once()
-        repl_runner.stats.format_report.assert_called_once()
+            mock_stats.finish.assert_called_once()
+            mock_stats.format_report.assert_called_once()
 
 
 class TestReplRunnerCallbacks:

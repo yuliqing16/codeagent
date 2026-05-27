@@ -162,7 +162,8 @@ async def test_headless_workflow_slash_command_passes_allowed_tools_to_agent():
 @pytest.mark.asyncio
 async def test_headless_runner_generates_summary_report():
     """Test that headless runner generates summary report on exit."""
-    with patch("codeflow.headless.load_settings") as mock_load_settings:
+    with patch("codeflow.headless.load_settings") as mock_load_settings, \
+         patch("codeflow.headless.get_stats") as mock_get_stats:
         settings = MagicMock()
         settings.model.base_url = "https://api.test.com/v1"
         settings.model.api_key = "test-key"
@@ -170,6 +171,10 @@ async def test_headless_runner_generates_summary_report():
         settings.tools.shell.timeout = 5
         settings.tools.shell.blocked_commands = []
         mock_load_settings.return_value = settings
+
+        mock_stats = MagicMock()
+        mock_stats.format_report.return_value = "Test Report"
+        mock_get_stats.return_value = mock_stats
 
         runner = HeadlessRunner()
 
@@ -181,14 +186,11 @@ async def test_headless_runner_generates_summary_report():
 
         runner.agent.process = lambda _message, *args, **kwargs: gen()
 
-        runner.stats = MagicMock()
-        runner.stats.format_report.return_value = "Test Report"
-
         result = await runner.run("hi")
 
         assert result.success is True
-        runner.stats.finish.assert_called_once()
-        runner.stats.format_report.assert_called_once()
+        mock_stats.finish.assert_called_once()
+        mock_stats.format_report.assert_called_once()
         await runner.close()
 
 

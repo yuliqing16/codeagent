@@ -12,7 +12,7 @@ from codeflow.bootstrap import build_runtime
 from codeflow.collaboration import CollaborationMode
 from codeflow.commands.setup import build_builtin_command_registry
 from codeflow.commands.service import CommandService
-from codeflow.stats import SessionStats
+from codeflow.stats import get_stats
 
 
 @dataclass(eq=True)
@@ -28,7 +28,6 @@ class HeadlessRunner:
     
     def __init__(self, debug: bool = False):
         self.debug = debug
-        self.stats = SessionStats()
         self.settings = load_settings()
         runtime = build_runtime(
             settings=self.settings,
@@ -94,7 +93,7 @@ class HeadlessRunner:
         sys.stdout.flush()
         
         # Record stats
-        self.stats.record_tool_call(
+        get_stats().record_tool_call(
             name=name,
             call_id=call_id,
             elapsed_ms=elapsed_ms,
@@ -308,8 +307,9 @@ class HeadlessRunner:
             return await self._run_agent_message(message)
         finally:
             # Output summary report
-            self.stats.finish()
-            report = self.stats.format_report()
+            stats = get_stats()
+            stats.finish()
+            report = stats.format_report()
             print(report, file=sys.stderr)
     
     async def close(self):
