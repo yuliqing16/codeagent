@@ -38,6 +38,7 @@ from codeflow.commands.service import CommandService
 from codeflow import debug as debug_module
 from codeflow.stats import get_stats
 from codeflow.project_context import load_project_docs_into_context
+from codeflow.input_history import InputHistoryStore
 
 
 class CodeFlowApp(App):
@@ -170,13 +171,16 @@ class CodeFlowApp(App):
     
     NARROW_SCREEN_THRESHOLD = 80
     
-    def __init__(self, debug: bool = False):
+    def __init__(self, debug: bool = False, continue_last: bool = False):
         super().__init__()
         self._debug_mode = debug
+        self._continue_last = continue_last
         self._narrow_mode = False
         self.collaboration_mode = CollaborationMode.BUILD
         self.settings = load_settings()
         self.session_manager = SessionManager()
+        self.session_manager.set_default_cwd(str(Path.cwd()))
+        self._history_store = InputHistoryStore.get_store()
         self._tool_call_widgets: dict[str, ToolCallWidget] = {}
         self._pending_user_question_future: asyncio.Future[str | list[str]] | None = None
         self._on_user_question = self._handle_user_question
@@ -298,7 +302,7 @@ class CodeFlowApp(App):
             last_modified = 0.0
         self.agent.context.add_file(str(path), content, last_modified)
         if not self.session_manager.get_current_session():
-            self.session_manager.create_session(model=self.model_client.current_model)
+            self.session_manager.create_session(model=self.model_client.current_model, cwd=str(Path.cwd()))
         self.session_manager.add_file(str(path), content, last_modified)
         self.show_file_preview(str(path), content)
     
@@ -314,7 +318,7 @@ class CodeFlowApp(App):
     def _on_context_compressed(self, summary: str):
         """Persist compression summary in the active session."""
         if not self.session_manager.get_current_session():
-            self.session_manager.create_session(model=self.model_client.current_model or "")
+            self.session_manager.create_session(model=self.model_client.current_model or "", cwd=str(Path.cwd()))
         detailed_summary = self.agent.context.conversation_layer.detailed_summary or ""
         self.session_manager.set_summary(summary, detailed_summary)
         self.session_manager.save_session()
@@ -370,7 +374,7 @@ class CodeFlowApp(App):
             yield ChatWidget(id="chat-panel", classes="main-stage")
             yield ProgressPanel(id="progress-panel", classes="activity-panel-hidden")
             yield AgentSidebarWidget(id="preview-panel", classes="side-panel preview-sidebar")
-        yield InputContainer(self.command_registry, id="input-container")
+        yield InputContainer(self.command_registry, history_store=self._history_store, id="input-container")
     
     def on_mount(self):
         """Initialize layout based on screen size"""
@@ -386,6 +390,10 @@ class CodeFlowApp(App):
         self._refresh_sidebar()
         self.call_after_refresh(self._focus_input)
 
+        # If -c was passed, restore the last session for this directory
+        if self._continue_last:
+            self.call_after_refresh(self._restore_last_session)
+
     def _focus_input(self):
         """Keep the main chat input ready for direct typing."""
         try:
@@ -397,6 +405,24 @@ class CodeFlowApp(App):
             self.query_one(UserInput).focus()
         except Exception:
             pass
+
+    async def _restore_last_session(self):
+        """Restore the last conversation session for the current working directory.
+
+        Triggered by ``-c`` / ``--continue-last``.
+        """
+        self._continue_last = False  # Only fire once
+        cwd = str(Path.cwd())
+        session_id = self.session_manager.find_last_session_for_cwd(cwd)
+        if not session_id:
+            self.notify("No previous session found for this directory")
+            return
+        if self.resume_session(session_id):
+            session = self.session_manager.get_current_session()
+            title = getattr(session, "title", "") or session_id
+            self.notify(f"Resumed session: {title}")
+        else:
+            self.notify(f"Failed to resume session {session_id}")
     
     async def on_event(self, event):
         """Handle events, suppressing NoScreen errors during shutdown."""
@@ -615,7 +641,7 @@ class CodeFlowApp(App):
         # Save current session and start new one
         if self.session_manager.get_current_session():
             self.session_manager.save_session()
-        self.session_manager.create_session(model=self.model_client.current_model)
+        self.session_manager.create_session(model=self.model_client.current_model, cwd=str(Path.cwd()))
         
         self.notify("Context cleared, new session started")
         self._refresh_sidebar()
@@ -700,7 +726,7 @@ class CodeFlowApp(App):
         
         # Ensure session exists
         if not self.session_manager.get_current_session():
-            self.session_manager.create_session(model=self.model_client.current_model)
+            self.session_manager.create_session(model=self.model_client.current_model, cwd=str(Path.cwd()))
         
         chat.add_message("user", user_text)
         self.session_manager.add_message("user", user_text)
@@ -1036,7 +1062,7 @@ class CodeFlowApp(App):
         # Show the command in chat
         chat.add_message("user", f"!{command}")
         if self.session_manager.get_current_session() is None:
-            self.session_manager.create_session(model=self.model_client.current_model or "")
+            self.session_manager.create_session(model=self.model_client.current_model or "", cwd=str(Path.cwd()))
         self.session_manager.add_message("user", f"!{command}", kind="shell")
         
         # Execute the shell command
@@ -1300,6 +1326,9 @@ class CodeFlowApp(App):
 
     async def on_unmount(self):
         await self._cleanup()
+        # Persist input history to disk on exit
+        if self._history_store is not None:
+            self._history_store.flush_all()
 
     def exit(self, result=None):
         """Exit the application with summary report"""

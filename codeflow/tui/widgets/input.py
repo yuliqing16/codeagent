@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Optional
 
 from textual.css.query import NoMatches
 from textual.events import Key
@@ -11,6 +12,7 @@ from textual.reactive import reactive
 from textual.widgets import Input, Static
 
 from codeflow.collaboration import CollaborationMode
+from codeflow.input_history import InputHistoryStore
 from codeflow.tui.widgets.status_bar import StatusBarWidget
 
 
@@ -64,12 +66,19 @@ class UserInput(Input):
 
     current_mode: InputMode = reactive(InputMode.PROMPT)
     
-    def __init__(self, **kwargs):
+    def __init__(self, history_store: Optional[InputHistoryStore] = None, **kwargs):
         super().__init__(**kwargs)
         self.add_class("prompt-mode")
         self.show_footer = True
         self._ignored_input_changed_events = 0
-        self._history: dict[InputMode, list[str]] = {mode: [] for mode in InputMode}
+        self._history_store = history_store
+        # Initialize history from persistent store if available
+        if history_store is not None:
+            self._history: dict[InputMode, list[str]] = {
+                mode: history_store.get(mode.value) for mode in InputMode
+            }
+        else:
+            self._history: dict[InputMode, list[str]] = {mode: [] for mode in InputMode}
         self._history_navigation_mode: InputMode | None = None
         self._history_navigation_index: int | None = None
         self._history_draft = ""
@@ -188,7 +197,18 @@ class UserInput(Input):
         if not normalized_text:
             return
 
-        self._history[self.current_mode].append(normalized_text)
+        # Avoid duplicate consecutive entries
+        entries = self._history[self.current_mode]
+        if entries and entries[-1] == normalized_text:
+            self._clear_history_navigation()
+            return
+
+        entries.append(normalized_text)
+
+        # Persist to global history store
+        if self._history_store is not None:
+            self._history_store.record(self.current_mode.value, normalized_text)
+
         self._clear_history_navigation()
 
     def _apply_history_value(self, value: str):
@@ -626,9 +646,10 @@ class InputContainer(Vertical):
     }
     """
 
-    def __init__(self, command_registry, **kwargs):
+    def __init__(self, command_registry, history_store: Optional[InputHistoryStore] = None, **kwargs):
         super().__init__(**kwargs)
         self.command_registry = command_registry
+        self._history_store = history_store
         self._prefix_widget: Static | None = None
         self._input_widget: UserInput | None = None
         self._mode_hint_widget: Static | None = None
@@ -640,7 +661,7 @@ class InputContainer(Vertical):
         yield StatusBarWidget(id="status-bar")
         yield CommandCompleter(self.command_registry, id="command-completer")
         with Horizontal(classes="input-row"):
-            self._input_widget = UserInput(placeholder="")
+            self._input_widget = UserInput(history_store=self._history_store, placeholder="")
             self._prefix_widget = Static(self._input_widget.get_prefix(), classes="input-prefix")
             yield self._prefix_widget
             yield self._input_widget

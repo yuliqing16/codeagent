@@ -41,6 +41,11 @@ def parse_args():
         help="Run in headless mode with the given message (non-interactive)"
     )
     parser.add_argument(
+        "-c", "--continue-last",
+        action="store_true",
+        help="Continue the last conversation in the current directory (TUI mode)"
+    )
+    parser.add_argument(
         "-t", "--tty",
         action="store_true",
         help="Run in interactive headless REPL mode (no TUI)"
@@ -88,7 +93,7 @@ def main():
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
 
-    app = CodeFlowApp(debug=debug_enabled)
+    app = CodeFlowApp(debug=debug_enabled, continue_last=args.continue_last)
     app.run()
 
 

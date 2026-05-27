@@ -247,3 +247,116 @@ def test_restore_to_context_skips_shell_events():
 
     assert count == 2
     assert [message.content for message in context.conversation_layer.messages] == ["Hello", "Hi"]
+
+
+class TestSessionCwd:
+    """Tests for the cwd field on Session and related lookups."""
+
+    def test_create_session_with_cwd(self):
+        manager = SessionManager()
+        session = manager.create_session(model="test", cwd="/home/user/project")
+        assert session.cwd == "/home/user/project"
+
+    def test_create_session_default_cwd(self):
+        manager = SessionManager()
+        session = manager.create_session(model="test")
+        assert session.cwd == ""
+
+    def test_set_default_cwd(self):
+        manager = SessionManager()
+        manager.set_default_cwd("/home/user/project")
+        session = manager.create_session(model="test")
+        assert session.cwd == "/home/user/project"
+
+    def test_explicit_cwd_overrides_default(self):
+        manager = SessionManager()
+        manager.set_default_cwd("/default")
+        session = manager.create_session(model="test", cwd="/explicit")
+        assert session.cwd == "/explicit"
+
+    def test_save_and_load_preserves_cwd(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = SessionManager()
+            manager.history_dir = Path(tmpdir)
+
+            session = manager.create_session(model="test", cwd="/home/user/project")
+            manager.add_message("user", "Hello")
+            manager.save_session()
+
+            loaded = manager.load_session(session.id)
+            assert loaded is not None
+            assert loaded.cwd == "/home/user/project"
+
+    def test_find_last_session_for_cwd(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = SessionManager()
+            manager.history_dir = Path(tmpdir)
+
+            # Create sessions for different directories
+            s1 = manager.create_session(model="test", cwd="/project-a")
+            manager.add_message("user", "Project A message")
+            manager.save_session()
+
+            s2 = manager.create_session(model="test", cwd="/project-b")
+            manager.add_message("user", "Project B message")
+            manager.save_session()
+
+            # Find the last session for project-a
+            found_id = manager.find_last_session_for_cwd("/project-a")
+            assert found_id == s1.id
+
+            # Find the last session for project-b
+            found_id = manager.find_last_session_for_cwd("/project-b")
+            assert found_id == s2.id
+
+    def test_find_last_session_returns_most_recent(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = SessionManager()
+            manager.history_dir = Path(tmpdir)
+
+            # Create two sessions for the same cwd
+            s1 = manager.create_session(model="test", cwd="/project")
+            manager.add_message("user", "First message")
+            manager.save_session()
+
+            s2 = manager.create_session(model="test", cwd="/project")
+            manager.add_message("user", "Second message")
+            manager.save_session()
+
+            # Should find the most recently updated one
+            found_id = manager.find_last_session_for_cwd("/project")
+            assert found_id == s2.id
+
+    def test_find_last_session_returns_none_for_unknown_cwd(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = SessionManager()
+            manager.history_dir = Path(tmpdir)
+
+            manager.create_session(model="test", cwd="/project-a")
+            manager.save_session()
+
+            assert manager.find_last_session_for_cwd("/project-z") is None
+
+    def test_find_last_session_ignores_empty_cwd(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = SessionManager()
+            manager.history_dir = Path(tmpdir)
+
+            # Session without cwd
+            manager.create_session(model="test")
+            manager.save_session()
+
+            assert manager.find_last_session_for_cwd("/any-dir") is None
+
+    def test_list_sessions_includes_cwd(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            manager = SessionManager()
+            manager.history_dir = Path(tmpdir)
+
+            manager.create_session(model="test", cwd="/my-project")
+            manager.add_message("user", "Hello")
+            manager.save_session()
+
+            sessions = manager.list_sessions()
+            assert len(sessions) == 1
+            assert sessions[0]["cwd"] == "/my-project"

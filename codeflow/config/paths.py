@@ -27,3 +27,8 @@ def get_skills_dir(global_scope: bool = True) -> Path:
     """Get skills directory"""
     base = get_global_config_dir() if global_scope else get_project_config_dir()
     return base / "skills"
+
+
+def get_input_history_dir() -> Path:
+    """Get input history directory (~/.codeflow/history/)"""
+    return get_global_config_dir() / "history"

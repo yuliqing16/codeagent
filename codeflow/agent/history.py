@@ -41,6 +41,7 @@ class Session:
     title: str = ""
     summary: str = ""
     detailed_summary: str = ""
+    cwd: str = ""
 
 
 class SessionManager:
@@ -52,6 +53,7 @@ class SessionManager:
         self.max_sessions = max_sessions
         self._current_session: Optional[Session] = None
         self._lock = threading.Lock()
+        self._default_cwd: str = ""
     
     def _validate_session_id(self, session_id: str) -> bool:
         if not session_id:
@@ -61,10 +63,15 @@ class SessionManager:
                 return False
         return True
 
-    def create_session(self, model: str = "") -> Session:
+    def set_default_cwd(self, cwd: str):
+        """Set the default working directory used when create_session is called without cwd."""
+        self._default_cwd = cwd
+
+    def create_session(self, model: str = "", cwd: str = "") -> Session:
         """Create a new session"""
         now = datetime.now().isoformat()
         session_id = now.replace(":", "-").replace(".", "-")
+        effective_cwd = cwd or self._default_cwd
         
         self._current_session = Session(
             id=session_id,
@@ -74,6 +81,7 @@ class SessionManager:
             files=[],
             model=model,
             title="",
+            cwd=effective_cwd,
         )
         return self._current_session
     
@@ -143,6 +151,7 @@ class SessionManager:
                 title=data.get("title", ""),
                 summary=data.get("summary", ""),
                 detailed_summary=data.get("detailed_summary", ""),
+                cwd=data.get("cwd", ""),
             )
             self._current_session = session
             return session
@@ -155,9 +164,14 @@ class SessionManager:
         """List all saved sessions (metadata only)"""
         sessions = []
         for filepath in sorted(self.history_dir.glob("*.json"), reverse=True):
+            # Skip non-session files (e.g. input_prompt.json from input history)
+            if filepath.name.startswith("input_"):
+                continue
             try:
                 with open(filepath) as f:
                     data = json.load(f)
+                if not isinstance(data, dict):
+                    continue
                 sessions.append({
                     "id": data["id"],
                     "title": data.get("title", "Untitled"),
@@ -165,11 +179,39 @@ class SessionManager:
                     "updated_at": data["updated_at"],
                     "model": data.get("model", ""),
                     "message_count": len(data.get("messages", [])),
+                    "cwd": data.get("cwd", ""),
                 })
             except (json.JSONDecodeError, KeyError):
                 continue
         
         return sessions[:self.max_sessions]
+
+    def find_last_session_for_cwd(self, cwd: str) -> Optional[str]:
+        """Find the most recently updated session for the given working directory.
+
+        Returns the session ID or None if no session matches.
+        """
+        best_id: Optional[str] = None
+        best_updated: str = ""
+        for filepath in self.history_dir.glob("*.json"):
+            # Skip non-session files (e.g. input_prompt.json from input history)
+            if filepath.name.startswith("input_"):
+                continue
+            try:
+                with open(filepath) as f:
+                    data = json.load(f)
+            except (json.JSONDecodeError, OSError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            session_cwd = data.get("cwd", "")
+            if not session_cwd or session_cwd != cwd:
+                continue
+            updated = data.get("updated_at", "")
+            if updated > best_updated:
+                best_updated = updated
+                best_id = data.get("id")
+        return best_id
     
     def delete_session(self, session_id: str) -> bool:
         """Delete a session"""
