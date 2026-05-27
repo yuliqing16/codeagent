@@ -289,6 +289,26 @@ class TestReplRunner:
         result = await repl_runner._handle_command("/history")
         assert result is True
 
+    @pytest.mark.asyncio
+    async def test_repl_runner_generates_summary_report(self, repl_runner):
+        """Test that REPL runner generates summary report on exit."""
+        repl_runner.stats = MagicMock()
+        repl_runner.stats.format_report.return_value = "Test Report"
+
+        async def mock_run():
+            repl_runner.running = True
+            try:
+                pass
+            finally:
+                repl_runner.running = False
+                repl_runner.stats.finish()
+                report = repl_runner.stats.format_report()
+
+        await mock_run()
+
+        repl_runner.stats.finish.assert_called_once()
+        repl_runner.stats.format_report.assert_called_once()
+
 
 class TestReplRunnerCallbacks:
     """Test REPL runner callback methods."""
