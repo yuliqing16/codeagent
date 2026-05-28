@@ -10,7 +10,7 @@ from codeflow.model.client import OpenAIClient, StreamChunk
 from codeflow.tools.registry import ToolRegistry
 from codeflow.skills.base import Skill
 from codeflow.skills.loader import SkillLoader
-from codeflow.agent.subagent import SubAgent, SubAgentConfig
+from codeflow.agent.subagent import SubAgent, SubAgentConfig, SubAgentEvent
 from codeflow.project_context import load_project_docs_for_path
 from codeflow.agent.tool_execution import (
     aggregate_tool_call_chunks,
@@ -42,6 +42,7 @@ class Agent:
         on_tool_end: Optional[Callable[[str, str, float, str], None]] = None,
         skills: Optional[SkillLoader] = None,
         on_subagent: Optional[Callable[[str, str], None]] = None,
+        on_subagent_event: Optional[Callable[[SubAgentEvent], None]] = None,
         auto_compress: bool = True,
         on_context_compressed: Optional[Callable[[str], None]] = None,
         on_user_question: Optional[Callable] = None,
@@ -59,6 +60,7 @@ class Agent:
         self.skills = skills or SkillLoader()
         self.skills.load_all()
         self.on_subagent = on_subagent
+        self.on_subagent_event = on_subagent_event
         self._auto_compress = auto_compress
         self.on_context_compressed = on_context_compressed
         self.on_user_question = on_user_question
@@ -378,9 +380,17 @@ class Agent:
         return sub_context
 
     def _create_subagent_tool_registry(self, sub_context: ContextManager) -> ToolRegistry:
-        """Clone tool objects whose context loader must point at the subagent."""
+        """Clone tool objects whose context loader must point at the subagent.
+
+        The subagent does NOT receive the Agent tool (prevents nesting),
+        AskUserQuestion, or plan-mode toggle tools (those need the parent
+        TUI interaction layer).
+        """
+        _SUBAGENT_EXCLUDED_TOOLS = {"Agent", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode"}
         registry = ToolRegistry()
         for name in self.tools.list_names():
+            if name in _SUBAGENT_EXCLUDED_TOOLS:
+                continue
             tool = self.tools.get(name)
             if tool is None:
                 continue
@@ -421,6 +431,7 @@ class Agent:
             on_stream=self.on_stream if stream else None,
             on_tool_start=self.on_tool_start,
             on_tool_end=self.on_tool_end,
+            on_event=self.on_subagent_event,
             context=sub_context,
         )
         result = await subagent.run(input_text)

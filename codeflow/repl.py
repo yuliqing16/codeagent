@@ -53,6 +53,7 @@ class ReplRunner:
             on_stream=self._on_stream,
             on_tool_start=self._on_tool_start,
             on_tool_end=self._on_tool_end,
+            on_subagent_event=self._on_subagent_event,
             on_user_question=self._on_user_question,
         )
         self.model_client = runtime.model_client
@@ -214,6 +215,27 @@ class ReplRunner:
             elapsed_ms=elapsed_ms,
             is_error=is_error,
         )
+
+    def _on_subagent_event(self, event):
+        """Handle subagent events in REPL."""
+        from codeflow.agent.subagent import SubAgentEvent
+        if not isinstance(event, SubAgentEvent):
+            return
+        if event.event_type == "started":
+            desc = event.description[:50] if event.description else event.task_id
+            print(f"  {C.MAGENTA}🤖 SubAgent [{desc}]: started{C.RESET}", flush=True)
+        elif event.event_type == "tool_start":
+            name = event.data.get("name", "")
+            target = event.data.get("target", "")
+            target_part = f" {target[:40]}" if target else ""
+            print(f"  {C.GRAY}  ▸ {name}{target_part}{C.RESET}", flush=True)
+        elif event.event_type == "completed":
+            desc = event.description[:50] if event.description else event.task_id
+            print(f"  {C.GREEN}✓ SubAgent [{desc}]: completed{C.RESET}", flush=True)
+        elif event.event_type in ("error", "timeout"):
+            desc = event.description[:50] if event.description else event.task_id
+            err = event.data.get("error", "")
+            print(f"  {C.RED}✗ SubAgent [{desc}]: {err}{C.RESET}", flush=True)
 
     def _format_args(self, args: dict) -> str:
         """Format args for display."""

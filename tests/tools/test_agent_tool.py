@@ -23,7 +23,7 @@ async def test_agent_tool_runs_subagent():
     mock_agent.run_subagent_task = AsyncMock(return_value="SubAgent result\ncompleted")
 
     tool = AgentTool(mock_agent)
-    result = await tool.execute(task="do something")
+    result = await tool.execute(description="do something", prompt="do something")
 
     assert "SubAgent result" in result
     assert "completed" in result
@@ -36,7 +36,7 @@ async def test_agent_tool_timeout_returns_error():
     mock_agent.run_subagent_task = AsyncMock(return_value="SubAgent failed: Timeout")
 
     tool = AgentTool(mock_agent)
-    result = await tool.execute(task="do something", timeout=0)
+    result = await tool.execute(description="do something", prompt="do something", timeout=0)
 
     lowered = result.lower()
     assert "error" in lowered or "timeout" in lowered or "failed" in lowered
@@ -50,7 +50,7 @@ async def test_agent_tool_custom_system_prompt():
 
     tool = AgentTool(mock_agent)
 
-    await tool.execute(task="test task", system_prompt="You are a specialist tester.")
+    await tool.execute(description="test task", prompt="test task", system_prompt="You are a specialist tester.")
 
     config = mock_agent.run_subagent_task.await_args.kwargs["config"]
     assert "specialist tester" in config.system_prompt
@@ -62,8 +62,11 @@ def test_agent_tool_openai_spec():
     spec = tool.to_openai_spec()
 
     assert spec["function"]["name"] == "Agent"
-    assert "task" in spec["function"]["parameters"]["required"]
+    required = spec["function"]["parameters"]["required"]
+    assert "description" in required
+    assert "prompt" in required
     assert "allow_writes" in spec["function"]["parameters"]["properties"]
+    assert "subagent_type" in spec["function"]["parameters"]["properties"]
 
 
 @pytest.mark.asyncio
@@ -77,7 +80,7 @@ async def test_agent_tool_defaults_subagent_to_read_only_tools():
         mutates_files=name == "Write",
     )
 
-    await AgentTool(mock_agent).execute(task="inspect")
+    await AgentTool(mock_agent).execute(description="inspect", prompt="inspect")
 
     config = mock_agent.run_subagent_task.await_args.kwargs["config"]
     assert "Write" not in config.tools
@@ -95,7 +98,8 @@ async def test_agent_tool_filters_explicit_tools_without_write_permission():
     )
 
     await AgentTool(mock_agent).execute(
-        task="inspect",
+        description="inspect",
+        prompt="inspect",
         tools=["Read", "Write", "Bash", "Verify", "missing"],
     )
 
@@ -114,13 +118,60 @@ async def test_agent_tool_keeps_explicit_write_tools_when_write_permission_enabl
     )
 
     await AgentTool(mock_agent).execute(
-        task="inspect",
+        description="inspect",
+        prompt="inspect",
         tools=["Read", "Write", "Bash"],
         allow_writes=True,
     )
 
     config = mock_agent.run_subagent_task.await_args.kwargs["config"]
     assert set(config.tools) == {"Read", "Write", "Bash"}
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_explore_type_uses_read_only_tools():
+    mock_agent = MagicMock()
+    mock_agent.run_subagent_task = AsyncMock(return_value="done")
+    mock_agent.tools.list_names.return_value = ["Read", "Write", "Grep", "Glob", "LS", "Bash"]
+    mock_agent.tools.get.side_effect = lambda name: _tool_stub(
+        read_only=name in {"Read", "Grep", "Glob", "LS"},
+        runs_process=name == "Bash",
+        mutates_files=name == "Write",
+    )
+
+    await AgentTool(mock_agent).execute(
+        description="explore codebase",
+        prompt="Find all Python files in the project",
+        subagent_type="explore",
+    )
+
+    config = mock_agent.run_subagent_task.await_args.kwargs["config"]
+    assert "Write" not in config.tools
+    assert "Grep" in config.tools
+    assert "Read" in config.tools
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_plan_type_uses_planning_tools():
+    mock_agent = MagicMock()
+    mock_agent.run_subagent_task = AsyncMock(return_value="done")
+    mock_agent.tools.list_names.return_value = ["Read", "Write", "Grep", "Glob", "LS", "Bash"]
+    mock_agent.tools.get.side_effect = lambda name: _tool_stub(
+        read_only=name in {"Read", "Grep", "Glob", "LS"},
+        runs_process=name == "Bash",
+        mutates_files=name == "Write",
+    )
+
+    await AgentTool(mock_agent).execute(
+        description="plan implementation",
+        prompt="Design the API for user management",
+        subagent_type="plan",
+    )
+
+    config = mock_agent.run_subagent_task.await_args.kwargs["config"]
+    assert "Write" not in config.tools
+    assert "Bash" not in config.tools
+    assert "Grep" in config.tools
 
 
 @pytest.mark.asyncio
@@ -172,7 +223,7 @@ async def test_agent_tool_loads_nested_project_docs_into_subagent_context_only(t
     original_sub_init = sa_mod.SubAgent.__init__
     sa_mod.SubAgent.__init__ = _patched_init
     try:
-        result = await AgentTool(runtime.agent).execute(task="Inspect file")
+        result = await AgentTool(runtime.agent).execute(description="Inspect file", prompt="Inspect file")
     finally:
         sa_mod.SubAgent.__init__ = original_sub_init
         runtime.model_client.stream = original_stream

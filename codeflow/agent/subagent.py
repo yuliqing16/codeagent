@@ -11,15 +11,73 @@ from codeflow.agent.tool_execution import (
     run_tool_batch,
     run_tool,
 )
+from codeflow import debug
 
+
+# ── Subagent type definitions (Codex-style) ──────────────────────────
+
+EXPLORE_TOOLS = ["Glob", "Grep", "Read", "LS", "Bash"]
+
+PLAN_TOOLS = ["Glob", "Grep", "Read", "LS"]
+
+GENERAL_PURPOSE_SYSTEM_PROMPT = (
+    "You are a focused coding assistant running as an isolated subagent. "
+    "Complete the assigned task with MINIMAL tool calls. "
+    "Stop as soon as you have enough information to answer. "
+    "Do NOT over-explore or read unnecessary files. "
+    "Return a clear, concise summary of what you found."
+)
+
+EXPLORE_SYSTEM_PROMPT = (
+    "You are a fast agent specialized for exploring codebases. "
+    "Search for files, patterns, and code structures efficiently. "
+    "Use the FEWEST possible tool calls to find what is needed. "
+    "Stop as soon as you have the answer. "
+    "Do NOT write or modify any files. "
+    "Do NOT read entire files when a Grep or Glob suffices. "
+    "Report back concisely."
+)
+
+PLAN_SYSTEM_PROMPT = (
+    "You are a software architect agent for designing implementation plans. "
+    "Analyze the codebase and design clear implementation steps. "
+    "Use the FEWEST possible tool calls to understand the relevant code. "
+    "Stop as soon as you have enough context. "
+    "Do NOT write or modify any files. "
+    "Do NOT read files that are not directly relevant. "
+    "Return a structured implementation plan."
+)
+
+SUBAGENT_TYPES: dict[str, dict[str, Any]] = {
+    "general-purpose": {
+        "system_prompt": GENERAL_PURPOSE_SYSTEM_PROMPT,
+        "tools": None,
+        "allow_writes": True,
+    },
+    "explore": {
+        "system_prompt": EXPLORE_SYSTEM_PROMPT,
+        "tools": EXPLORE_TOOLS,
+        "allow_writes": False,
+    },
+    "plan": {
+        "system_prompt": PLAN_SYSTEM_PROMPT,
+        "tools": PLAN_TOOLS,
+        "allow_writes": False,
+    },
+}
+
+
+# ── Data classes ──────────────────────────────────────────────────────
 
 @dataclass
 class SubAgentConfig:
     """Configuration for a subagent"""
     system_prompt: str
     tools: Optional[list[str]] = None  # None = all tools
-    max_turns: int = 10
-    timeout: int = 300
+    max_turns: int = 5
+    timeout: int = 120
+    description: str = ""
+    subagent_type: str = "general-purpose"
 
 
 @dataclass
@@ -37,7 +95,25 @@ class SubAgentResult:
     content: str
     success: bool
     error: Optional[str] = None
+    description: str = ""
+    subagent_type: str = "general-purpose"
+    tool_calls_count: int = 0
+    turns_used: int = 0
+    files_read: list[str] = field(default_factory=list)
+    files_changed: list[str] = field(default_factory=list)
 
+
+@dataclass
+class SubAgentEvent:
+    """Real-time event from a running subagent"""
+    task_id: str
+    event_type: str  # "started", "turn", "tool_start", "tool_end", "streaming", "completed", "error", "timeout"
+    data: dict = field(default_factory=dict)
+    description: str = ""
+    subagent_type: str = "general-purpose"
+
+
+# ── SubAgent ──────────────────────────────────────────────────────────
 
 class SubAgent:
     """A child agent for delegated tasks"""
@@ -52,6 +128,7 @@ class SubAgent:
         on_stream: Optional[Callable[[str], None]] = None,
         on_tool_start: Optional[Callable[[str, dict, str], None]] = None,
         on_tool_end: Optional[Callable[[str, str, float, str], None]] = None,
+        on_event: Optional[Callable[[SubAgentEvent], None]] = None,
         context: Optional[ContextManager] = None,
     ):
         self.task_id = task_id
@@ -62,14 +139,42 @@ class SubAgent:
         self.on_stream = on_stream
         self.on_tool_start = on_tool_start
         self.on_tool_end = on_tool_end
+        self.on_event = on_event
         self.context = context or ContextManager()
         self.context.system_layer.set_prompt(config.system_prompt)
         self._status = "pending"
+        self._cancelled = False
+        self._tool_calls_count = 0
+        self._turns_used = 0
+        self._files_read: list[str] = []
+        self._files_changed: list[str] = []
 
     @property
     def status(self) -> str:
         return self._status
     
+    def cancel(self):
+        """Cancel the subagent execution."""
+        self._cancelled = True
+        self._status = "cancelled"
+        self._emit_event("cancelled")
+
+    def _emit_event(self, event_type: str, data: dict | None = None):
+        """Emit a real-time event to the UI layer."""
+        if self.on_event is None:
+            return
+        event = SubAgentEvent(
+            task_id=self.task_id,
+            event_type=event_type,
+            data=data or {},
+            description=self.config.description,
+            subagent_type=self.config.subagent_type,
+        )
+        try:
+            self.on_event(event)
+        except Exception as exc:
+            debug.log_error(exc, "SubAgent on_event callback error")
+
     def create_bridge_summary(self) -> str:
         """Create a compact summary of subagent work for parent context.
 
@@ -83,7 +188,6 @@ class SubAgent:
         if not messages:
             return f"SubAgent [{self.task_id}]: no activity"
 
-        # Collect tool usage stats
         tool_counts: dict[str, int] = {}
         files_changed: list[str] = []
         final_answer = ""
@@ -92,16 +196,16 @@ class SubAgent:
             if msg.role == "assistant" and msg.tool_calls:
                 for tc in msg.tool_calls:
                     tool_counts[tc.name] = tool_counts.get(tc.name, 0) + 1
-            # Track file changes from facts
             if msg.role == "assistant" and msg.content and not msg.tool_calls:
                 final_answer = msg.content
 
-        # Read session facts for file changes (more reliable than parsing)
         for (cat, key), value in self.context.session_facts.items():
             if cat == "file" and "changed" in value:
                 files_changed.append(key)
 
         parts = [f"SubAgent [{self.task_id}]:"]
+        if self.config.description:
+            parts[0] = f"SubAgent [{self.task_id}] '{self.config.description}':"
         if tool_counts:
             tool_summary = ", ".join(
                 f"{name}" + (f"×{count}" if count > 1 else "")
@@ -109,11 +213,9 @@ class SubAgent:
             )
             parts.append(f"tools: {tool_summary}")
         if files_changed:
-            # Deduplicate and sort
             unique_files = sorted(set(files_changed))
             parts.append(f"files: {', '.join(unique_files)}")
         if final_answer:
-            # Truncate to 300 chars to keep bridge compact
             truncated = final_answer[:300]
             if len(final_answer) > 300:
                 truncated += "..."
@@ -126,7 +228,6 @@ class SubAgent:
         if self.config.tools is None:
             return self.tool_registry.to_openai_tools()
         
-        # Filter tools by allowed names
         filtered_tools = []
         for name in self.config.tools:
             tool = self.tool_registry.get(name)
@@ -137,6 +238,7 @@ class SubAgent:
     async def run(self, input_text: str) -> SubAgentResult:
         """Execute the subagent task"""
         self._status = "running"
+        self._emit_event("started")
         if self.on_progress:
             self.on_progress(self.task_id, "started")
 
@@ -144,31 +246,61 @@ class SubAgent:
             return await asyncio.wait_for(self._run_internal(input_text), timeout=self.config.timeout)
         except asyncio.TimeoutError:
             self._status = "timeout"
+            self._emit_event("timeout", {"timeout": self.config.timeout})
             return SubAgentResult(
                 task_id=self.task_id,
                 content="",
                 success=False,
-                error="Timeout"
+                error="Timeout",
+                description=self.config.description,
+                subagent_type=self.config.subagent_type,
+                tool_calls_count=self._tool_calls_count,
+                turns_used=self._turns_used,
+                files_read=list(self._files_read),
+                files_changed=list(self._files_changed),
             )
         except Exception as e:
             self._status = "error"
+            self._emit_event("error", {"error": str(e)})
             return SubAgentResult(
                 task_id=self.task_id,
                 content="",
                 success=False,
-                error=str(e)
+                error=str(e),
+                description=self.config.description,
+                subagent_type=self.config.subagent_type,
+                tool_calls_count=self._tool_calls_count,
+                turns_used=self._turns_used,
+                files_read=list(self._files_read),
+                files_changed=list(self._files_changed),
             )
 
     async def _run_internal(self, input_text: str) -> SubAgentResult:
         self.context.add_message("user", input_text)
 
-        for _turn in range(self.config.max_turns):
-            # Auto-compress so long subagent runs don't blow the context window.
+        for turn in range(self.config.max_turns):
+            if self._cancelled:
+                self._status = "cancelled"
+                return SubAgentResult(
+                    task_id=self.task_id,
+                    content="",
+                    success=False,
+                    error="Cancelled",
+                    description=self.config.description,
+                    subagent_type=self.config.subagent_type,
+                    tool_calls_count=self._tool_calls_count,
+                    turns_used=self._turns_used,
+                    files_read=list(self._files_read),
+                    files_changed=list(self._files_changed),
+                )
+
+            self._turns_used = turn + 1
+            self._emit_event("turn", {"turn": turn + 1})
+
             try:
                 if self.context.should_compress():
                     await self.context.auto_compress(self.model_client)
-            except Exception as exc:  # pragma: no cover
-                from codeflow import debug
+            except Exception as exc:
                 debug.log_error(exc, "SubAgent auto-compress failed")
 
             messages = self.context.build_messages()
@@ -180,6 +312,21 @@ class SubAgent:
             is_tool_turn = False
 
             async for chunk in self.model_client.stream(messages, tools=tools):
+                if self._cancelled:
+                    self._status = "cancelled"
+                    return SubAgentResult(
+                        task_id=self.task_id,
+                        content=full_content,
+                        success=False,
+                        error="Cancelled",
+                        description=self.config.description,
+                        subagent_type=self.config.subagent_type,
+                        tool_calls_count=self._tool_calls_count,
+                        turns_used=self._turns_used,
+                        files_read=list(self._files_read),
+                        files_changed=list(self._files_changed),
+                    )
+
                 if chunk.reasoning_content:
                     full_reasoning += chunk.reasoning_content
 
@@ -195,6 +342,24 @@ class SubAgent:
 
                 if chunk.finish_reason == "tool_calls":
                     is_tool_turn = True
+
+            # Check cancellation after stream loop finishes (e.g. when the
+            # generator returned without yielding any chunks because it was
+            # sleeping when cancel() was called).
+            if self._cancelled:
+                self._status = "cancelled"
+                return SubAgentResult(
+                    task_id=self.task_id,
+                    content=full_content,
+                    success=False,
+                    error="Cancelled",
+                    description=self.config.description,
+                    subagent_type=self.config.subagent_type,
+                    tool_calls_count=self._tool_calls_count,
+                    turns_used=self._turns_used,
+                    files_read=list(self._files_read),
+                    files_changed=list(self._files_changed),
+                )
 
             ordered_tool_calls = aggregate_tool_call_chunks(chunk_tool_calls_collected)
 
@@ -218,11 +383,14 @@ class SubAgent:
                     else None
                 )
 
+                self._tool_calls_count += len(ordered_tool_calls)
+
                 results = await self._execute_tool_batch(
                     ordered_tool_calls,
                     allowed_tools=allowed,
                 )
                 for tc, result in zip(ordered_tool_calls, results):
+                    self._track_tool_fact(tc, result)
                     self.context.add_message(role="tool", content=result, tool_call_id=tc["id"])
                 continue
 
@@ -234,10 +402,47 @@ class SubAgent:
                 )
 
             self._status = "completed"
-            return SubAgentResult(task_id=self.task_id, content=full_content, success=True)
+            self._emit_event("completed", {"content_length": len(full_content)})
+            return SubAgentResult(
+                task_id=self.task_id,
+                content=full_content,
+                success=True,
+                description=self.config.description,
+                subagent_type=self.config.subagent_type,
+                tool_calls_count=self._tool_calls_count,
+                turns_used=self._turns_used,
+                files_read=list(self._files_read),
+                files_changed=list(self._files_changed),
+            )
 
         self._status = "max_turns_reached"
-        return SubAgentResult(task_id=self.task_id, content="", success=False, error="Max turns reached")
+        self._emit_event("error", {"error": "Max turns reached"})
+        return SubAgentResult(
+            task_id=self.task_id,
+            content="",
+            success=False,
+            error="Max turns reached",
+            description=self.config.description,
+            subagent_type=self.config.subagent_type,
+            tool_calls_count=self._tool_calls_count,
+            turns_used=self._turns_used,
+            files_read=list(self._files_read),
+            files_changed=list(self._files_changed),
+        )
+
+    def _track_tool_fact(self, tool_call: dict, result: str) -> None:
+        """Track which files were read/changed by this subagent."""
+        from codeflow.agent.tool_execution import parse_tool_arguments
+        name = tool_call.get("name") or ""
+        args, _ = parse_tool_arguments(name, tool_call.get("arguments"))
+        if not isinstance(args, dict):
+            return
+
+        file_path = args.get("file_path") or args.get("path") or args.get("pattern")
+        if name in ("Read", "Glob", "Grep", "LS") and file_path:
+            self._files_read.append(str(file_path))
+        elif name in ("Write", "Edit", "MultiEdit", "PatchApply", "RevertOwnChanges") and file_path:
+            self._files_changed.append(str(file_path))
     
     async def _execute_tool(
         self,
@@ -245,9 +450,22 @@ class SubAgent:
         allowed_tools: Optional[set[str]] = None,
     ) -> str:
         """Execute a tool call via the shared helper (kept for back-compat)."""
+        name = tool_call.get("name") or ""
+        args_str = tool_call.get("arguments", "{}")
+        call_id = tool_call.get("id") or ""
+
+        from codeflow.agent.tool_execution import parse_tool_arguments
+        args, _ = parse_tool_arguments(name, args_str)
+
+        self._emit_event("tool_start", {
+            "name": name,
+            "call_id": call_id,
+            "target": self._extract_target(args) if isinstance(args, dict) else "",
+        })
+
         if allowed_tools is None and self.config.tools is not None:
             allowed_tools = set(self.config.tools)
-        return await run_tool(
+        result = await run_tool(
             tool_call=tool_call,
             tool_registry=self.tool_registry,
             allowed_tools=allowed_tools,
@@ -255,6 +473,23 @@ class SubAgent:
             on_tool_end=self.on_tool_end,
             default_timeout_ms=300_000,
         )
+
+        is_error = result.lower().startswith("error")
+        self._emit_event("tool_end", {
+            "name": name,
+            "call_id": call_id,
+            "is_error": is_error,
+            "result_length": len(result),
+        })
+
+        return result
+
+    @staticmethod
+    def _extract_target(args: dict) -> str:
+        for key in ("file_path", "path", "command", "pattern", "query", "url", "glob"):
+            if key in args and args[key] not in (None, ""):
+                return str(args[key])[:80]
+        return ""
 
     async def _execute_tool_batch(
         self,
@@ -278,6 +513,8 @@ class SubAgent:
         )
 
 
+# ── SubAgentManager ───────────────────────────────────────────────────
+
 class SubAgentManager:
     """Manages multiple subagents for parallel execution"""
     
@@ -290,6 +527,7 @@ class SubAgentManager:
         on_stream: Optional[Callable[[str], None]] = None,
         on_tool_start: Optional[Callable[[str, dict, str], None]] = None,
         on_tool_end: Optional[Callable[[str, str, float, str], None]] = None,
+        on_event: Optional[Callable[[SubAgentEvent], None]] = None,
     ):
         self.model_client = model_client
         self.tool_registry = tool_registry
@@ -298,6 +536,7 @@ class SubAgentManager:
         self.on_stream = on_stream
         self.on_tool_start = on_tool_start
         self.on_tool_end = on_tool_end
+        self.on_event = on_event
         self.subagents: dict[str, SubAgent] = {}
         self._completed_statuses: dict[str, str] = {}
     
@@ -312,6 +551,7 @@ class SubAgentManager:
             on_stream=self.on_stream,
             on_tool_start=self.on_tool_start,
             on_tool_end=self.on_tool_end,
+            on_event=self.on_event,
         )
         self.subagents[task.id] = subagent
         return subagent
@@ -341,3 +581,12 @@ class SubAgentManager:
             **self._completed_statuses,
             **{task_id: sa.status for task_id, sa in self.subagents.items()},
         }
+
+    def cancel_all(self):
+        """Cancel all running subagents."""
+        for subagent in self.subagents.values():
+            subagent.cancel()
+
+    def get_active_subagents(self) -> dict[str, SubAgent]:
+        """Get currently running subagents."""
+        return {tid: sa for tid, sa in self.subagents.items() if sa.status == "running"}

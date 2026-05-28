@@ -97,6 +97,8 @@ class SidebarState:
     verification_elapsed_ms: float = 0.0
     skill_count: int = 0
     skills: list[SkillSummary] = field(default_factory=list)
+    active_subagents: int = 0
+    subagent_descriptions: list[str] = field(default_factory=list)
 
 
 def _format_tokens(tokens: int) -> str:
@@ -143,6 +145,8 @@ def build_sidebar_state(
     running_tools: list[str] | None = None,
     verification_status: VerificationStatus | None = None,
     baseline: BaselineTracker | None = None,
+    active_subagents: int = 0,
+    subagent_descriptions: list[str] | None = None,
 ) -> SidebarState:
     """Build a pure sidebar state snapshot from app runtime objects."""
     current_tokens = context.count_rendered_tokens()
@@ -233,6 +237,8 @@ def build_sidebar_state(
         ),
         skill_count=len(skill_summaries),
         skills=skill_summaries,
+        active_subagents=active_subagents,
+        subagent_descriptions=list(subagent_descriptions or []),
     )
 
 
@@ -426,6 +432,13 @@ class AgentSidebarWidget(VerticalScroll):
         if state.verification_command:
             text.append("Command     ", style="#8b9bb0")
             text.append(f"{state.verification_command[:42]}\n", style="#c9d6e6")
+
+        if state.active_subagents > 0:
+            text.append("\nSubAgents\n", style="bold #d7e8ff")
+            text.append(f"Active      {state.active_subagents}\n", style="#d6a84f")
+            for desc in state.subagent_descriptions[:3]:
+                text.append(f"  ● {desc[:36]}\n", style="#c9d6e6")
+
         return text
 
     def _render_files(self) -> Text:

@@ -31,6 +31,8 @@ from codeflow.tui.widgets.input import (
 from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.sidebar import AgentSidebarWidget, build_sidebar_state
 from codeflow.tui.widgets.tool_call import ToolCallWidget
+from codeflow.tui.widgets.subagent import SubAgentWidget
+from codeflow.agent.subagent import SubAgentEvent, SubAgentResult
 from codeflow.tui.screens.model_select import EndpointManagerScreen, ModelSelectScreen
 from codeflow.commands.setup import build_builtin_command_registry
 from codeflow.commands.base import CommandAction
@@ -182,6 +184,7 @@ class CodeFlowApp(App):
         self.session_manager.set_default_cwd(str(Path.cwd()))
         self._history_store = InputHistoryStore.get_store()
         self._tool_call_widgets: dict[str, ToolCallWidget] = {}
+        self._subagent_widgets: dict[str, SubAgentWidget] = {}
         self._pending_user_question_future: asyncio.Future[str | list[str]] | None = None
         self._on_user_question = self._handle_user_question
         runtime = build_runtime(
@@ -192,6 +195,7 @@ class CodeFlowApp(App):
             on_tool_start=self._on_tool_start,
             on_tool_end=self._on_tool_end,
             on_subagent=self._on_subagent,
+            on_subagent_event=self._on_subagent_event,
             on_context_compressed=self._on_context_compressed,
             on_user_question=self._on_user_question,
             on_collaboration_mode_change=self._on_agent_collaboration_mode_change,
@@ -255,6 +259,7 @@ class CodeFlowApp(App):
             chat.add_message(message.role, message.content)
 
         self._tool_call_widgets.clear()
+        self._subagent_widgets.clear()
         self._stream_buffer = ""
         self._thinking_buffer = ""
         self._full_response = ""
@@ -312,8 +317,82 @@ class CodeFlowApp(App):
         self.command_service = CommandService(self.command_registry)
     
     def _on_subagent(self, task_id: str, status: str):
-        """Handle subagent progress"""
-        self.notify(f"SubAgent [{task_id}]: {status}")
+        """Handle subagent progress (legacy callback)."""
+        pass
+
+    def _on_subagent_event(self, event: SubAgentEvent):
+        """Handle real-time subagent events and update TUI."""
+        chat = self.query_one("#chat-panel", ChatWidget)
+        status_bar = self.query_one("#input-container", InputContainer).get_status_bar()
+        task_id = event.task_id
+        event_type = event.event_type
+
+        if event_type == "started":
+            widget = SubAgentWidget(
+                task_id=task_id,
+                description=event.description,
+                subagent_type=event.subagent_type,
+            )
+            self._subagent_widgets[task_id] = widget
+            chat.add_subagent_card(widget)
+            status_bar.on_subagent_started(
+                description=event.description[:40] if event.description else "",
+            )
+
+        elif task_id in self._subagent_widgets:
+            widget = self._subagent_widgets[task_id]
+
+            if event_type == "turn":
+                turn = event.data.get("turn", 0)
+                widget.update_status(
+                    "running",
+                    turn=turn,
+                )
+                status_bar.on_subagent_progress(
+                    f"{event.description[:25]} turn {turn}" if event.description else f"turn {turn}",
+                )
+
+            elif event_type == "tool_start":
+                name = event.data.get("name", "")
+                target = event.data.get("target", "")
+                call_id = event.data.get("call_id", "")
+                widget.add_tool_event(name, call_id, target=target)
+                target_part = f" {target[:20]}" if target else ""
+                status_bar.on_subagent_progress(
+                    f"{event.description[:20]}: {name}{target_part}" if event.description else f"{name}{target_part}",
+                )
+
+            elif event_type == "tool_end":
+                name = event.data.get("name", "")
+                is_error = event.data.get("is_error", False)
+                call_id = event.data.get("call_id", "")
+                widget.add_tool_event(name, call_id, is_error=is_error)
+
+            elif event_type == "completed":
+                widget.update_status(
+                    "completed",
+                    result_preview=event.data.get("result_preview", ""),
+                )
+                if task_id in self._subagent_widgets:
+                    del self._subagent_widgets[task_id]
+                status_bar.on_subagent_completed()
+
+            elif event_type in ("error", "timeout"):
+                widget.update_status(
+                    event_type,
+                    error=event.data.get("error", ""),
+                )
+                if task_id in self._subagent_widgets:
+                    del self._subagent_widgets[task_id]
+                status_bar.on_subagent_completed()
+
+            elif event_type == "cancelled":
+                widget.update_status("cancelled")
+                if task_id in self._subagent_widgets:
+                    del self._subagent_widgets[task_id]
+                status_bar.on_subagent_completed()
+
+        self._refresh_sidebar()
 
     def _on_context_compressed(self, summary: str):
         """Persist compression summary in the active session."""
@@ -658,6 +737,9 @@ class CodeFlowApp(App):
                 name
                 for name, _start_time in getattr(progress, "_running_tools", {}).values()
             ]
+            active_subagent_descs = [
+                w._description[:40] for w in self._subagent_widgets.values() if w._description
+            ]
             sidebar.update_state(
                 build_sidebar_state(
                     context=self.agent.context,
@@ -669,6 +751,8 @@ class CodeFlowApp(App):
                     running_tools=running_tools,
                     verification_status=getattr(self.agent, "verification_status", None),
                     baseline=self.baseline,
+                    active_subagents=len(self._subagent_widgets),
+                    subagent_descriptions=active_subagent_descs,
                 )
             )
         except Exception:

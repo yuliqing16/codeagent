@@ -2,7 +2,7 @@
 
 from codeflow.agent.context import ContextManager
 from codeflow.agent.core import Agent
-from codeflow.agent.subagent import SubAgent, SubAgentManager, SubAgentTask, SubAgentConfig, SubAgentResult
+from codeflow.agent.subagent import SubAgent, SubAgentManager, SubAgentTask, SubAgentConfig, SubAgentResult, SubAgentEvent
 from codeflow.agent.history import SessionManager, Session, SessionMessage, SessionFile
 
 __all__ = [
@@ -13,6 +13,7 @@ __all__ = [
     "SubAgentTask",
     "SubAgentConfig",
     "SubAgentResult",
+    "SubAgentEvent",
     "SessionManager",
     "Session",
     "SessionMessage",

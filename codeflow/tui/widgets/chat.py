@@ -658,6 +658,11 @@ class ChatWidget(ScrollableContainer):
         self.mount(widget)
         self.scroll_end(animate=False)
 
+    def add_subagent_card(self, widget: "SubAgentWidget"):
+        """Mount a SubAgentWidget into the chat flow."""
+        self.mount(widget)
+        self.scroll_end(animate=False)
+
     def get_latest_plan_markdown(self) -> str | None:
         return self._latest_plan_markdown
 

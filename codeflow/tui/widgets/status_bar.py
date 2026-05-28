@@ -95,6 +95,7 @@ class ProgressDisplay(Static):
         "thinking": "#4a9eff",
         "streaming": "#5cb85c",
         "tool_call": "#f0ad4e",
+        "subagent": "#9b59b6",
     }
     
     def __init__(self, **kwargs):
@@ -251,6 +252,8 @@ class StatusBarWidget(Horizontal):
         self._context_display: ContextUsageDisplay | None = None
         self._progress_display: ProgressDisplay | None = None
         self._verification_display: VerificationDisplay | None = None
+        self._active_subagent_count: int = 0
+        self._subagent_operation: str = ""
     
     def compose(self):
         self._context_display = ContextUsageDisplay()
@@ -290,3 +293,41 @@ class StatusBarWidget(Horizontal):
         """Stop progress animation"""
         if self._progress_display:
             self._progress_display.stop()
+        self._active_subagent_count = 0
+        self._subagent_operation = ""
+
+    # ── SubAgent tracking ──────────────────────────────────────────────
+
+    def on_subagent_started(self, description: str = ""):
+        """Track a newly started subagent and update the status bar."""
+        self._active_subagent_count += 1
+        self._subagent_operation = description
+        self._update_subagent_status()
+
+    def on_subagent_completed(self):
+        """Decrement active subagent count and update the status bar."""
+        self._active_subagent_count = max(0, self._active_subagent_count - 1)
+        if self._active_subagent_count == 0:
+            self._subagent_operation = ""
+        self._update_subagent_status()
+
+    def on_subagent_progress(self, operation: str = ""):
+        """Update the subagent operation description."""
+        self._subagent_operation = operation
+        self._update_subagent_status()
+
+    def _update_subagent_status(self):
+        """Refresh the status bar based on current subagent state."""
+        if self._active_subagent_count > 0 and self._progress_display:
+            self._progress_display.start("subagent", self._subagent_label())
+        elif self._active_subagent_count == 0 and self._progress_display:
+            # No more active subagents – revert to thinking or stop
+            if self._progress_display._status == "subagent":
+                self._progress_display.update_status("thinking")
+                self._progress_display.update_operation("Thinking...")
+
+    def _subagent_label(self) -> str:
+        """Build a label like 'SubAgent (2): explore codebase' or just 'SubAgent'"""
+        count_part = f"({self._active_subagent_count})" if self._active_subagent_count > 1 else ""
+        desc_part = f": {self._subagent_operation[:35]}" if self._subagent_operation else ""
+        return f"SubAgent{count_part}{desc_part}"

@@ -2,7 +2,8 @@ import pytest
 import asyncio
 from unittest.mock import MagicMock, AsyncMock
 from codeflow.agent.subagent import (
-    SubAgent, SubAgentManager, SubAgentTask, SubAgentConfig, SubAgentResult
+    SubAgent, SubAgentManager, SubAgentTask, SubAgentConfig, SubAgentResult,
+    SubAgentEvent, SUBAGENT_TYPES,
 )
 from codeflow.agent.tool_execution import parse_tool_arguments
 from codeflow.tools.registry import ToolRegistry
@@ -440,3 +441,159 @@ async def test_subagent_shares_run_tool_helper_with_agent():
     """SubAgent should delegate tool execution to the shared helper used by Agent."""
     from codeflow.agent import tool_execution
     assert hasattr(tool_execution, "run_tool"), "expected shared run_tool helper"
+
+
+@pytest.mark.asyncio
+async def test_subagent_emits_events():
+    """SubAgent emits started, turn, and completed events."""
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    events: list[SubAgentEvent] = []
+
+    async def mock_stream(*args, **kwargs):
+        from codeflow.model.client import StreamChunk
+        yield StreamChunk(content="Done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+
+    config = SubAgentConfig(
+        system_prompt="Helper",
+        description="test task",
+        subagent_type="explore",
+    )
+    subagent = SubAgent(
+        task_id="event-test",
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+        config=config,
+        on_event=lambda e: events.append(e),
+    )
+
+    result = await subagent.run("Test events")
+
+    assert result.success
+    event_types = [e.event_type for e in events]
+    assert "started" in event_types
+    assert "turn" in event_types
+    assert "completed" in event_types
+    assert all(e.task_id == "event-test" for e in events)
+    assert all(e.subagent_type == "explore" for e in events)
+    assert events[0].description == "test task"
+
+
+@pytest.mark.asyncio
+async def test_subagent_cancel():
+    """Cancelling a subagent sets its status to cancelled."""
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+
+    async def mock_stream(*args, **kwargs):
+        await asyncio.sleep(10)
+        if False:
+            yield None
+
+    mock_client.stream = mock_stream
+
+    config = SubAgentConfig(system_prompt="Helper", timeout=30)
+    subagent = SubAgent(
+        task_id="cancel-test",
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+        config=config,
+    )
+
+    task = asyncio.create_task(subagent.run("Long task"))
+    await asyncio.sleep(0.05)
+    subagent.cancel()
+    result = await task
+
+    assert not result.success
+    assert result.error == "Cancelled"
+    assert subagent.status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_subagent_timeout_emits_timeout_event():
+    """SubAgent emits timeout event when timing out."""
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    events: list[SubAgentEvent] = []
+
+    async def mock_stream(*args, **kwargs):
+        await asyncio.sleep(0.05)
+        if False:
+            yield None
+
+    mock_client.stream = mock_stream
+
+    subagent = SubAgent(
+        task_id="timeout-event-test",
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+        config=SubAgentConfig(system_prompt="Helper", timeout=0.01),
+        on_event=lambda e: events.append(e),
+    )
+
+    result = await subagent.run("Wait")
+
+    assert not result.success
+    event_types = [e.event_type for e in events]
+    assert "timeout" in event_types
+
+
+def test_subagent_types_defined():
+    """Verify all expected subagent types are defined."""
+    assert "general-purpose" in SUBAGENT_TYPES
+    assert "explore" in SUBAGENT_TYPES
+    assert "plan" in SUBAGENT_TYPES
+    assert SUBAGENT_TYPES["explore"]["allow_writes"] is False
+    assert SUBAGENT_TYPES["plan"]["allow_writes"] is False
+    assert isinstance(SUBAGENT_TYPES["explore"]["tools"], list)
+    assert isinstance(SUBAGENT_TYPES["plan"]["tools"], list)
+
+
+@pytest.mark.asyncio
+async def test_subagent_result_tracks_files():
+    """SubAgentResult includes files_read and files_changed."""
+    result = SubAgentResult(
+        task_id="file-test",
+        content="done",
+        success=True,
+        files_read=["/path/to/file.py"],
+        files_changed=["/path/to/changed.py"],
+    )
+    assert result.files_read == ["/path/to/file.py"]
+    assert result.files_changed == ["/path/to/changed.py"]
+
+
+@pytest.mark.asyncio
+async def test_subagent_manager_cancel_all():
+    """Cancelling all subagents via manager."""
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+
+    async def mock_stream(*args, **kwargs):
+        await asyncio.sleep(10)
+        if False:
+            yield None
+
+    mock_client.stream = mock_stream
+
+    manager = SubAgentManager(
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+    )
+
+    task = SubAgentTask(
+        id="cancel-all-test",
+        input="Long task",
+        config=SubAgentConfig(system_prompt="Helper", timeout=30),
+    )
+
+    subagent = manager.spawn(task)
+    run_task = asyncio.create_task(subagent.run(task.input))
+    await asyncio.sleep(0.05)
+    manager.cancel_all()
+    result = await run_task
+
+    assert not result.success
