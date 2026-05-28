@@ -17,11 +17,14 @@ def test_build_messages():
     ctx.add_message("user", "Hello")
     
     messages = ctx.build_messages()
-    # After merging: one merged system message + user message
-    # The merged system message contains the main prompt + env vars
-    assert len(messages) == 2
+    # After merging: stable system + volatile system + user message
+    # The volatile system message is always present (even when empty)
+    # to keep the prefix structure stable for KV-cache hits.
+    assert len(messages) == 3
     assert messages[0]["role"] == "system"
-    # The merged system message should contain both the main prompt and env vars
+    assert messages[1]["role"] == "system"  # volatile (facts + files), may be empty
+    assert messages[2]["role"] == "user"
+    # The merged stable system message should contain both the main prompt and env vars
     assert "minimal terminal coding harness" in messages[0]["content"]
     assert "Working directory" in messages[0]["content"]
 
@@ -57,11 +60,14 @@ def test_structured_facts_render_as_system_context():
     ctx.record_fact("verification", "pytest", "failed: test_parser")
 
     messages = ctx.build_messages()
-    # Facts are now merged into the system message
-    system_content = messages[0]["content"]
+    # Facts are in a separate volatile system message (not the stable prefix)
+    # to avoid invalidating KV-cache / prefix-cache on every tool call.
+    all_system_content = "\n".join(
+        m["content"] for m in messages if m["role"] == "system"
+    )
 
-    assert "modified_file:/tmp/app.py = Edited parser" in system_content
-    assert "verification:pytest = failed: test_parser" in system_content
+    assert "modified_file:/tmp/app.py = Edited parser" in all_system_content
+    assert "verification:pytest = failed: test_parser" in all_system_content
 
 
 def test_structured_facts_replace_same_key():
@@ -97,9 +103,12 @@ def test_context_budget_allocation():
     assert messages[0]["role"] == "system"
     assert "minimal terminal coding harness" in messages[0]["content"]
     
-    # Check that we have files in the merged system message
-    system_content = messages[0]["content"]
-    assert "Loaded files:" in system_content
+    # Files are in a separate volatile system message (not the stable prefix)
+    # to avoid invalidating KV-cache on file changes.
+    all_system_content = "\n".join(
+        m["content"] for m in messages if m["role"] == "system"
+    )
+    assert "Loaded files:" in all_system_content
     
     # Check that we have conversation messages
     user_msgs = [m for m in messages if m["role"] == "user"]
@@ -434,7 +443,7 @@ def test_prune_tool_outputs_invalidates_render_cache():
 
     raw_before = ctx.count_tokens()
     # Force the protected tail to be tiny so the big tool message is pruned.
-    pruned = ctx.prune_tool_outputs(protect_tokens=20, min_prune_tokens=100)
+    pruned = ctx.prune_tool_outputs(protect_tokens=20, min_prune_tokens=100, force=True)
     raw_after = ctx.count_tokens()
 
     assert pruned > 0
@@ -490,7 +499,8 @@ def test_system_var_substitution_does_not_eat_dollar_brace_in_values():
 # ──────────────────────────────────────────────────────────
 
 def test_merged_system_message_reduces_fragmentation():
-    """All stable system content should be in a single system message."""
+    """Stable system content should be in a single system message; volatile
+    content (facts, files) in a separate message to preserve KV-cache."""
     ctx = ContextManager()
     ctx.add_project_doc("AGENTS.md", "root rules")
     ctx.add_system_overlay("skill content", tag="skill:review")
@@ -499,17 +509,19 @@ def test_merged_system_message_reduces_fragmentation():
     ctx.add_message("user", "hi")
 
     messages = ctx.build_messages()
-    # Should have exactly: 1 merged system message + 1 user message
     system_msgs = [m for m in messages if m["role"] == "system"]
-    assert len(system_msgs) == 1, f"Expected 1 merged system message, got {len(system_msgs)}"
-    content = system_msgs[0]["content"]
-    # All parts should be present in the merged message
-    assert "minimal terminal coding harness" in content  # main prompt
-    assert "root rules" in content  # project doc
-    assert "skill content" in content  # overlay
-    assert "Working directory" in content  # env
-    assert "Session facts" in content  # facts
-    assert "Loaded files" in content  # files
+    # Should have exactly: 1 stable prefix + 1 volatile (facts+files)
+    assert len(system_msgs) == 2, f"Expected 2 system messages, got {len(system_msgs)}"
+    stable_content = system_msgs[0]["content"]
+    volatile_content = system_msgs[1]["content"]
+    # Stable prefix: main prompt, project doc, overlay, env
+    assert "minimal terminal coding harness" in stable_content  # main prompt
+    assert "root rules" in stable_content  # project doc
+    assert "skill content" in stable_content  # overlay
+    assert "Working directory" in stable_content  # env
+    # Volatile message: facts + files
+    assert "Session facts" in volatile_content  # facts
+    assert "Loaded files" in volatile_content  # files
 
 
 def test_extra_system_prompts_are_separate():
@@ -544,8 +556,10 @@ def test_micro_compact_replaces_old_tool_outputs():
                     tool_calls=[ToolCall(id="3", name="Bash", arguments='{}')])
     ctx.add_message("tool", "command output", tool_call_id="3")
 
-    # micro_compact should replace tool results from turns older than 2
-    compacted = ctx.micro_compact()
+    # micro_compact should replace tool results from turns older than 2.
+    # Use force=True because the internal skip-on-same-msg-count guard
+    # would otherwise prevent the first explicit call from compacting.
+    compacted = ctx.micro_compact(force=True)
     assert compacted > 0
     # Turn 1 tool result should be compacted
     tool_msgs = [m for m in ctx.messages if m.role == "tool"]
@@ -562,7 +576,7 @@ def test_micro_compact_respects_age_setting():
     ctx.add_message("assistant", tool_calls=[ToolCall(id="2", name="Bash")])
     ctx.add_message("tool", "new result", tool_call_id="2")
 
-    compacted = ctx.micro_compact()
+    compacted = ctx.micro_compact(force=True)
     assert compacted == 1
     tool_msgs = [m for m in ctx.messages if m.role == "tool"]
     assert tool_msgs[0].content == MICRO_COMPACT_PLACEHOLDER
@@ -575,7 +589,7 @@ def test_micro_compact_not_enough_turns():
     ctx.add_message("assistant", tool_calls=[ToolCall(id="1", name="Read")])
     ctx.add_message("tool", "result", tool_call_id="1")
 
-    compacted = ctx.micro_compact()
+    compacted = ctx.micro_compact(force=True)
     assert compacted == 0
 
 
@@ -605,17 +619,92 @@ def test_system_overlays_sorted_by_tag():
 
 
 def test_prefix_stability_across_build_calls():
-    """Two consecutive build_messages calls should produce the same prefix."""
+    """Two consecutive build_messages calls should produce the same stable
+    prefix.  The volatile message (facts + files) may differ if facts
+    were added between calls, but the stable prefix must not change."""
     ctx = ContextManager()
     ctx.add_project_doc("AGENTS.md", "rules")
     ctx.add_file("a.py", "code")
     ctx.add_message("user", "hello")
 
     msgs1 = ctx.build_messages()
+    # Add a fact between calls – this should NOT change the stable prefix
+    ctx.record_fact("file", "b.py", "changed")
     msgs2 = ctx.build_messages()
 
-    # The merged system message should be byte-identical
+    # The stable system message (first system msg) should be byte-identical
     assert msgs1[0]["content"] == msgs2[0]["content"]
+    # The volatile system message may differ (new fact added)
+    assert msgs1[1]["content"] != msgs2[1]["content"]
+
+
+def test_micro_compact_skips_when_no_new_messages():
+    """micro_compact should not mutate messages when called again without
+    new messages, preserving KV-cache hits on already-sent content."""
+    ctx = ContextManager(micro_compact_age=1)
+    ctx.add_message("assistant", tool_calls=[ToolCall(id="1", name="Read")])
+    ctx.add_message("tool", "old result", tool_call_id="1")
+    ctx.add_message("assistant", tool_calls=[ToolCall(id="2", name="Bash")])
+    ctx.add_message("tool", "new result", tool_call_id="2")
+
+    # First call with force=True should compact
+    compacted1 = ctx.micro_compact(force=True)
+    assert compacted1 == 1
+
+    # Reset the message content to simulate the state before compact
+    # (in practice, the API has already cached the un-compacted version)
+    tool_msgs = [m for m in ctx.messages if m.role == "tool"]
+    tool_msgs[0].content = "old result"
+
+    # Second call WITHOUT force should skip (same msg count)
+    compacted2 = ctx.micro_compact()
+    assert compacted2 == 0
+    # Content should NOT have been mutated
+    assert tool_msgs[0].content == "old result"
+
+    # After adding a new message, micro_compact should fire again
+    ctx.add_message("assistant", tool_calls=[ToolCall(id="3", name="Grep")])
+    ctx.add_message("tool", "another result", tool_call_id="3")
+    compacted3 = ctx.micro_compact()
+    assert compacted3 > 0
+    assert tool_msgs[0].content == MICRO_COMPACT_PLACEHOLDER
+
+
+def test_micro_compact_clear_resets_guard():
+    """Clearing the context should reset the micro_compact msg counter."""
+    ctx = ContextManager(micro_compact_age=1)
+    ctx.add_message("assistant", tool_calls=[ToolCall(id="1", name="Read")])
+    ctx.add_message("tool", "result", tool_call_id="1")
+    ctx.add_message("assistant", tool_calls=[ToolCall(id="2", name="Bash")])
+    ctx.add_message("tool", "result2", tool_call_id="2")
+
+    # First call should compact
+    compacted = ctx.micro_compact(force=True)
+    assert compacted == 1
+
+    # After clear, the guard should be reset
+    ctx.clear()
+    assert ctx._micro_compact_last_msg_count == 0
+
+
+def test_stable_prefix_survives_fact_changes():
+    """Adding new facts should not change the stable prefix system message."""
+    ctx = ContextManager()
+    ctx.add_project_doc("AGENTS.md", "project rules")
+    ctx.add_message("user", "hello")
+
+    msgs1 = ctx.build_messages()
+    stable_before = msgs1[0]["content"]
+
+    # Record several facts
+    for i in range(5):
+        ctx.record_fact("file", f"/tmp/f{i}.py", f"changed v{i}")
+
+    msgs2 = ctx.build_messages()
+    stable_after = msgs2[0]["content"]
+
+    # Stable prefix MUST be byte-identical
+    assert stable_before == stable_after
 
 
 def test_prune_tool_outputs_skips_micro_compacted():
@@ -629,6 +718,83 @@ def test_prune_tool_outputs_skips_micro_compacted():
         ctx.add_message("user", f"q{i}")
         ctx.add_message("assistant", f"a{i}")
 
-    pruned = ctx.prune_tool_outputs(protect_tokens=20, min_prune_tokens=1)
+    pruned = ctx.prune_tool_outputs(protect_tokens=20, min_prune_tokens=1, force=True)
     # Should not prune the already-compacted placeholder
     assert pruned == 0
+
+
+def test_prune_tool_outputs_skips_when_no_new_messages():
+    """prune_tool_outputs should not mutate messages when called again without
+    new messages, preserving KV-cache hits on already-sent content."""
+    ctx = ContextManager()
+    # Create a large tool output that should be prunable
+    big = " ".join(f"word{i}" for i in range(2000))
+    ctx.add_message("assistant", tool_calls=[ToolCall(id="1", name="Read")])
+    ctx.add_message("tool", big, tool_call_id="1")
+    # Recent messages forming the protected tail
+    for i in range(5):
+        ctx.add_message("user", f"q{i}")
+        ctx.add_message("assistant", f"a{i}")
+
+    # First call with force=True should prune
+    pruned1 = ctx.prune_tool_outputs(protect_tokens=20, min_prune_tokens=100, force=True)
+    assert pruned1 > 0
+
+    # Reset the message content to simulate the state before prune
+    # (in practice, the API has already cached the un-pruned version)
+    tool_msgs = [m for m in ctx.messages if m.role == "tool"]
+    tool_msgs[0].content = big
+
+    # Second call WITHOUT force should skip (same msg count)
+    pruned2 = ctx.prune_tool_outputs(protect_tokens=20, min_prune_tokens=100)
+    assert pruned2 == 0
+    # Content should NOT have been mutated
+    assert tool_msgs[0].content == big
+
+    # After adding a new message, prune should fire again
+    ctx.add_message("user", "new question")
+    pruned3 = ctx.prune_tool_outputs(protect_tokens=20, min_prune_tokens=100)
+    assert pruned3 > 0
+    assert tool_msgs[0].content == PRUNE_PLACEHOLDER
+
+
+def test_volatile_system_message_always_present():
+    """The volatile system message must always be present (even when empty)
+    to keep the prefix structure stable for KV-cache hits."""
+    ctx = ContextManager()
+    ctx.add_message("user", "hello")
+
+    # No facts, no files – but volatile system message should still exist
+    msgs = ctx.build_messages()
+    assert len(msgs) >= 3  # system[0] + system[1](volatile, empty) + user
+    assert msgs[0]["role"] == "system"  # stable prefix
+    assert msgs[1]["role"] == "system"  # volatile, always present
+    assert msgs[1]["content"] == ""  # empty when no facts/files
+
+    # After adding a file, the volatile message should have content
+    ctx.add_file("test.py", "print('hello')")
+    msgs2 = ctx.build_messages()
+    assert msgs2[1]["role"] == "system"
+    assert msgs2[1]["content"] != ""  # now has file content
+
+    # Stable prefix should be byte-identical
+    assert msgs[0]["content"] == msgs2[0]["content"]
+
+
+def test_clear_resets_prune_guard():
+    """Clearing the context should reset the prune msg counter."""
+    ctx = ContextManager()
+    big = " ".join(f"word{i}" for i in range(2000))
+    ctx.add_message("assistant", tool_calls=[ToolCall(id="1", name="Read")])
+    ctx.add_message("tool", big, tool_call_id="1")
+    for i in range(5):
+        ctx.add_message("user", f"q{i}")
+        ctx.add_message("assistant", f"a{i}")
+
+    # First call should prune
+    pruned = ctx.prune_tool_outputs(protect_tokens=20, min_prune_tokens=100, force=True)
+    assert pruned > 0
+
+    # After clear, the guard should be reset
+    ctx.clear()
+    assert ctx._prune_last_msg_count == 0

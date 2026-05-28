@@ -420,13 +420,13 @@ Skills 会从以下目录自动发现（优先级从高到低）：
 /verify
 
 # 指定验证命令
-/verify python -m pytest tests/ -q
+/verify python3 -m pytest tests/ -q
 ```
 
 Eval 任务文件支持 JSONL 或 JSON。每个任务至少包含 `id`、`prompt`、`workdir`，可选 `verify_command`：
 
 ```json
-{"id":"task-1","prompt":"修复 failing test","workdir":"/path/to/repo","verify_command":"python -m pytest tests/ -q"}
+{"id":"task-1","prompt":"修复 failing test","workdir":"/path/to/repo","verify_command":"python3 -m pytest tests/ -q"}
 ```
 
 运行：

@@ -401,10 +401,13 @@ class ConversationLayer(ContextLayer):
             # providers reject `content: null` on assistant+tool_calls messages.
             if msg.content:
                 d["content"] = msg.content
-            # Some thinking-model API providers (e.g. DeepSeek proxies) require
-            # reasoning_content to be passed back verbatim on subsequent calls.
-            if msg.reasoning_content:
-                d["reasoning_content"] = msg.reasoning_content
+            # NOTE: reasoning_content is intentionally NOT included in the
+            # API request payload.  DeepSeek's official documentation states
+            # that reasoning_content (thinking) should NOT be sent back in
+            # subsequent requests.  Including it changes the token-level
+            # prefix on every request (because reasoning_content differs
+            # across turns), which completely destroys KV-cache / prefix-
+            # cache hits.
             return d
         elif msg.role == "tool":
             return {
@@ -416,8 +419,7 @@ class ConversationLayer(ContextLayer):
             d = {"role": msg.role}
             if msg.content:
                 d["content"] = msg.content
-            if msg.reasoning_content:
-                d["reasoning_content"] = msg.reasoning_content
+            # reasoning_content intentionally omitted — see comment above
             return d
             
     def clear(self):
@@ -476,8 +478,12 @@ class ContextManager:
       2. Project docs (AGENTS.md / CLAUDE.md – stable within a session)
       3. System overlays (skill injections – sorted by tag for stability)
       4. Environment variables (date may change at midnight)
+
+    - **[VOLATILE SYSTEM]** A separate system message containing:
       5. Session facts (may grow with each tool call)
       6. Loaded files (sorted by path for deterministic ordering)
+      Kept separate from the stable prefix because these change
+      frequently and would invalidate the entire cached prefix.
 
     - **[PER-REQUEST]** Extra system prompts (collaboration mode etc.)
       Kept separate because they change per request and would break the
@@ -537,6 +543,23 @@ class ContextManager:
         self._last_env_date: str = ""
 
         self._rendered_tokens_cache: Optional[int] = None
+        # Track the number of messages seen at the last micro_compact run.
+        # micro_compact mutates existing tool messages (replaces their content
+        # with a placeholder), which changes the byte-level content of messages
+        # that the API may already have cached in its KV-cache.  If we run
+        # micro_compact on every build_messages() call within the same turn,
+        # the second call will see the *already-compacted* messages and
+        # (correctly) not re-compact them – but the first call already
+        # changed them, so the prefix that was cached from the previous
+        # API request is now invalid.  By tracking how many messages were
+        # present at the last compact, we ensure compact only fires once
+        # per batch of new messages, preserving cache hits.
+        self._micro_compact_last_msg_count: int = 0
+        # Track the number of messages seen at the last prune_tool_outputs run.
+        # Same rationale as _micro_compact_last_msg_count: prune mutates
+        # existing tool messages, which would invalidate KV-cache hits if
+        # it fires on a request that re-uses an already-sent prefix.
+        self._prune_last_msg_count: int = 0
         self._recent_response_lengths: list[int] = []
         self._output_reserve_min = 2048
         self._output_reserve_max = 8192
@@ -633,6 +656,8 @@ class ContextManager:
     def clear(self):
         """Clear all messages and files (except project docs)"""
         self._rendered_tokens_cache = None
+        self._micro_compact_last_msg_count = 0
+        self._prune_last_msg_count = 0
         self.conversation_layer.clear()
         self.project_layer.clear()
         self._system_overlays.clear()
@@ -716,7 +741,7 @@ class ContextManager:
     # Micro-compact (Claude Code Layer 1)
     # ------------------------------------------------------------------
 
-    def micro_compact(self) -> int:
+    def micro_compact(self, *, force: bool = False) -> int:
         """Replace old tool outputs with compact placeholders.
 
         Tool results that belong to a conversation turn more than
@@ -724,10 +749,24 @@ class ContextManager:
         one-line placeholder.  This prevents gradual context bloat
         without the cost of a full LLM summarisation pass.
 
+        **Cache-safety**: micro_compact *mutates* existing message content,
+        which changes the byte-level representation of messages the API
+        may already have in its KV-cache.  To avoid invalidating cached
+        prefixes, we skip compacting when no new messages have been added
+        since the last run.  Pass ``force=True`` to override this guard
+        (e.g. for explicit /compact commands).
+
         Returns the number of messages compacted.
         """
         messages = self.conversation_layer.messages
         if not messages:
+            return 0
+
+        # Skip if no new messages have been added since the last compact.
+        # This prevents mutating already-sent messages that the API has
+        # cached, which would destroy KV-cache / prefix-cache hits.
+        msg_count = len(messages)
+        if not force and msg_count == self._micro_compact_last_msg_count:
             return 0
 
         # Identify turn boundaries (assistant messages start a new turn).
@@ -739,6 +778,9 @@ class ContextManager:
                 turn_starts.append(i)
 
         if len(turn_starts) <= self.micro_compact_age:
+            # Not enough turns to compact, but record that we've seen
+            # this many messages so we don't re-check on the next call.
+            self._micro_compact_last_msg_count = msg_count
             return 0  # Not enough turns to compact
 
         # Tool results before this turn index are eligible.
@@ -759,6 +801,10 @@ class ContextManager:
 
         if compacted:
             self._rendered_tokens_cache = None
+
+        # Record how many messages we've seen so we don't re-compact
+        # the same batch on the next build_messages() call.
+        self._micro_compact_last_msg_count = msg_count
         return compacted
 
     # ------------------------------------------------------------------
@@ -773,25 +819,34 @@ class ContextManager:
         """Build messages list for API call.
 
         The assembly strategy is optimised for KV-cache / prefix-cache hit
-        rates.  All stable system content is **merged into a single system
-        message** so that the prefix is as long and stable as possible:
+        rates.  System content is split into stable and volatile layers so
+        that frequently-changing content does not invalidate the cache for
+        the stable prefix:
 
-        1. **[MERGED STABLE PREFIX]** – one ``system`` message containing:
+        1. **[STABLE PREFIX]** – one ``system`` message containing:
            - Main system prompt (immutable)
            - Project docs (stable within a session)
            - System overlays (sorted by tag, change infrequently)
            - Environment variables (date may change at midnight)
-           - Session facts (may grow)
-           - Loaded files (sorted by path)
 
-        2. **[PER-REQUEST]** Extra system prompts (collaboration mode etc.)
+        2. **[VOLATILE SYSTEM]** – a *separate* ``system`` message (always
+           emitted, even when empty) containing:
+           - Session facts (may grow with each tool call)
+           - Loaded files (sorted by path)
+           Kept separate because these change frequently and would
+           invalidate the entire cached prefix if they were inside the
+           stable prefix.  The message is always present so the prefix
+           structure [system, system, …] stays stable across requests.
+
+        3. **[PER-REQUEST]** Extra system prompts (collaboration mode etc.)
            Kept as a *separate* system message because they vary per
            request and would otherwise break the stable prefix.
 
-        3. **[GROWING]** Conversation history (grows every turn)
+        4. **[GROWING]** Conversation history (grows every turn)
 
         Before assembling, we run micro-compact to silently shrink old
-        tool outputs.
+        tool outputs.  prune_tool_outputs is also guarded by a message-count
+        check to avoid mutating already-sent messages that the API has cached.
         """
         # 0. Micro-compact old tool outputs (Claude Code Layer 1)
         self.micro_compact()
@@ -850,14 +905,22 @@ class ContextManager:
         if env_text:
             merged_parts.append(env_text)
 
-        # [VOLATILE] Session facts – may grow with each tool call
+        # [VOLATILE] Session facts – may grow with each tool call.
+        # NOTE: facts are intentionally NOT placed inside the merged stable
+        # prefix.  They change on nearly every tool-call turn, and any
+        # byte-level change inside the merged system message would
+        # invalidate the entire KV-cache / prefix-cache.  By keeping them
+        # in a separate system message placed *after* the stable prefix,
+        # we ensure that the (expensive) stable prefix stays cached while
+        # only the small facts message misses the cache.
+        facts_parts: list[str] = []
         if facts_text:
-            merged_parts.append(facts_text)
+            facts_parts.append(facts_text)
 
         # [VOLATILE] Loaded files – may be added/removed
         file_msgs = self.project_layer.render(budget=project_budget)
         if file_msgs:
-            merged_parts.append(file_msgs[0]["content"])
+            facts_parts.append(file_msgs[0]["content"])
 
         messages: list[dict] = []
         if merged_parts:
@@ -865,6 +928,23 @@ class ContextManager:
                 "role": "system",
                 "content": "\n\n".join(merged_parts),
             })
+
+        # [VOLATILE] Session facts + loaded files as a separate system
+        # message.  This content changes frequently (facts grow, files are
+        # added/removed), so keeping it outside the stable prefix avoids
+        # invalidating the bulk of the cached prefix.
+        #
+        # CRITICAL for KV-cache stability: we ALWAYS emit this system
+        # message, even when empty.  If it were omitted, the message
+        # structure would change from [system, system, user, ...] to
+        # [system, user, ...], which completely invalidates any previously
+        # cached prefix.  An empty placeholder is cheap and keeps the
+        # prefix structure stable.
+        volatile_content = "\n\n".join(facts_parts) if facts_parts else ""
+        messages.append({
+            "role": "system",
+            "content": volatile_content,
+        })
 
         # [PER-REQUEST] Extra system prompts – collaboration mode etc.
         # Kept separate from the stable prefix so that varying
@@ -941,15 +1021,23 @@ class ContextManager:
         self,
         protect_tokens: Optional[int] = None,
         min_prune_tokens: Optional[int] = None,
+        force: bool = False,
     ) -> int:
         """Prune old tool outputs from conversation (coarser than micro-compact).
 
         Scans backward through tool calls and prunes outputs beyond the
         protection threshold if enough tokens can be freed.
         
+        Like micro_compact, this method mutates existing tool messages
+        (replaces their content with a placeholder).  To avoid destroying
+        KV-cache / prefix-cache hits, we skip pruning when no new messages
+        have been added since the last run.  Pass ``force=True`` to override
+        this guard (e.g. for explicit /compact commands).
+        
         Args:
             protect_tokens: Tokens to protect at end of conversation (default: 40000)
             min_prune_tokens: Minimum tokens to prune before action (default: 20000)
+            force: Skip the msg-count guard (use for explicit /compact)
             
         Returns:
             Number of tokens pruned
@@ -959,6 +1047,13 @@ class ContextManager:
         
         messages = self.conversation_layer.messages
         if not messages:
+            return 0
+
+        # Skip if no new messages have been added since the last prune.
+        # This prevents mutating already-sent messages that the API has
+        # cached, which would destroy KV-cache / prefix-cache hits.
+        msg_count = len(messages)
+        if not force and msg_count == self._prune_last_msg_count:
             return 0
         
         # Calculate total tokens from end
@@ -991,6 +1086,7 @@ class ContextManager:
         
         # Only prune if we meet minimum threshold
         if prunable_tokens < min_prune_tokens:
+            self._prune_last_msg_count = msg_count
             return 0
         
         # Replace tool result content with placeholder to save tokens.
@@ -1004,6 +1100,10 @@ class ContextManager:
 
         # Force re-render so callers observe the smaller payload immediately.
         self._rendered_tokens_cache = None
+
+        # Record how many messages we've seen so we don't re-prune
+        # the same batch on the next build_messages() call.
+        self._prune_last_msg_count = msg_count
         return prunable_tokens
 
     def should_compress(self) -> bool:
