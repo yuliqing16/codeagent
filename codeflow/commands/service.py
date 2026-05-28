@@ -45,12 +45,18 @@ class CommandService:
 
         command = self.registry.get(name)
         if command is None:
-            return CommandExecution(
-                handled=True,
-                input_name=name,
-                args=args,
-                result=self._unknown_command_result(name),
-            )
+            # Auto-resolve when the partial name matches exactly one command
+            matches = self.registry.fuzzy_match(name)
+            if len(matches) == 1:
+                command = matches[0]
+                # Retain the user's original input_name for traceability
+            else:
+                return CommandExecution(
+                    handled=True,
+                    input_name=name,
+                    args=args,
+                    result=self._unknown_command_result(name),
+                )
 
         canonical_name = command.name
         ctx = command.build_context(
