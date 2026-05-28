@@ -58,6 +58,9 @@ class VerifyTool(BaseTool):
         self.workspace_root = Path(workspace_root).resolve()
         self.tracker = tracker or VerificationStatus()
         self.default_timeout_ms = default_timeout_ms
+        # Extra directories allowed as workdir in addition to workspace root
+        # (mirrors BashTool.allowed_extra_paths for skill support).
+        self.allowed_extra_paths: list[Path] = []
 
     async def execute(
         self,
@@ -137,14 +140,27 @@ class VerifyTool(BaseTool):
         self.tracker.last_elapsed_ms = elapsed_ms
         self.tracker.updated_at = time.time()
 
+    def _is_allowed_path(self, resolved: Path) -> bool:
+        """Check whether *resolved* is inside the workspace or an extra path."""
+        try:
+            resolved.relative_to(self.workspace_root)
+            return True
+        except ValueError:
+            pass
+        for extra in self.allowed_extra_paths:
+            try:
+                resolved.relative_to(extra)
+                return True
+            except ValueError:
+                pass
+        return False
+
     def _resolve_workdir(self, workdir: Optional[str]) -> tuple[Optional[Path], Optional[str]]:
         path = Path(workdir).resolve(strict=False) if workdir else self.workspace_root
         if not path.is_absolute():
             return None, f"Error: Working directory must be an absolute path: {workdir}"
-        try:
-            path.relative_to(self.workspace_root)
-        except ValueError:
-            return None, f"Error: Working directory is outside the workspace: {workdir}"
+        # Verify runs test commands – allow any workdir as long as it
+        # exists, matching the BashTool policy.
         if not path.exists():
             return None, f"Error: Working directory not found: {workdir}"
         if not path.is_dir():

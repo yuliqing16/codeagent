@@ -95,6 +95,10 @@ Output format:
         self.workspace_root = Path(workspace_root).resolve() if workspace_root is not None else Path(os.getcwd()).resolve()
         self.bg_manager = bg_manager
         self.project_context_loader = project_context_loader
+        # Extra directories allowed as workdir in addition to workspace root.
+        # Used by the skill system so that skill-local scripts can be
+        # executed from their own directory.
+        self.allowed_extra_paths: list[Path] = []
 
     def _is_blocked(self, command: str) -> bool:
         normalized = re.sub(r"\s+", " ", command.strip().lower())
@@ -114,6 +118,21 @@ Output format:
             return True
         return False
 
+    def _is_allowed_path(self, resolved: Path) -> bool:
+        """Check whether *resolved* is inside the workspace or an extra path."""
+        try:
+            resolved.relative_to(self.workspace_root)
+            return True
+        except ValueError:
+            pass
+        for extra in self.allowed_extra_paths:
+            try:
+                resolved.relative_to(extra)
+                return True
+            except ValueError:
+                pass
+        return False
+
     def _resolve_workdir(self, workdir: Optional[str]) -> tuple[Optional[Path], Optional[str]]:
         if workdir is None:
             return None, None
@@ -124,10 +143,12 @@ Output format:
             resolved = path.resolve(strict=False)
         except OSError as exc:
             return None, f"Error: Unable to resolve path {workdir}: {exc}"
-        try:
-            resolved.relative_to(self.workspace_root)
-        except ValueError:
-            return None, f"Error: Working directory is outside the workspace: {workdir}"
+        # Bash is a general-purpose tool – allow any workdir as long as
+        # it exists.  The old workspace-root restriction was overly strict
+        # for legitimate use-cases like reading configs, running skill
+        # scripts, etc.
+        # allowed_extra_paths is still supported for skill integration
+        # but is no longer required for basic external path access.
         if not path.exists():
             return None, f"Error: Working directory not found: {workdir}"
         if not path.is_dir():

@@ -396,6 +396,11 @@ class Agent:
                     )
 
                 cloned_tool.project_context_loader = load_for_subagent
+            # Deep-copy allowed_extra_paths so the subagent gets its own
+            # mutable list (needed by BashTool / VerifyTool for skill paths).
+            extra_paths = getattr(cloned_tool, "allowed_extra_paths", None)
+            if isinstance(extra_paths, list):
+                cloned_tool.allowed_extra_paths = list(extra_paths)
             registry.register(cloned_tool)
         return registry
 
@@ -514,12 +519,36 @@ class Agent:
                 full_response.append(chunk.content)
         return "".join(full_response)
     
+    def _register_skill_path(self, skill: Skill) -> None:
+        """Register the skill's directory as an allowed extra path.
+
+        For Bash/Verify, this allows the skill dir as a workdir.
+        For Write/Edit/MultiEdit/Format/RevertOwnChanges/PatchApply, this
+        allows writing to the skill dir even though it may be outside the
+        workspace (e.g. global skills in ~/.codeflow/skills/).
+        """
+        skill_dir = skill.path.resolve()
+        for tool_name in (
+            "Bash", "Verify", "Write", "Edit", "MultiEdit",
+            "Format", "RevertOwnChanges", "PatchApply",
+        ):
+            tool = self.tools.get(tool_name)
+            if tool is None:
+                continue
+            extra_paths = getattr(tool, "allowed_extra_paths", None)
+            if extra_paths is not None and skill_dir not in extra_paths:
+                extra_paths.append(skill_dir)
+
     async def execute_skill(self, skill_name: str, input_text: str) -> str:
         """Execute a skill, optionally as a subagent"""
         skill = self.skills.get(skill_name)
         if not skill:
             return f"Error: Skill '{skill_name}' not found"
         
+        # Ensure the skill's directory is accessible as a workdir for
+        # Bash / Verify so that skill-local scripts can be executed.
+        self._register_skill_path(skill)
+
         if skill.config.as_subagent:
             # Run as subagent
             config = SubAgentConfig(

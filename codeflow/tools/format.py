@@ -28,16 +28,31 @@ class FormatTool(BaseTool):
 
     def __init__(self, workspace_root: Path | str):
         self.workspace_root = Path(workspace_root).resolve()
+        # Extra paths allowed for writes outside workspace (e.g. skill dirs).
+        self.allowed_extra_paths: list[Path] = []
+
+    def _is_write_allowed(self, resolved: Path) -> bool:
+        """Check whether writing to *resolved* is permitted."""
+        try:
+            resolved.relative_to(self.workspace_root)
+            return True
+        except ValueError:
+            pass
+        for extra in self.allowed_extra_paths:
+            try:
+                resolved.relative_to(extra)
+                return True
+            except ValueError:
+                pass
+        return False
 
     async def execute(self, file_path: str) -> str:
         path = Path(file_path)
         if not path.is_absolute():
             return f"Error: Path must be absolute: {file_path}"
         resolved = path.resolve(strict=False)
-        try:
-            resolved.relative_to(self.workspace_root)
-        except ValueError:
-            return f"Error: Path is outside the workspace: {file_path}"
+        if not self._is_write_allowed(resolved):
+            return f"Error: Cannot write to path outside the workspace: {file_path}"
         if not resolved.exists():
             return f"Error: File not found: {file_path}"
         if resolved.suffix != ".py":

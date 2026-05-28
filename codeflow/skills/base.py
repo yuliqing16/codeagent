@@ -36,7 +36,15 @@ class Skill:
         return self.config.description
     
     def get_system_prompt(self, **context) -> str:
-        """Render the prompt template with context"""
+        """Render the prompt template with context.
+        
+        Automatically injects ``skill_path`` (absolute path of the skill
+        directory) so that prompts can reference scripts and resources
+        co-located with the skill.
+        """
+        # Always provide skill_path so prompts can reference skill-local files
+        if "skill_path" not in context:
+            context["skill_path"] = str(self.path.resolve())
         try:
             return self.prompt.format(**context)
         except KeyError:

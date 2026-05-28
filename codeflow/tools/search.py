@@ -31,12 +31,9 @@ def _resolve_search_path(
     except OSError as exc:
         return None, f"Error: Unable to resolve path {raw_path}: {exc}"
 
-    if not allow_workspace_escape:
-        try:
-            resolved.relative_to(workspace_root)
-        except ValueError:
-            return None, f"Error: Path is outside the workspace: {resolved}"
-
+    # Search tools are read-only – always allow external paths.
+    # The allow_workspace_escape flag is kept for backward compat but
+    # no longer blocks anything.
     return resolved, None
 
 

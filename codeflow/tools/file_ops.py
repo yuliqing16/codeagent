@@ -98,6 +98,8 @@ def _resolve_workspace_path(
     path_str: str,
     workspace_root: Optional[Path],
     allow_workspace_escape: bool = False,
+    restrict_write_outside_workspace: bool = False,
+    allowed_extra_paths: Optional[list[Path]] = None,
 ) -> tuple[Optional[Path], Optional[str]]:
     path = Path(path_str)
     if not path.is_absolute():
@@ -109,12 +111,35 @@ def _resolve_workspace_path(
     except OSError as exc:
         return None, f"Error: Unable to resolve path {path_str}: {exc}"
 
-    if workspace_root is not None and not allow_workspace_escape:
+    # Legacy allow_workspace_escape flag (kept for backward compat).
+    # When True, all path restrictions are bypassed.
+    if allow_workspace_escape:
+        return resolved, None
+
+    # When restrict_write_outside_workspace is True, block writes to paths
+    # outside the workspace (unless the path is in allowed_extra_paths).
+    # This is the new default for write tools.
+    if restrict_write_outside_workspace and workspace_root is not None:
+        inside = False
         try:
             resolved.relative_to(workspace_root)
+            inside = True
         except ValueError:
-            return None, f"Error: Path is outside the workspace: {path_str}"
+            pass
+        if not inside and allowed_extra_paths:
+            for extra in allowed_extra_paths:
+                try:
+                    resolved.relative_to(extra)
+                    inside = True
+                    break
+                except ValueError:
+                    pass
+        if not inside:
+            return None, f"Error: Cannot write to path outside the workspace: {path_str}"
 
+    # For read operations (restrict_write_outside_workspace=False),
+    # we no longer block paths outside the workspace.
+    # For write operations, the check above already handled it.
     return resolved, None
 
 
@@ -191,7 +216,7 @@ Usage:
         resolved_path, error = _resolve_workspace_path(
             file_path,
             self.workspace_root,
-            self.allow_workspace_escape,
+            allow_workspace_escape=self.allow_workspace_escape,
         )
         if error:
             return error
@@ -310,12 +335,16 @@ Usage:
         self.baseline = baseline or _DEFAULT_BASELINE
         self.security_level = security_level
         self.allow_workspace_escape = allow_workspace_escape
+        # Extra paths allowed for writes outside workspace (e.g. skill dirs).
+        self.allowed_extra_paths: list[Path] = []
 
     async def execute(self, file_path: str, content: str) -> str:
         resolved_path, error = _resolve_workspace_path(
             file_path,
             self.workspace_root,
-            self.allow_workspace_escape,
+            allow_workspace_escape=self.allow_workspace_escape,
+            restrict_write_outside_workspace=True,
+            allowed_extra_paths=self.allowed_extra_paths,
         )
         if error:
             return error
@@ -395,7 +424,7 @@ class LSTool(BaseTool):
         resolved_path, error = _resolve_workspace_path(
             path,
             self.workspace_root,
-            self.allow_workspace_escape,
+            allow_workspace_escape=self.allow_workspace_escape,
         )
         if error:
             return error
@@ -476,6 +505,8 @@ Usage:
         self.baseline = baseline or _DEFAULT_BASELINE
         self.security_level = security_level
         self.allow_workspace_escape = allow_workspace_escape
+        # Extra paths allowed for writes outside workspace (e.g. skill dirs).
+        self.allowed_extra_paths: list[Path] = []
 
     async def execute(
         self,
@@ -487,7 +518,9 @@ Usage:
         resolved_path, error = _resolve_workspace_path(
             file_path,
             self.workspace_root,
-            self.allow_workspace_escape,
+            allow_workspace_escape=self.allow_workspace_escape,
+            restrict_write_outside_workspace=True,
+            allowed_extra_paths=self.allowed_extra_paths,
         )
         if error:
             return error
@@ -612,12 +645,16 @@ Usage:
         self.baseline = baseline or _DEFAULT_BASELINE
         self.security_level = security_level
         self.allow_workspace_escape = allow_workspace_escape
+        # Extra paths allowed for writes outside workspace (e.g. skill dirs).
+        self.allowed_extra_paths: list[Path] = []
 
     async def execute(self, file_path: str, edits: list[dict]) -> str:
         resolved_path, error = _resolve_workspace_path(
             file_path,
             self.workspace_root,
-            self.allow_workspace_escape,
+            allow_workspace_escape=self.allow_workspace_escape,
+            restrict_write_outside_workspace=True,
+            allowed_extra_paths=self.allowed_extra_paths,
         )
         if error:
             return error
@@ -790,9 +827,16 @@ class RevertTool(BaseTool):
     def __init__(self, workspace_root: Optional[Path | str] = None, baseline: Optional[BaselineTracker] = None):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.baseline = baseline or _DEFAULT_BASELINE
+        # Extra paths allowed for writes outside workspace (e.g. skill dirs).
+        self.allowed_extra_paths: list[Path] = []
 
     async def execute(self, file_path: str) -> str:
-        resolved_path, error = _resolve_workspace_path(file_path, self.workspace_root)
+        resolved_path, error = _resolve_workspace_path(
+            file_path,
+            self.workspace_root,
+            restrict_write_outside_workspace=True,
+            allowed_extra_paths=self.allowed_extra_paths,
+        )
         if error:
             return error
         if resolved_path is None:
@@ -834,6 +878,8 @@ class PatchApplyTool(BaseTool):
     def __init__(self, workspace_root: Optional[Path | str] = None, baseline: Optional[BaselineTracker] = None):
         self.workspace_root = _normalize_workspace_root(workspace_root)
         self.baseline = baseline or _DEFAULT_BASELINE
+        # Extra paths allowed for writes outside workspace (e.g. skill dirs).
+        self.allowed_extra_paths: list[Path] = []
 
     async def execute(self, patch: str) -> str:
         try:
@@ -845,10 +891,23 @@ class PatchApplyTool(BaseTool):
                 if self.workspace_root is None:
                     return "Error: workspace_root is required for PatchApply"
                 path = (self.workspace_root / relative_path).resolve(strict=False)
+                # Write restriction: only allow workspace paths + extra paths
+                write_ok = False
                 try:
                     path.relative_to(self.workspace_root)
+                    write_ok = True
                 except ValueError:
-                    return f"Error: Patch path is outside the workspace: {relative_path}"
+                    pass
+                if not write_ok:
+                    for extra in self.allowed_extra_paths:
+                        try:
+                            path.relative_to(extra)
+                            write_ok = True
+                            break
+                        except ValueError:
+                            pass
+                if not write_ok:
+                    return f"Error: Cannot write to path outside the workspace: {relative_path}"
                 self.baseline.capture(path)
                 original = path.read_text(encoding="utf-8") if path.exists() else ""
                 updated[path] = _apply_hunks(original, hunks)
