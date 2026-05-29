@@ -756,7 +756,14 @@ class InputContainer(Vertical):
         input_label = "Prompt"
         if self._input_widget is not None:
             input_label = self._input_widget.current_mode.value.capitalize()
-        return f"{self._collaboration_mode.label} · {input_label} · Shift+Tab mode · Shift+RightClick copy/paste"
+        model_name = ""
+        try:
+            app = self.app
+            model_name = getattr(app.settings.model, "current_model", "") or ""
+        except Exception:
+            pass
+        model_part = f" · {model_name}" if model_name else ""
+        return f"{self._collaboration_mode.label} · {input_label} · Shift+Tab mode{model_part}"
 
     def _refresh_mode_hint(self):
         if self._mode_hint_widget is not None:
