@@ -83,15 +83,28 @@ def main():
         sys.exit(result.exit_code)
 
     # Interactive TUI mode
-    # Allow Ctrl+C to send SIGINT signal (Textual disables this by default)
-    os.environ["TEXTUAL_ALLOW_SIGNALS"] = "1"
 
     # Register exit report handler - ensures report is printed on any exit
     atexit.register(print_exit_report)
 
-    # Register signal handlers for Ctrl+C and kill
-    signal.signal(signal.SIGINT, signal_handler)
+    # Handle SIGTERM gracefully (e.g. kill command), but do NOT register
+    # SIGINT here – Textual needs to own Ctrl+C so it can route it to
+    # the focused widget (e.g. Input.action_copy) instead of hard-exiting.
     signal.signal(signal.SIGTERM, signal_handler)
+
+    # NOTE: Do NOT set TEXTUAL_ALLOW_SIGNALS=1.  When that env-var is
+    # set, Textual leaves the termios ISIG flag enabled, so Ctrl+C
+    # generates a real SIGINT before Textual can intercept it as a key
+    # event.  Combined with a SIGINT handler that calls sys.exit(), the
+    # application would quit immediately on every Ctrl+C press, making
+    # it impossible to copy selected text or cancel just the current
+    # operation.
+    #
+    # Without TEXTUAL_ALLOW_SIGNALS, Textual clears ISIG in its driver
+    # and receives Ctrl+C as an ordinary key event.  The App-level
+    # binding then routes it to action_cancel_operation (which cancels
+    # the running request) or, when the Input widget has a selection,
+    # to Input.action_copy (copy the selection to clipboard).
 
     app = CodeFlowApp(debug=debug_enabled, continue_last=args.continue_last)
     app.run()

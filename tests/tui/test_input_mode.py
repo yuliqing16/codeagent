@@ -98,13 +98,24 @@ class TestInputMode:
         widget = UserInput()
         widget.current_mode = InputMode.PROMPT
 
+        # In prompt mode, arrow keys are not handled by UserInput's
+        # custom logic – they fall through to Input._on_key.  We verify
+        # that _on_key does NOT call event.stop() for arrow keys.
+        from unittest.mock import patch, AsyncMock
+
         event = MagicMock()
         event.key = "up"
+        event.character = ""
+        event.is_printable = False
 
-        handled = widget.on_key(event)
+        # Patch super()._on_key to avoid needing a running App
+        with patch.object(Input, "_on_key", new_callable=AsyncMock):
+            import asyncio
+            asyncio.get_event_loop().run_until_complete(widget._on_key(event))
 
-        assert handled is False
-        event.prevent_default.assert_not_called()
+            # Arrow key in PROMPT mode should not be stopped by our override
+            event.stop.assert_not_called()
+            event.prevent_default.assert_not_called()
 
 
 class InputTestApp(App):

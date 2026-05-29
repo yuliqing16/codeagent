@@ -15,6 +15,11 @@ from codeflow.collaboration import CollaborationMode
 from codeflow.input_history import InputHistoryStore
 from codeflow.tui.widgets.status_bar import StatusBarWidget
 
+# Separator used when pasting multi-line text into the single-line input.
+# Replaces newlines so that the pasted content stays on one line while
+# still preserving a visual boundary between the original lines.
+_PASTE_LINE_SEP = " ⏎ "
+
 
 class InputMode(Enum):
     """Input mode types"""
@@ -324,18 +329,79 @@ class UserInput(Input):
             # Not a command - hide completer
             self.post_message(self.CompletionCancel())
     
-    def on_key(self, event: Key):
-        """Handle key events for completion navigation and mode reset"""
+    def _on_paste(self, event):
+        """Handle paste events.
+
+        Textual's default Input._on_paste only keeps the first line.
+        We join all lines with a visible separator so that multi-line
+        paste content is not silently discarded.
+        """
+        if event.text:
+            # Replace newlines with a visible line separator so multi-line
+            # paste content remains usable in the single-line input.
+            pasted = _PASTE_LINE_SEP.join(event.text.splitlines()) or event.text
+            selection = self.selection
+            if selection.is_empty:
+                self.insert_text_at_cursor(pasted)
+            else:
+                self.replace(pasted, *selection)
+        event.stop()
+
+    def action_paste(self) -> None:
+        """Paste from the system clipboard (falling back to Textual's internal one).
+
+        Textual's built-in ``action_paste`` only reads from the in-process
+        clipboard which is invisible to other applications.  We try the OS
+        clipboard first so that ``Ctrl+V`` works with content copied outside
+        the TUI.
+        """
+        text = self._read_system_clipboard() or self.app.clipboard
+        if text:
+            # Join multi-line content with a visible separator.
+            text = _PASTE_LINE_SEP.join(text.splitlines()) or text
+            start, end = self.selection
+            self.replace(text, start, end)
+
+    @staticmethod
+    def _read_system_clipboard() -> str:
+        """Attempt to read from the OS clipboard (Wayland / X11 / macOS)."""
+        import subprocess
+        for cmd in (
+            ["pbpaste"],
+            ["wl-paste", "--no-newline"],
+            ["xclip", "-selection", "clipboard", "-o"],
+            ["xsel", "--clipboard", "--output"],
+        ):
+            try:
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
+                if result.returncode == 0 and result.stdout:
+                    return result.stdout
+            except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+                continue
+        return ""
+
+    async def _on_key(self, event: Key) -> None:
+        """Override Input._on_key to handle mode-specific keys and intercept Ctrl+D."""
         key = event.key
         character = event.character or ""
         completion_navigation_active = self._completion_navigation_active()
-        
+
+        # Ctrl+D: quit the app – don't let Input treat it as a printable char
+        if key == "ctrl+d":
+            return
+
         # ESC: clear input and reset to prompt mode
         if key == "escape":
             self._set_value_programmatically("")
             self.current_mode = InputMode.PROMPT
             self.post_message(self.CompletionCancel())
-            return False  # Don't prevent default, let parent handle too
+            # Let the event continue bubbling so App-level handlers also see it
+            return
 
         # Switch compact prompt prefixes without inserting the mode character into input text.
         if not self.value and character in {"/", "!"}:
@@ -345,15 +411,17 @@ class UserInput(Input):
             else:
                 self.post_message(self.CompletionCancel())
             event.prevent_default()
-            return True
+            event.stop()
+            return
 
         # Backspace on an empty non-prompt mode returns to normal prompt mode.
         if key == "backspace" and not self.value and self.current_mode != InputMode.PROMPT:
             self.current_mode = InputMode.PROMPT
             self.post_message(self.CompletionCancel())
             event.prevent_default()
-            return True
-        
+            event.stop()
+            return
+
         # Command history keeps arrow ownership once navigation has started;
         # otherwise the open command palette would consume the next arrow key.
         if (
@@ -366,28 +434,34 @@ class UserInput(Input):
             and self._navigate_history(key)
         ):
             event.prevent_default()
-            return True
+            event.stop()
+            return
 
         # Navigation keys when completer might be active
         if key == "up" and completion_navigation_active:
             self.post_message(self.CompletionNavigate("up"))
             event.prevent_default()
-            return True
+            event.stop()
+            return
         elif key == "down" and completion_navigation_active:
             self.post_message(self.CompletionNavigate("down"))
             event.prevent_default()
-            return True
+            event.stop()
+            return
         elif key == "tab" and completion_navigation_active:
             # Tab to complete
             self.post_message(self.CompletionSelect())
             event.prevent_default()
-            return True
+            event.stop()
+            return
 
         if key in {"up", "down"} and self._navigate_history(key):
             event.prevent_default()
-            return True
-        
-        return False
+            event.stop()
+            return
+
+        # Delegate all other keys (including printable chars) to Input._on_key
+        await super()._on_key(event)
     
     def apply_completion(self, command_name: str):
         self._set_value_programmatically(f"{command_name} ", cursor_position=len(command_name) + 1)
@@ -682,7 +756,7 @@ class InputContainer(Vertical):
         input_label = "Prompt"
         if self._input_widget is not None:
             input_label = self._input_widget.current_mode.value.capitalize()
-        return f"{self._collaboration_mode.label} · {input_label} · Shift+Tab to switch mode"
+        return f"{self._collaboration_mode.label} · {input_label} · Shift+Tab mode · Shift+RightClick copy/paste"
 
     def _refresh_mode_hint(self):
         if self._mode_hint_widget is not None:

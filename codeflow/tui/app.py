@@ -168,7 +168,7 @@ class CodeFlowApp(App):
     
     BINDINGS = [
         Binding("escape", "cancel_operation", "Cancel"),
-        Binding("ctrl+c", "cancel_operation", show=False, priority=True),
+        Binding("ctrl+d", "quit", "Quit", show=False),
         Binding("shift+tab", "cycle_collaboration_mode", show=False, priority=True),
     ]
     
@@ -678,8 +678,22 @@ class CodeFlowApp(App):
         self._refresh_sidebar()
         self._focus_input()
     
+    def copy_to_clipboard(self, text: str) -> None:
+        """Copy text to both Textual's internal clipboard *and* the system clipboard.
+
+        Textual's default only stores in ``self._clipboard`` which is invisible to
+        other applications.  We also push to the OS clipboard (Wayland / X11 /
+        macOS) so that the user can paste into any external program.
+        """
+        super().copy_to_clipboard(text)
+        try:
+            from codeflow.utils.clipboard import copy_to_clipboard
+            copy_to_clipboard(text)
+        except Exception:
+            pass
+
     def action_cancel_operation(self):
-        """Cancel the currently running operation"""
+        """Cancel the currently running operation."""
         if not self._is_running:
             return
         
