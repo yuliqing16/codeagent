@@ -3,7 +3,7 @@
 import inspect
 from pathlib import Path
 
-from codeflow.commands.base import BaseCommand, CommandContext, CommandResult
+from codeflow.commands.base import BaseCommand, CommandAction, CommandContext, CommandResult
 from codeflow.commands.builtin import (
     AboutCommand,
     AgentCommand,
@@ -79,34 +79,22 @@ class AgentSlashCommand(BaseCommand):
         self.usage = f"/{self.name} [input]"
 
     async def execute(self, ctx: CommandContext) -> CommandResult:
-        agent = getattr(ctx.app, "agent", None)
-        if agent is None:
-            return CommandResult(success=False, message="Agent not initialized")
-
-        subagent_system = getattr(agent, "subagent_system", None)
-        if subagent_system is None:
-            agent.initialize_subagent_system()
-            subagent_system = agent.subagent_system
-
-        if subagent_system is None:
-            return CommandResult(success=False, message="Subagent system not available")
-
         input_text = " ".join(ctx.args).strip()
         if input_text:
-            handle = await subagent_system.spawn(
-                input_text,
-                agent_type=self.name,
-                instructions=self.agent_role.instructions,
-                tools=self.agent_role.tools,
-                max_turns=self.agent_role.max_turns,
-                timeout=self.agent_role.timeout,
+            return CommandResult(
+                success=True,
+                actions=[
+                    CommandAction(
+                        type="start_agent_turn",
+                        payload={
+                            "prompt": input_text,
+                            "subagent": True,
+                            "subagent_type": self.name,
+                        },
+                    )
+                ],
             )
-            result = await subagent_system.wait_completion(handle.task_id, timeout=self.agent_role.timeout)
-            content = result.content if result.success else f"SubAgent failed: {result.error}"
-        else:
-            content = f"Subagent `{self.name}` loaded and ready."
-
-        return CommandResult(success=True, message=content)
+        return CommandResult(success=True, message=f"Subagent `{self.name}` loaded and ready.")
 
 
 def build_builtin_command_registry(

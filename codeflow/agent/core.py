@@ -486,39 +486,53 @@ class Agent:
         allowed_tools: Optional[set[str]] = None,
         collaboration_mode: Optional[CollaborationMode] = None,
         model: Optional[str] = None,
+        subagent_type: Optional[str] = None,
     ) -> str:
         del model
-        request_mode = collaboration_mode or self.collaboration_mode
-        mode_allowed_tools = get_mode_allowed_tools(request_mode, self.tools.list_names())
-
-        if mode_allowed_tools is None:
-            subagent_tools = None if allowed_tools is None else sorted(allowed_tools)
-        elif allowed_tools is None:
-            subagent_tools = sorted(mode_allowed_tools)
-        else:
-            subagent_tools = sorted(set(allowed_tools) & set(mode_allowed_tools))
-
-        default_prompt = (
-            "You are a focused coding assistant running as an isolated subagent. "
-            "Complete the assigned task efficiently. "
-            "Use available tools as needed. "
-            "Return a clear summary of what you did."
-        )
-        mode_prompts = get_mode_system_prompts(request_mode)
-        system_prompt = "\n\n".join([default_prompt, *mode_prompts])
-
         system = self.initialize_subagent_system()
-        handle = await system.spawn(
-            input_text,
-            agent_type="general-purpose",
-            instructions=system_prompt,
-            tools=subagent_tools,
-            max_turns=3,
-            timeout=300,
-        )
-        result = await system.wait_completion(handle.task_id, timeout=300)
 
-        content = result.content if result.success else f"SubAgent failed: {result.error or 'unknown error'}"
+        if subagent_type is not None:
+            role = system.role_loader.resolve(subagent_type, model_client=self.model_client)
+            handle = await system.spawn(
+                input_text,
+                agent_type=subagent_type,
+                instructions=role.instructions,
+                tools=role.tools,
+                max_turns=role.max_turns,
+                timeout=role.timeout,
+            )
+            result = await system.wait_completion(handle.task_id, timeout=role.timeout)
+            content = result.content if result.success else f"SubAgent failed: {result.error or 'unknown error'}"
+        else:
+            request_mode = collaboration_mode or self.collaboration_mode
+            mode_allowed_tools = get_mode_allowed_tools(request_mode, self.tools.list_names())
+
+            if mode_allowed_tools is None:
+                subagent_tools = None if allowed_tools is None else sorted(allowed_tools)
+            elif allowed_tools is None:
+                subagent_tools = sorted(mode_allowed_tools)
+            else:
+                subagent_tools = sorted(set(allowed_tools) & set(mode_allowed_tools))
+
+            default_prompt = (
+                "You are a focused coding assistant running as an isolated subagent. "
+                "Complete the assigned task efficiently. "
+                "Use available tools as needed. "
+                "Return a clear summary of what you did."
+            )
+            mode_prompts = get_mode_system_prompts(request_mode)
+            system_prompt = "\n\n".join([default_prompt, *mode_prompts])
+
+            handle = await system.spawn(
+                input_text,
+                agent_type="general-purpose",
+                instructions=system_prompt,
+                tools=subagent_tools,
+                max_turns=3,
+                timeout=300,
+            )
+            result = await system.wait_completion(handle.task_id, timeout=300)
+            content = result.content if result.success else f"SubAgent failed: {result.error or 'unknown error'}"
 
         self.context.add_message("user", input_text)
         self.context.add_message("assistant", content)

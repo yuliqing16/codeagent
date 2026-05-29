@@ -435,31 +435,13 @@ class AgentCommand(BaseCommand):
         agent_type = ctx.args[0]
         input_text = " ".join(ctx.args[1:]) if len(ctx.args) > 1 else ""
 
-        agent = getattr(ctx.app, "agent", None)
-        if agent is None:
-            return CommandResult(success=False, message="Agent not initialized")
+        if not input_text:
+            agent = getattr(ctx.app, "agent", None)
+            subagent_system = getattr(agent, "subagent_system", None) if agent else None
+            if subagent_system is None:
+                return CommandResult(success=True, message=f"Agent `{agent_type}` — type /agent {agent_type} <prompt> to invoke")
 
-        subagent_system = getattr(agent, "subagent_system", None)
-        if subagent_system is None:
-            agent.initialize_subagent_system()
-            subagent_system = agent.subagent_system
-
-        if subagent_system is None:
-            return CommandResult(success=False, message="Subagent system not available")
-
-        role = subagent_system.role_loader.resolve(agent_type, model_client=subagent_system.model_client)
-        if input_text:
-            handle = await subagent_system.spawn(
-                input_text,
-                agent_type=agent_type,
-                instructions=role.instructions,
-                tools=role.tools,
-                max_turns=role.max_turns,
-                timeout=role.timeout,
-            )
-            result = await subagent_system.wait_completion(handle.task_id, timeout=role.timeout)
-            content = result.content if result.success else f"SubAgent failed: {result.error}"
-        else:
+            role = subagent_system.role_loader.resolve(agent_type, model_client=subagent_system.model_client)
             content = (
                 f"Agent `{role.name}`: {role.description}\n"
                 f"  Tools: {', '.join(role.tools) if role.tools else 'all'}\n"
@@ -467,8 +449,21 @@ class AgentCommand(BaseCommand):
                 f"  Max turns: {role.max_turns}, Timeout: {role.timeout}s\n"
                 f"\nUsage: /agent {agent_type} <prompt>"
             )
+            return CommandResult(success=True, message=content)
 
-        return CommandResult(success=True, message=content)
+        return CommandResult(
+            success=True,
+            actions=[
+                CommandAction(
+                    type="start_agent_turn",
+                    payload={
+                        "prompt": input_text,
+                        "subagent": True,
+                        "subagent_type": agent_type,
+                    },
+                )
+            ],
+        )
 
 
 class SkillsCommand(BaseCommand):

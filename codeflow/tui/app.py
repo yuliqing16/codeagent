@@ -777,6 +777,7 @@ class CodeFlowApp(App):
         allowed_tools: set[str] | None = None,
         model: str | None = None,
         as_subagent: bool = False,
+        subagent_type: str | None = None,
     ):
         chat = self.query_one("#chat-panel", ChatWidget)
         input_container = self.query_one("#input-container", InputContainer)
@@ -861,6 +862,7 @@ class CodeFlowApp(App):
                     user_text,
                     collaboration_mode=request_mode,
                     allowed_tools=allowed_tools,
+                    subagent_type=subagent_type,
                 )
                 self._streaming_started = True
                 status_bar.update_status("streaming")
@@ -939,6 +941,7 @@ class CodeFlowApp(App):
         allowed_tools: set[str] | None = None,
         model: str | None = None,
         as_subagent: bool = False,
+        subagent_type: str | None = None,
     ):
         try:
             await self._submit_prompt_message(
@@ -947,6 +950,7 @@ class CodeFlowApp(App):
                 allowed_tools=allowed_tools,
                 model=model,
                 as_subagent=as_subagent,
+                subagent_type=subagent_type,
             )
         finally:
             self._is_running = False
@@ -958,6 +962,7 @@ class CodeFlowApp(App):
         allowed_tools: set[str] | None = None,
         model: str | None = None,
         as_subagent: bool = False,
+        subagent_type: str | None = None,
     ):
         """Schedule a prompt request without blocking Textual event handling."""
         if self._is_running:
@@ -974,6 +979,7 @@ class CodeFlowApp(App):
                 allowed_tools=allowed_tools,
                 model=model,
                 as_subagent=as_subagent,
+                subagent_type=subagent_type,
             )
         )
         self._current_request_task = task
@@ -1075,6 +1081,7 @@ class CodeFlowApp(App):
                 allowed_tools=allowed_tools,
                 model=model,
                 as_subagent=bool(payload.get("subagent")),
+                subagent_type=str(payload.get("subagent_type", "")) or None,
             )
             return
 
