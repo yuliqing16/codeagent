@@ -32,6 +32,7 @@ class Agent:
     """Main agent orchestrating LLM, tools, and context"""
 
     MAX_TOOL_TURNS = 50
+    TODO_NUDGE_THRESHOLD = 3
 
     def __init__(
         self,
@@ -71,6 +72,7 @@ class Agent:
         self.verification_status = verification_status
         self.collaboration_mode = CollaborationMode.BUILD
         self._cancelled = False
+        self._tool_turns_since_todo = 0
         self.subagent_system: SubAgentSystem | None = None
         
         # Update available skills in context
@@ -170,6 +172,7 @@ class Agent:
             else:
                 allowed_tool_names &= set(mode_allowed_tools)
 
+            self._inject_plan_state()
             messages = self.context.build_messages(extra_system_prompts=extra_system_prompts)
             tool_specs = self.tools.to_openai_tools(allowed_names=allowed_tool_names)
             if not tool_specs:
@@ -271,6 +274,23 @@ class Agent:
                         tool_call_id=tc["id"],
                     )
 
+                # Track TodoWrite usage and inject nudge if needed
+                todo_called = any(tc.get("name") == "TodoWrite" for tc in ordered_tool_calls)
+                if todo_called:
+                    self._tool_turns_since_todo = 0
+                else:
+                    self._tool_turns_since_todo += 1
+
+                if self._should_nudge_todo():
+                    nudge_text = (
+                        "<system-reminder>"
+                        "You have an active plan but haven't updated TodoWrite recently. "
+                        "Mark completed items and advance in_progress before continuing."
+                        "</system-reminder>"
+                    )
+                    last_msg = self.context.conversation_layer.messages[-1]
+                    last_msg.content += "\n" + nudge_text
+
                 # Auto-prune after tool execution if context is getting full
                 if self._auto_compress and self.context.should_warn_compression():
                     self.context.prune_tool_outputs()
@@ -344,6 +364,53 @@ class Agent:
             first = result.splitlines()[0] if result else "Verification: unknown"
             command = args.get("command") or "auto"
             self.context.record_fact("verification", str(command), first.replace("Verification: ", ""))
+
+    def _inject_plan_state(self) -> None:
+        """Inject the current plan state into the volatile system message.
+
+        This ensures the model can see its plan on every turn, even after
+        micro_compact replaces the original TodoWrite tool result with a
+        placeholder.  The plan text lives in the volatile message (alongside
+        session facts and loaded files), so updating it costs no extra
+        KV-cache invalidation beyond what the volatile block already pays.
+        """
+        todo_tool = self.tools.get("TodoWrite")
+        if not todo_tool or not hasattr(todo_tool, "get_todos"):
+            self.context.set_plan_text("")
+            return
+        todos = todo_tool.get_todos()
+        if not todos:
+            self.context.set_plan_text("")
+            return
+        lines = ["# Active plan (update with TodoWrite after completing each item)"]
+        for item in todos:
+            icon = "✔" if item.status == "completed" else ("►" if item.status == "in_progress" else "□")
+            lines.append(f"  {icon} {item.content}")
+        self.context.set_plan_text("\n".join(lines))
+
+    def _should_nudge_todo(self) -> bool:
+        """Decide whether to inject a <system-reminder> nudge prompting
+        the model to update its TodoWrite plan.
+
+        The nudge fires when:
+        1. There is an active plan (TodoWrite has been called and todos exist)
+        2. The model has executed TODO_NUDGE_THRESHOLD tool-call turns
+           without calling TodoWrite
+        3. The plan is not yet fully completed (some items are still
+           pending or in_progress)
+
+        This mirrors Claude Code's approach of injecting <system-reminder>
+        tags into tool results when task tools haven't been used recently.
+        """
+        if self._tool_turns_since_todo < self.TODO_NUDGE_THRESHOLD:
+            return False
+        todo_tool = self.tools.get("TodoWrite")
+        if not todo_tool or not hasattr(todo_tool, "get_todos"):
+            return False
+        todos = todo_tool.get_todos()
+        if not todos:
+            return False
+        return any(t.status != "completed" for t in todos)
 
     def _create_subagent_context(self) -> ContextManager:
         """Create an isolated context seeded with the same stable prefix.

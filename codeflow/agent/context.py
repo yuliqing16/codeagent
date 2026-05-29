@@ -526,6 +526,7 @@ class ContextManager:
         self.project_docs_layer = ProjectDocsLayer()
         self.conversation_layer = ConversationLayer()
         self.session_facts: dict[tuple[str, str], str] = {}
+        self._plan_text: str = ""
         # system_overlays maps an optional tag -> overlay content. Untagged
         # overlays are tracked under the key None and accumulate as a list so
         # ad-hoc additions still work, while tagged overlays (e.g. "skill:foo")
@@ -662,6 +663,7 @@ class ContextManager:
         self.project_layer.clear()
         self._system_overlays.clear()
         self.session_facts.clear()
+        self._plan_text = ""
 
     def record_fact(self, category: str, key: str, value: str) -> None:
         """Record a compact structured fact that should survive summarization."""
@@ -669,6 +671,15 @@ class ContextManager:
             return
         self._rendered_tokens_cache = None
         self.session_facts[(category, key)] = value
+
+    def set_plan_text(self, text: str) -> None:
+        """Set or clear the plan reminder text injected into the volatile
+        system message.  Unlike overlays (which live in the stable prefix
+        and invalidate the entire KV-cache on change), plan text is placed
+        in the volatile message that already changes every turn, so
+        updating it costs no extra cache invalidation."""
+        self._rendered_tokens_cache = None
+        self._plan_text = text
 
     def _render_facts(self) -> str:
         """Render session facts as a text block for inclusion in the merged
@@ -698,6 +709,7 @@ class ContextManager:
             + overlay_tokens
             + env_tokens
             + fact_tokens
+            + (len(self.system_layer._encoder.encode(self._plan_text)) if self._plan_text else 0)
             + self.project_layer.count_tokens()
             + self.project_docs_layer.count_tokens()
             + self.conversation_layer.count_tokens()
@@ -916,6 +928,12 @@ class ContextManager:
         facts_parts: list[str] = []
         if facts_text:
             facts_parts.append(facts_text)
+
+        # [VOLATILE] Active plan state – refreshed by the Agent before
+        # each request.  Placed in the volatile message alongside facts
+        # so that plan updates never invalidate the stable prefix cache.
+        if self._plan_text:
+            facts_parts.append(self._plan_text)
 
         # [VOLATILE] Loaded files – may be added/removed
         file_msgs = self.project_layer.render(budget=project_budget)
