@@ -383,6 +383,94 @@ class MonitorCommand(BaseCommand):
         return CommandResult(success=not is_error, message=result)
 
 
+class AgentsCommand(BaseCommand):
+    """List available subagents (built-in + custom)"""
+
+    name = "agents"
+    description = "List available subagents"
+    category = "Agent"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        agent = getattr(ctx.app, "agent", None)
+        if agent is None:
+            return CommandResult(success=True, message="No agents available (agent not initialized)")
+
+        subagent_system = getattr(agent, "subagent_system", None)
+        if subagent_system is None:
+            return CommandResult(success=True, message="No subagent system initialized. Run a task first.")
+
+        try:
+            role_names = subagent_system.role_loader.list_names()
+        except Exception:
+            role_names = []
+
+        if not role_names:
+            return CommandResult(success=True, message="No subagents available")
+
+        lines = ["Available subagents:"]
+        for name in role_names:
+            role = subagent_system.role_loader.resolve(name, model_client=None)
+            source = "built-in" if name in ("general-purpose", "explore", "plan") else "custom"
+            nick = f" [{role.nickname}]" if role.nickname else ""
+            tools_info = f" (tools: {', '.join(role.tools)})" if role.tools else " (all tools)"
+            writes = " [write]" if role.allow_writes else ""
+            lines.append(
+                f"  • {name}{nick} — {source}{writes}{tools_info}"
+            )
+        return CommandResult(success=True, message="\n".join(lines))
+
+
+class AgentCommand(BaseCommand):
+    """Invoke a specific subagent"""
+
+    name = "agent"
+    description = "Invoke a specific subagent (e.g. /agent explore Search for async patterns)"
+    category = "Agent"
+    argument_hint = "<agent_type> [input]"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        if not ctx.args:
+            return CommandResult(success=True, message="Usage: /agent <agent_type> [input]")
+
+        agent_type = ctx.args[0]
+        input_text = " ".join(ctx.args[1:]) if len(ctx.args) > 1 else ""
+
+        agent = getattr(ctx.app, "agent", None)
+        if agent is None:
+            return CommandResult(success=False, message="Agent not initialized")
+
+        subagent_system = getattr(agent, "subagent_system", None)
+        if subagent_system is None:
+            agent.initialize_subagent_system()
+            subagent_system = agent.subagent_system
+
+        if subagent_system is None:
+            return CommandResult(success=False, message="Subagent system not available")
+
+        role = subagent_system.role_loader.resolve(agent_type, model_client=subagent_system.model_client)
+        if input_text:
+            handle = await subagent_system.spawn(
+                input_text,
+                agent_type=agent_type,
+                instructions=role.instructions,
+                tools=role.tools,
+                max_turns=role.max_turns,
+                timeout=role.timeout,
+            )
+            result = await subagent_system.wait_completion(handle.task_id, timeout=role.timeout)
+            content = result.content if result.success else f"SubAgent failed: {result.error}"
+        else:
+            content = (
+                f"Agent `{role.name}`: {role.description}\n"
+                f"  Tools: {', '.join(role.tools) if role.tools else 'all'}\n"
+                f"  Writes: {'allowed' if role.allow_writes else 'disabled'}\n"
+                f"  Max turns: {role.max_turns}, Timeout: {role.timeout}s\n"
+                f"\nUsage: /agent {agent_type} <prompt>"
+            )
+
+        return CommandResult(success=True, message=content)
+
+
 class SkillsCommand(BaseCommand):
     """List available skills"""
     

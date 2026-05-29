@@ -6,6 +6,8 @@ from pathlib import Path
 from codeflow.commands.base import BaseCommand, CommandContext, CommandResult
 from codeflow.commands.builtin import (
     AboutCommand,
+    AgentCommand,
+    AgentsCommand,
     AuthCommand,
     ChatCommand,
     ClearCommand,
@@ -62,6 +64,51 @@ class SkillSlashCommand(BaseCommand):
         return CommandResult(success=not str(result).lower().startswith("error:"), message=str(result))
 
 
+class AgentSlashCommand(BaseCommand):
+    """Expose a registered subagent directly as a slash command."""
+
+    category = "Agent"
+    source = "agent"
+
+    def __init__(self, agent_role):
+        self.agent_role = agent_role
+        self.name = agent_role.name
+        self.description = agent_role.description or f"Invoke subagent {agent_role.name}"
+        self.aliases = ()
+        self.argument_hint = "[input]"
+        self.usage = f"/{self.name} [input]"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        agent = getattr(ctx.app, "agent", None)
+        if agent is None:
+            return CommandResult(success=False, message="Agent not initialized")
+
+        subagent_system = getattr(agent, "subagent_system", None)
+        if subagent_system is None:
+            agent.initialize_subagent_system()
+            subagent_system = agent.subagent_system
+
+        if subagent_system is None:
+            return CommandResult(success=False, message="Subagent system not available")
+
+        input_text = " ".join(ctx.args).strip()
+        if input_text:
+            handle = await subagent_system.spawn(
+                input_text,
+                agent_type=self.name,
+                instructions=self.agent_role.instructions,
+                tools=self.agent_role.tools,
+                max_turns=self.agent_role.max_turns,
+                timeout=self.agent_role.timeout,
+            )
+            result = await subagent_system.wait_completion(handle.task_id, timeout=self.agent_role.timeout)
+            content = result.content if result.success else f"SubAgent failed: {result.error}"
+        else:
+            content = f"Subagent `{self.name}` loaded and ready."
+
+        return CommandResult(success=True, message=content)
+
+
 def build_builtin_command_registry(
     cwd: str | Path | None = None,
     agent=None,
@@ -84,6 +131,8 @@ def build_builtin_command_registry(
     registry.register(MonitorCommand())
     registry.register(SkillsCommand())
     registry.register(SkillCommand())
+    registry.register(AgentsCommand())
+    registry.register(AgentCommand())
     registry.register(QuitCommand())
     registry.register(ModelCommand())
     registry.register(EndpointsCommand())
@@ -107,4 +156,11 @@ def build_builtin_command_registry(
             for skill in skills.values():
                 if registry.get(skill.name) is None:
                     registry.register(SkillSlashCommand(skill))
+        subagent_system = getattr(agent, "subagent_system", None)
+        if subagent_system is not None:
+            for name in subagent_system.role_loader.list_names():
+                if registry.get(name) is not None:
+                    continue
+                role = subagent_system.role_loader.resolve(name, model_client=None)
+                registry.register(AgentSlashCommand(role))
     return registry

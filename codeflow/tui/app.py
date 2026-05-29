@@ -1258,6 +1258,8 @@ class CodeFlowApp(App):
             )
         elif canonical_name in {"skill"}:
             items.extend(self._skill_completion_items())
+        elif canonical_name in {"agent"}:
+            items.extend(self._agent_completion_items())
         elif canonical_name in {"resume"}:
             items.extend(self._session_completion_items())
         elif canonical_name == "chat":
@@ -1299,6 +1301,30 @@ class CodeFlowApp(App):
             )
             for skill in sorted(skills)
         ]
+
+    def _agent_completion_items(self) -> list[CompletionItem]:
+        try:
+            subagent_system = getattr(self.agent, "subagent_system", None)
+            if subagent_system is None:
+                return []
+            names = subagent_system.role_loader.list_names()
+        except Exception:
+            return []
+        result = []
+        for name in sorted(names):
+            role = subagent_system.role_loader.resolve(name, model_client=None)
+            nick = f" ({role.nickname})" if role.nickname else ""
+            desc = role.description[:60] if role.description else "subagent"
+            result.append(
+                CompletionItem(
+                    value=name,
+                    label=name + nick,
+                    description=desc,
+                    category="Agent",
+                    source="agent",
+                )
+            )
+        return result
 
     def _session_completion_items(self) -> list[CompletionItem]:
         sessions = self.session_manager.list_sessions()
