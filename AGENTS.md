@@ -20,7 +20,7 @@ CodeFlow is a modular Python application built with Textual for the TUI. It foll
 - **model**: API client for OpenAI-compatible services; supports multiple configured endpoints, enabled-endpoint model aggregation, and both OpenAI Chat Completions and Responses protocols
 - **agent**: Core agent logic, context management, subagent execution
 - **tools**: File operations, shell execution, search, web fetch, todo management, verification, repository mapping, eval support
-  - File tools: `Read` (2000-line default, binary-safe), `Write` (simple overwrite by default; strict mode restores read-before-write/mtime guards), `Edit` (unique-string replace), `MultiEdit` (atomic multi-edit), `LS`, `Diff`, `PatchApply`, `RevertOwnChanges`, `Format`
+  - File tools: `Read` (token-budget-based with smart middle truncation, 10k default token budget replaces old 2000-line cap; preserves head/tail of large files; supports `token_budget`, `offset`, `limit` parameters; metadata header shows file path, line count, and token count), `ReadBatch` (reads multiple files in one call with shared token budget), `Write` (simple overwrite by default; strict mode restores read-before-write/mtime guards), `Edit` (unique-string replace), `MultiEdit` (atomic multi-edit), `LS`, `Diff`, `PatchApply`, `RevertOwnChanges`, `Format`
   - Search/context tools: `Glob`, `Grep`, `RepoMap`
   - Process tools: `Bash`, `Verify`; timeout values are in **milliseconds** where tool schemas expose `timeout`
   - Background task tool: `Monitor`
@@ -82,4 +82,4 @@ Entry point: `codeflow/__main__.py`
 - **Code Style**: Follow PEP 8, use type hints, `snake_case` for functions/variables, `PascalCase` for classes.
 - **Async**: Use `async/await` properly; test async code with `pytest-asyncio`.
 
-*Last updated: 2026-05-24*
+*Last updated: 2026-05-30*

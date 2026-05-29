@@ -9,8 +9,15 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from codeflow.tools.base import BaseTool
+from codeflow.utils.truncation import (
+    DEFAULT_READ_TOKEN_BUDGET,
+    MAX_READ_TOKEN_BUDGET,
+    select_lines_with_token_budget,
+    format_truncation_marker,
+)
 
 
+# Legacy constant kept for backward compatibility with tests / imports.
 DEFAULT_READ_LIMIT = 2000
 MAX_LINE_LENGTH = 2000
 BINARY_SNIFF_BYTES = 8192
@@ -165,10 +172,14 @@ class ReadTool(BaseTool):
 
 Usage:
 - The file_path parameter may be absolute or relative to the workspace
-- By default, it reads up to 2000 lines starting from the beginning of the file
-- You can optionally specify a 1-based line offset and limit for long files
+- By default, the output is limited by a TOKEN BUDGET (not a fixed line count)
+  so large files are automatically truncated in the middle, preserving the
+  head (imports, definitions) and tail (closing functions, exports).
+- If the file exceeds the budget, a truncation marker shows the skipped range.
+- Use offset/limit to read a specific contiguous region (no middle truncation).
 - Any lines longer than 2000 characters will be truncated
 - Results are returned as `<line>: <content>` with original line numbers preserved
+- The output includes a metadata header with file path, total lines, and token info
 - You have the capability to call multiple tools in a single response"""
 
     parameters = {
@@ -180,11 +191,19 @@ Usage:
             },
             "offset": {
                 "type": "integer",
-                "description": "The 1-based line number to start reading from"
+                "description": "The 1-based line number to start reading from (disables middle truncation)"
             },
             "limit": {
                 "type": "integer",
-                "description": "The number of lines to read"
+                "description": "The number of lines to read (disables middle truncation)"
+            },
+            "token_budget": {
+                "type": "integer",
+                "description": (
+                    "Maximum tokens the output may consume. "
+                    f"Default {DEFAULT_READ_TOKEN_BUDGET}, max {MAX_READ_TOKEN_BUDGET}. "
+                    "Only specify if you need more or less context."
+                )
             }
         },
         "required": ["file_path"],
@@ -212,6 +231,7 @@ Usage:
         file_path: str,
         offset: Optional[int] = None,
         limit: Optional[int] = None,
+        token_budget: Optional[int] = None,
     ) -> str:
         resolved_path, error = _resolve_workspace_path(
             file_path,
@@ -243,20 +263,20 @@ Usage:
                 return f"Error: File is not valid UTF-8 ({exc})"
 
             lines = content.splitlines()
+            indexed_lines = list(enumerate(lines, start=1))
 
-            start_line = max(1, int(offset)) if offset is not None else 1
-            if start_line > len(lines) + 1:
-                selected_lines: list[tuple[int, str]] = []
-            else:
-                indexed_lines = list(enumerate(lines, start=1))
-                selected_lines = indexed_lines[start_line - 1 :]
+            # Resolve token budget
+            effective_budget = DEFAULT_READ_TOKEN_BUDGET
+            if token_budget is not None:
+                effective_budget = max(1, min(int(token_budget), MAX_READ_TOKEN_BUDGET))
 
-            effective_limit = (
-                int(limit) if limit is not None else DEFAULT_READ_LIMIT
+            # Use the new token-budget-based selection
+            truncation = select_lines_with_token_budget(
+                indexed_lines,
+                token_budget=effective_budget,
+                offset=offset,
+                limit=limit,
             )
-            effective_limit = max(0, effective_limit)
-            truncated_by_limit = len(selected_lines) > effective_limit
-            selected_lines = selected_lines[:effective_limit]
 
             resolved_str = str(resolved_path.resolve())
             self.baseline.capture(resolved_path)
@@ -264,21 +284,39 @@ Usage:
             try:
                 self.read_mtimes[resolved_str] = resolved_path.stat().st_mtime
             except OSError:
-                # If we cannot stat now, drop any stale entry so that
-                # downstream Write/Edit cannot rely on a phantom timestamp.
                 self.read_mtimes.pop(resolved_str, None)
 
-            result = []
-            for line_number, line in selected_lines:
+            # Build metadata header
+            rel_path = _short_workspace_path(resolved_path, self.workspace_root)
+            header_parts = [f"File: {rel_path}"]
+            header_parts.append(f"Lines: {truncation.total_lines}")
+            if truncation.total_tokens > 0:
+                header_parts.append(f"Tokens: ~{truncation.total_tokens:,}")
+            if truncation.truncated:
+                header_parts.append("[truncated]")
+
+            result = [f"# {' | '.join(header_parts)}"]
+
+            # Render head lines
+            for line_number, line in truncation.lines[:truncation.head_line_count]:
                 if len(line) > MAX_LINE_LENGTH:
                     line = line[:MAX_LINE_LENGTH] + "... (truncated)"
                 result.append(f"{line_number}: {line}")
 
-            if truncated_by_limit:
-                result.append(
-                    f"... ({len(lines) - len(selected_lines) - (start_line - 1)} more lines, "
-                    f"use offset/limit to read further)"
+            # Insert truncation marker if needed
+            if truncation.truncated and truncation.skipped_line_start > 0:
+                marker = format_truncation_marker(
+                    truncation.skipped_line_start,
+                    truncation.skipped_line_end,
+                    truncation.total_tokens,
                 )
+                result.append(marker)
+
+                # Render tail lines
+                for line_number, line in truncation.lines[truncation.head_line_count:]:
+                    if len(line) > MAX_LINE_LENGTH:
+                        line = line[:MAX_LINE_LENGTH] + "... (truncated)"
+                    result.append(f"{line_number}: {line}")
 
             return "\n".join(result)
         except Exception as exc:
@@ -286,6 +324,97 @@ Usage:
 
 
 FileReadTool = ReadTool
+
+
+class ReadBatchTool(BaseTool):
+    """Reads multiple files in a single call with shared token budget."""
+
+    name = "ReadBatch"
+    read_only = True
+    description = """Reads multiple files from the local filesystem in a single call.
+
+Usage:
+- Provide a list of file paths (absolute or relative to workspace)
+- All files share a combined token budget; files that fit are shown in full,
+  and those that exceed their per-file share are middle-truncated
+- Each file output is separated by a header line
+- Use this when you need to read several related files at once (e.g. a module + its test)
+- For a single file, prefer the Read tool"""
+
+    parameters = {
+        "type": "object",
+        "properties": {
+            "file_paths": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "List of file paths to read, absolute or relative to the workspace",
+            },
+            "token_budget": {
+                "type": "integer",
+                "description": (
+                    "Combined token budget for all files. "
+                    f"Default {DEFAULT_READ_TOKEN_BUDGET}, max {MAX_READ_TOKEN_BUDGET}. "
+                    "Budget is distributed equally across files."
+                ),
+            },
+        },
+        "required": ["file_paths"],
+        "additionalProperties": False,
+    }
+
+    def __init__(
+        self,
+        workspace_root: Optional[Path | str] = None,
+        read_tracker: Optional[set[str]] = None,
+        read_mtimes: Optional[dict[str, float]] = None,
+        project_context_loader: Optional[ProjectContextLoader] = None,
+        baseline: Optional[BaselineTracker] = None,
+        allow_workspace_escape: bool = False,
+    ):
+        self.workspace_root = _normalize_workspace_root(workspace_root)
+        self.read_tracker = read_tracker if read_tracker is not None else set()
+        self.read_mtimes = read_mtimes if read_mtimes is not None else {}
+        self.project_context_loader = project_context_loader
+        self.baseline = baseline or _DEFAULT_BASELINE
+        self.allow_workspace_escape = allow_workspace_escape
+
+    async def execute(
+        self,
+        file_paths: list[str],
+        token_budget: Optional[int] = None,
+    ) -> str:
+        if not file_paths:
+            return "Error: file_paths must be a non-empty list"
+
+        effective_budget = DEFAULT_READ_TOKEN_BUDGET
+        if token_budget is not None:
+            effective_budget = max(1, min(int(token_budget), MAX_READ_TOKEN_BUDGET))
+
+        per_file_budget = max(100, effective_budget // len(file_paths))
+
+        # Reuse a single ReadTool instance for consistent tracking.
+        read_tool = ReadTool(
+            workspace_root=self.workspace_root,
+            read_tracker=self.read_tracker,
+            read_mtimes=self.read_mtimes,
+            project_context_loader=self.project_context_loader,
+            baseline=self.baseline,
+            allow_workspace_escape=self.allow_workspace_escape,
+        )
+
+        results: list[str] = []
+        for fp in file_paths:
+            result = await read_tool.execute(
+                file_path=fp,
+                token_budget=per_file_budget,
+            )
+            results.append(result)
+
+        # Sync back tracker state from the shared read_tool.
+        self.read_tracker.update(read_tool.read_tracker)
+        self.read_mtimes.update(read_tool.read_mtimes)
+
+        return "\n\n---\n\n".join(results)
 
 
 class WriteTool(BaseTool):

@@ -21,6 +21,7 @@ from codeflow.tools.file_ops import (
     MultiEditTool,
     PatchApplyTool,
     ReadTool,
+    ReadBatchTool,
     RevertTool,
     WriteTool,
 )
@@ -174,6 +175,16 @@ def build_runtime(
 
     tools.register(
         ReadTool(
+            workspace_root=workspace_root,
+            read_tracker=read_tracker,
+            read_mtimes=read_mtimes,
+            project_context_loader=load_project_context_for_path,
+            baseline=baseline,
+            allow_workspace_escape=allow_workspace_escape,
+        )
+    )
+    tools.register(
+        ReadBatchTool(
             workspace_root=workspace_root,
             read_tracker=read_tracker,
             read_mtimes=read_mtimes,

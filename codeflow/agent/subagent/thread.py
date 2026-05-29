@@ -223,7 +223,7 @@ class SubAgentThread:
         if not isinstance(args, dict):
             return
         file_path = args.get("file_path") or args.get("path") or args.get("pattern")
-        if name in ("Read", "Glob", "Grep", "LS") and file_path:
+        if name in ("Read", "ReadBatch", "Glob", "Grep", "LS") and file_path:
             self._files_read.append(str(file_path))
         elif name in ("Write", "Edit", "MultiEdit", "PatchApply", "RevertOwnChanges") and file_path:
             self._files_changed.append(str(file_path))

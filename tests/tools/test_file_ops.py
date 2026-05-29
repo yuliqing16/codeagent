@@ -4,6 +4,25 @@ from pathlib import Path
 from codeflow.tools.file_ops import FileReadTool, FileWriteTool, LSTool
 
 
+def _extract_numbered_lines(lines: list[str]) -> list[str]:
+    """Extract lines that follow the `<number>: <content>` pattern.
+
+    This filters out metadata headers (`# File: ...`) and truncation
+    markers that may also contain `: `.
+    """
+    result = []
+    for ln in lines:
+        if ln.startswith("# "):
+            continue
+        if ln.startswith("..."):
+            continue
+        # Must match "NUMBER: content" where NUMBER is digits
+        colon_pos = ln.find(": ")
+        if colon_pos > 0 and ln[:colon_pos].isdigit():
+            result.append(ln)
+    return result
+
+
 @pytest.mark.asyncio
 async def test_file_read():
     with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".txt") as f:
@@ -12,8 +31,9 @@ async def test_file_read():
         
         tool = FileReadTool(workspace_root=Path(f.name).parent)
         result = await tool.execute(file_path=f.name)
-        # Result includes line numbers in cat -n format
+        # Result includes metadata header and line numbers
         assert "hello world" in result
+        assert result.splitlines()[0].startswith("# File:")
 
 
 @pytest.mark.asyncio
@@ -46,6 +66,8 @@ async def test_file_read_accepts_relative_path_inside_workspace(tmp_path: Path):
     result = await tool.execute(file_path="test.txt")
 
     assert "hello" in result
+    # Header should show relative path
+    assert "test.txt" in result.splitlines()[0]
 
 
 @pytest.mark.asyncio
@@ -69,7 +91,9 @@ async def test_file_read_uses_one_based_offset_and_original_line_numbers(tmp_pat
     tool = FileReadTool(workspace_root=tmp_path)
     result = await tool.execute(file_path=str(file_path), offset=3, limit=2)
 
-    assert result.splitlines() == ["3: c", "4: d"]
+    # Result now includes a header line, so check content lines only
+    content_lines = _extract_numbered_lines(result.splitlines())
+    assert content_lines == ["3: c", "4: d"]
 
 
 @pytest.mark.asyncio
@@ -87,6 +111,9 @@ async def test_file_read_triggers_project_context_loader(tmp_path: Path):
 
     assert "print" in result
     assert loaded_paths == [file_path.resolve()]
+    # Header should show relative path from workspace root
+    header = result.splitlines()[0]
+    assert "src/feature/module.py" in header
 
 
 @pytest.mark.asyncio
@@ -355,7 +382,8 @@ async def test_multi_edit_atomic_on_failure(tmp_path: Path):
 
 
 @_pytest.mark.asyncio
-async def test_read_default_limit_2000_lines(tmp_path: Path):
+async def test_read_default_uses_token_budget(tmp_path: Path):
+    """Read tool now uses token budget instead of fixed 2000-line limit."""
     from codeflow.tools.file_ops import FileReadTool
 
     file_path = tmp_path / "big.txt"
@@ -364,12 +392,61 @@ async def test_read_default_limit_2000_lines(tmp_path: Path):
     tool = FileReadTool(workspace_root=tmp_path)
     result = await tool.execute(file_path=str(file_path))
     lines = result.splitlines()
-    # 2000 numbered lines + a trailing "... (X more lines ...)" hint
-    numbered = [ln for ln in lines if ln[:5].split(":", 1)[0].isdigit()]
-    assert len(numbered) == 2000
+
+    # Should have a metadata header
+    assert lines[0].startswith("# File:")
+    assert "Lines: 5000" in lines[0]
+    assert "Tokens:" in lines[0]
+
+    # With default 10k token budget, the file may be truncated or fit entirely.
+    # What matters is that we get significantly more than the old 2000-line
+    # cap AND that the first/last lines are preserved.
+    numbered = _extract_numbered_lines(lines)
+    assert len(numbered) > 2000  # more than old fixed limit
     assert numbered[0] == "1: 0"
-    assert numbered[-1] == "2000: 1999"
-    assert any("more lines" in ln for ln in lines)
+    # Last line should be preserved (either directly or via tail)
+    assert any(ln.startswith("5000:") for ln in numbered)
+
+
+@_pytest.mark.asyncio
+async def test_read_middle_truncation_for_large_file(tmp_path: Path):
+    """Large file exceeding token budget gets middle-truncated."""
+    from codeflow.tools.file_ops import FileReadTool
+
+    file_path = tmp_path / "huge.py"
+    # Each line is ~80 chars, so ~20 tokens per line.
+    # 1000 lines = ~20k tokens > 5k budget → truncation.
+    file_path.write_text("\n".join(
+        f"# This is line number {i:04d} with some content to make it longer"
+        for i in range(1000)
+    ) + "\n")
+
+    tool = FileReadTool(workspace_root=tmp_path)
+    result = await tool.execute(file_path=str(file_path), token_budget=5000)
+
+    assert "[truncated]" in result
+    assert "lines skipped" in result
+    # First and last line should be preserved
+    assert "1: " in result
+    assert "1000: " in result
+
+
+@_pytest.mark.asyncio
+async def test_read_explicit_offset_limit_no_truncation(tmp_path: Path):
+    """offset/limit mode returns contiguous slice without middle truncation."""
+    from codeflow.tools.file_ops import FileReadTool
+
+    file_path = tmp_path / "lines.txt"
+    file_path.write_text("a\nb\nc\nd\n")
+
+    tool = FileReadTool(workspace_root=tmp_path)
+    result = await tool.execute(file_path=str(file_path), offset=3, limit=2)
+
+    # Should still include header
+    assert result.splitlines()[0].startswith("# File:")
+    # But the content lines should be 3: c and 4: d
+    content_lines = _extract_numbered_lines(result.splitlines())
+    assert content_lines == ["3: c", "4: d"]
 
 
 @_pytest.mark.asyncio
@@ -501,3 +578,47 @@ async def test_patch_apply_applies_unified_diff(tmp_path: Path):
 
     assert "Applied patch" in result
     assert file_path.read_text() == "x = 2\n"
+
+
+# ──────────────────────────────────────────────────────────
+# ReadBatchTool tests
+# ──────────────────────────────────────────────────────────
+
+
+@_pytest.mark.asyncio
+async def test_read_batch_reads_multiple_files(tmp_path: Path):
+    from codeflow.tools.file_ops import ReadBatchTool
+
+    (tmp_path / "a.txt").write_text("hello from a")
+    (tmp_path / "b.txt").write_text("hello from b")
+
+    tool = ReadBatchTool(workspace_root=tmp_path)
+    result = await tool.execute(file_paths=["a.txt", "b.txt"])
+
+    assert "hello from a" in result
+    assert "hello from b" in result
+    # Should have two file sections separated by ---
+    assert "---" in result
+
+
+@_pytest.mark.asyncio
+async def test_read_batch_empty_paths_rejected():
+    from codeflow.tools.file_ops import ReadBatchTool
+
+    tool = ReadBatchTool()
+    result = await tool.execute(file_paths=[])
+
+    assert "Error" in result
+
+
+@_pytest.mark.asyncio
+async def test_read_batch_handles_missing_file(tmp_path: Path):
+    from codeflow.tools.file_ops import ReadBatchTool
+
+    (tmp_path / "exists.txt").write_text("I exist")
+
+    tool = ReadBatchTool(workspace_root=tmp_path)
+    result = await tool.execute(file_paths=["exists.txt", "missing.txt"])
+
+    assert "I exist" in result
+    assert "Error" in result  # missing.txt should produce an error section

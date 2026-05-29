@@ -287,10 +287,17 @@ class CodeFlowApp(App):
 
         file_path = args.get("file_path")
         if not file_path:
+            # ReadBatch uses file_paths (plural); sync each file separately.
+            if name == "ReadBatch":
+                file_paths = args.get("file_paths", [])
+                for fp in file_paths:
+                    self._sync_file_context_from_tool(
+                        "Read", {"file_path": fp}, is_error, result
+                    )
             return
 
         path = Path(file_path)
-        if name == "Read":
+        if name in ("Read", "ReadBatch"):
             if not path.exists():
                 return
             try:
