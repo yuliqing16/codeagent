@@ -218,7 +218,7 @@ class ReplRunner:
 
     def _on_subagent_event(self, event):
         """Handle subagent events in REPL."""
-        from codeflow.agent.subagent import SubAgentEvent
+        from codeflow.agent.subagent.types import SubAgentEvent
         if not isinstance(event, SubAgentEvent):
             return
         if event.event_type == "started":

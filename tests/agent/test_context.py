@@ -371,24 +371,31 @@ def test_hierarchical_summary_rendering():
 
 
 def test_create_bridge_summary():
-    from codeflow.agent.subagent import SubAgent, SubAgentConfig
-    from unittest.mock import Mock
-    
-    subagent = SubAgent(
+    from unittest.mock import MagicMock
+    from codeflow.agent.subagent.types import AgentRoleConfig
+    from codeflow.agent.subagent.thread import SubAgentThread
+    from codeflow.agent.context import ContextManager
+
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    config = AgentRoleConfig(name="test", description="test task", instructions="Helper", max_turns=5)
+    ctx = ContextManager()
+    thread = SubAgentThread(
         task_id="test-task",
-        model_client=Mock(),
-        tool_registry=Mock(),
-        config=SubAgentConfig(system_prompt="Test", max_turns=5)
+        model_client=mock_client,
+        tool_registry=MagicMock(),
+        config=config,
+        context=ctx,
     )
-    subagent.context.add_message("user", "Do something")
-    subagent.context.add_message(
+    thread.context.add_message("user", "Do something")
+    thread.context.add_message(
         "assistant", "Done it",
-        tool_calls=[ToolCall(id="1", name="Read")]
+        tool_calls=[ToolCall(id="1", name="Read", arguments="{}")]
     )
-    subagent.context.add_message("tool", "file content", tool_call_id="1")
-    subagent.context.add_message("assistant", "Here's the result")
-    
-    bridge = subagent.create_bridge_summary()
+    thread.context.add_message("tool", "file content", tool_call_id="1")
+    thread.context.add_message("assistant", "Here's the result")
+
+    bridge = thread.build_bridge_summary()
     assert "test-task" in bridge
     assert "Read" in bridge
 

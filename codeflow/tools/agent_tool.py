@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import uuid
 from typing import Optional
-
-from codeflow.agent.subagent import SubAgentConfig, SUBAGENT_TYPES
 from codeflow.tools.base import BaseTool
+from codeflow.agent.subagent.tools import SUBAGENT_TOOL_SCHEMAS
 
 
 class AgentTool(BaseTool):
-
     name = "Agent"
     description = (
         "Launch a sub-agent for a CLEARLY INDEPENDENT research or search task.\n\n"
@@ -43,13 +40,7 @@ class AgentTool(BaseTool):
             },
             "subagent_type": {
                 "type": "string",
-                "description": (
-                    "The type of specialized agent to use: "
-                    "'general-purpose' (all tools), "
-                    "'explore' (Glob, Grep, Read, LS, Bash), "
-                    "'plan' (Glob, Grep, Read, LS). "
-                    "Defaults to 'general-purpose'."
-                ),
+                "description": "The type of specialized agent to use: 'general-purpose', 'explore', 'plan', or a custom agent name",
             },
             "system_prompt": {
                 "type": "string",
@@ -70,15 +61,15 @@ class AgentTool(BaseTool):
             },
             "allow_writes": {
                 "type": "boolean",
-                "description": "Allow the subagent to use file-mutating tools. Defaults to false; read/search/verification tools remain available.",
+                "description": "Allow the subagent to use file-mutating tools. Defaults to false.",
             },
         },
         "required": ["description", "prompt"],
         "additionalProperties": False,
     }
 
-    def __init__(self, agent) -> None:
-        self._agent = agent
+    def __init__(self, subagent_system) -> None:
+        self._system = subagent_system
 
     async def execute(
         self,
@@ -91,99 +82,23 @@ class AgentTool(BaseTool):
         timeout: int = 60,
         allow_writes: bool = False,
     ) -> str:
-        type_config = SUBAGENT_TYPES.get(subagent_type, SUBAGENT_TYPES["general-purpose"])
+        overrides = {}
+        if system_prompt:
+            overrides["instructions"] = system_prompt
+        if tools is not None:
+            overrides["tools"] = tools
+        if max_turns:
+            overrides["max_turns"] = max_turns
+        if timeout:
+            overrides["timeout"] = float(timeout)
+        if allow_writes:
+            overrides["allow_writes"] = True
 
-        if tools is None:
-            tools = self._resolve_type_tools(type_config, allow_writes)
-        else:
-            tools = self._allowed_tools_for_request(tools, allow_writes)
-
-        resolved_prompt = system_prompt or type_config["system_prompt"]
-        config = SubAgentConfig(
-            system_prompt=resolved_prompt,
-            tools=tools if tools else None,
-            max_turns=max_turns,
-            timeout=timeout,
-            description=description,
-            subagent_type=subagent_type,
-        )
-        task_id = str(uuid.uuid4())[:8]
-        return await self._agent.run_subagent_task(
-            prompt,
-            config=config,
-            task_id=task_id,
-            stream=False,
-        )
-
-    def _resolve_type_tools(self, type_config: dict, allow_writes: bool) -> list[str]:
-        type_tools = type_config.get("tools")
-        if type_tools is None:
-            return self._default_allowed_tools(allow_writes)
-        allowed: list[str] = []
-        for name in type_tools:
-            if self._is_allowed_subagent_tool(name, allow_writes):
-                allowed.append(name)
-        return allowed
+        handle = await self._system.spawn(prompt, agent_type=subagent_type, **overrides)
+        result = await self._system.wait_completion(handle.task_id, timeout=float(timeout))
+        return result.content if result.success else f"SubAgent failed: {result.error or 'unknown error'}"
 
     def is_parallel_safe(self, args: dict | None = None) -> bool:
         args = args or {}
         allow_writes = bool(args.get("allow_writes", False))
-        if allow_writes:
-            return False
-
-        subagent_type = str(args.get("subagent_type", ""))
-        if subagent_type:
-            type_config = SUBAGENT_TYPES.get(subagent_type, {})
-            if type_config.get("allow_writes", False):
-                return False
-
-        requested_tools = args.get("tools")
-        if requested_tools is None:
-            return True
-        if not isinstance(requested_tools, list):
-            return False
-
-        allowed_tools = self._allowed_tools_for_request(
-            [str(name) for name in requested_tools],
-            allow_writes=False,
-        )
-        return len(allowed_tools) == len(requested_tools)
-
-    def _allowed_tools_for_request(
-        self,
-        requested_tools: Optional[list[str]],
-        allow_writes: bool,
-    ) -> list[str]:
-        if requested_tools is None:
-            return self._default_allowed_tools(allow_writes)
-
-        allowed: list[str] = []
-        seen: set[str] = set()
-        for raw_name in requested_tools:
-            name = str(raw_name)
-            if name in seen:
-                continue
-            if not self._is_allowed_subagent_tool(name, allow_writes):
-                continue
-            allowed.append(name)
-            seen.add(name)
-        return allowed
-
-    def _default_allowed_tools(self, allow_writes: bool) -> list[str]:
-        allowed: list[str] = []
-        for name in self._agent.tools.list_names():
-            if self._is_allowed_subagent_tool(name, allow_writes):
-                allowed.append(name)
-        return allowed
-
-    def _is_allowed_subagent_tool(self, name: str, allow_writes: bool) -> bool:
-        tool = self._agent.tools.get(name)
-        if tool is None:
-            return False
-        if allow_writes:
-            return True
-        if getattr(tool, "mutates_files", False):
-            return False
-        if name == "Bash":
-            return False
-        return bool(getattr(tool, "read_only", False) or name == "Verify")
+        return not allow_writes

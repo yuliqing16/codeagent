@@ -34,6 +34,9 @@ from codeflow.tools.verify import VerificationStatus, VerifyTool
 from codeflow.tools.web import WebFetchTool, WebSearchTool
 from codeflow.tools.monitor import BackgroundTaskManager, MonitorTool
 from codeflow.tools.agent_tool import AgentTool
+from codeflow.agent.subagent.role import AgentRoleLoader
+from codeflow.agent.subagent.manager import SubAgentSystem
+from codeflow.config.paths import get_global_config_dir, get_project_config_dir
 from codeflow.tools.question import AskUserQuestionTool
 from codeflow.tools.plan_mode import EnterPlanModeTool, ExitPlanModeTool
 
@@ -278,7 +281,32 @@ def build_runtime(
         verification_status=verification_status,
     )
 
-    tools.register(AgentTool(agent))
+    tools.register(AgentTool(None))  # will be re-assigned below
+
+    # Initialize SubAgentSystem and wire up AgentTool
+    project_dir = get_project_config_dir()
+    global_dir = get_global_config_dir()
+    global_agents = global_dir / "agents"
+    project_agents = project_dir / "agents"
+
+    role_loader = AgentRoleLoader(
+        global_agents_dir=global_agents if global_agents.exists() else None,
+        project_agents_dir=project_agents if project_agents.exists() else None,
+    )
+
+    agent.subagent_system = SubAgentSystem(
+        model_client=model_client,
+        role_loader=role_loader,
+        max_threads=settings.subagent.max_threads,
+        max_depth=settings.subagent.max_depth,
+        on_event=on_subagent_event,
+        create_subagent_context=agent._create_subagent_context,
+        create_subagent_tool_registry=agent._create_subagent_tool_registry,
+        parent_messages=list(agent.context.conversation_layer.messages),
+    )
+
+    # Re-register AgentTool with proper subagent_system reference
+    tools._tools["Agent"] = AgentTool(agent.subagent_system)
     tools.register(AskUserQuestionTool(on_user_question=on_user_question))
     tools.register(EnterPlanModeTool(agent))
     tools.register(ExitPlanModeTool(agent))

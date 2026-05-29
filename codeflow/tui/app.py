@@ -32,7 +32,7 @@ from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.sidebar import AgentSidebarWidget, build_sidebar_state
 from codeflow.tui.widgets.tool_call import ToolCallWidget
 from codeflow.tui.widgets.subagent import SubAgentWidget
-from codeflow.agent.subagent import SubAgentEvent, SubAgentResult
+from codeflow.agent.subagent.types import SubAgentEvent, SubAgentResult
 from codeflow.tui.screens.model_select import EndpointManagerScreen, ModelSelectScreen
 from codeflow.commands.setup import build_builtin_command_registry
 from codeflow.commands.base import CommandAction

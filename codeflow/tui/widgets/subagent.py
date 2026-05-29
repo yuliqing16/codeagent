@@ -321,4 +321,4 @@ class SubAgentWidget(Static):
 
 
 # Late import to avoid circular dependency at module level
-from codeflow.agent.subagent import SubAgentResult  # noqa: E402
+from codeflow.agent.subagent.types import SubAgentResult

@@ -10,7 +10,9 @@ from codeflow.model.client import OpenAIClient, StreamChunk
 from codeflow.tools.registry import ToolRegistry
 from codeflow.skills.base import Skill
 from codeflow.skills.loader import SkillLoader
-from codeflow.agent.subagent import SubAgent, SubAgentConfig, SubAgentEvent
+from codeflow.agent.subagent.types import SubAgentResult, SubAgentEvent
+from codeflow.agent.subagent.manager import SubAgentSystem
+from codeflow.agent.subagent.role import AgentRoleLoader
 from codeflow.project_context import load_project_docs_for_path
 from codeflow.agent.tool_execution import (
     aggregate_tool_call_chunks,
@@ -69,6 +71,7 @@ class Agent:
         self.verification_status = verification_status
         self.collaboration_mode = CollaborationMode.BUILD
         self._cancelled = False
+        self.subagent_system: SubAgentSystem | None = None
         
         # Update available skills in context
         skill_list = []
@@ -414,60 +417,66 @@ class Agent:
             registry.register(cloned_tool)
         return registry
 
-    async def _run_subagent(
-        self,
-        input_text: str,
-        config: SubAgentConfig,
-        task_id: str,
-        stream: bool = False,
-    ) -> tuple[SubAgent, object]:
-        sub_context = self._create_subagent_context()
-        subagent = SubAgent(
-            task_id=task_id,
-            model_client=self.model_client,
-            tool_registry=self._create_subagent_tool_registry(sub_context),
-            config=config,
-            on_progress=self.on_subagent,
-            on_stream=self.on_stream if stream else None,
-            on_tool_start=self.on_tool_start,
-            on_tool_end=self.on_tool_end,
-            on_event=self.on_subagent_event,
-            context=sub_context,
+    async def initialize_subagent_system(self) -> SubAgentSystem:
+        if self.subagent_system is not None:
+            return self.subagent_system
+
+        from codeflow.config.paths import get_global_config_dir, get_project_config_dir
+        project_dir = get_project_config_dir()
+        global_dir = get_global_config_dir()
+
+        global_agents = global_dir / "agents" if global_dir else None
+        project_agents = project_dir / "agents" if project_dir else None
+
+        role_loader = AgentRoleLoader(
+            global_agents_dir=global_agents if global_agents and global_agents.exists() else None,
+            project_agents_dir=project_agents if project_agents and project_agents.exists() else None,
         )
-        result = await subagent.run(input_text)
-        return subagent, result
+
+        self.subagent_system = SubAgentSystem(
+            model_client=self.model_client,
+            role_loader=role_loader,
+            on_event=self.on_subagent_event,
+            create_subagent_context=self._create_subagent_context,
+            create_subagent_tool_registry=self._create_subagent_tool_registry,
+            parent_messages=list(self.context.conversation_layer.messages),
+        )
+        return self.subagent_system
 
     async def run_subagent_task(
         self,
         input_text: str,
-        config: SubAgentConfig,
+        config,  # AgentRoleConfig compatibility, or old SubAgentConfig dict
         task_id: str,
         stream: bool = False,
         record_parent_messages: bool = False,
     ) -> str:
-        """Run an isolated subagent and return a bridge summary for the parent."""
-        subagent, result = await self._run_subagent(
-            input_text=input_text,
-            config=config,
-            task_id=task_id,
-            stream=stream,
-        )
+        system = self.initialize_subagent_system()
 
-        if not result.success:
-            content = f"SubAgent failed: {result.error or 'unknown error'}"
-        else:
-            bridge_summary = subagent.create_bridge_summary()
-            result_content = result.content
-            if len(result_content) > 2000:
-                result_content = result_content[:2000] + "... [truncated]"
-            content = f"{bridge_summary}\n\n{result_content}"
+        instructions = config.system_prompt if hasattr(config, "system_prompt") else config.instructions
+        tools_list = config.tools if hasattr(config, "tools") and config.tools else None
+        max_t = config.max_turns if hasattr(config, "max_turns") else 3
+        timeout = config.timeout if hasattr(config, "timeout") else 300
+
+        handle = await system.spawn(
+            input_text,
+            agent_type="general-purpose",
+            instructions=instructions,
+            tools=tools_list,
+            max_turns=max_t,
+            timeout=timeout,
+        )
+        result = await system.wait_completion(handle.task_id, timeout=timeout)
+
+        content = result.content if result.success else f"SubAgent failed: {result.error or 'unknown error'}"
 
         if record_parent_messages:
             self.context.add_message("user", input_text)
             self.context.add_message("assistant", content)
-            self.context.record_response_length(
-                len(self.context.system_layer._encoder.encode(content))
-            )
+
+            encoder = getattr(self.context.system_layer, "_encoder", None)
+            if encoder is not None:
+                self.context.record_response_length(len(encoder.encode(content)))
 
         return content
 
@@ -480,16 +489,14 @@ class Agent:
     ) -> str:
         del model
         request_mode = collaboration_mode or self.collaboration_mode
-        mode_allowed_tools = get_mode_allowed_tools(
-            request_mode,
-            self.tools.list_names(),
-        )
+        mode_allowed_tools = get_mode_allowed_tools(request_mode, self.tools.list_names())
+
         if mode_allowed_tools is None:
-            subagent_tools = None if allowed_tools is None else set(allowed_tools)
+            subagent_tools = None if allowed_tools is None else sorted(allowed_tools)
         elif allowed_tools is None:
-            subagent_tools = set(mode_allowed_tools)
+            subagent_tools = sorted(mode_allowed_tools)
         else:
-            subagent_tools = set(allowed_tools) & set(mode_allowed_tools)
+            subagent_tools = sorted(set(allowed_tools) & set(mode_allowed_tools))
 
         default_prompt = (
             "You are a focused coding assistant running as an isolated subagent. "
@@ -499,17 +506,28 @@ class Agent:
         )
         mode_prompts = get_mode_system_prompts(request_mode)
         system_prompt = "\n\n".join([default_prompt, *mode_prompts])
-        config = SubAgentConfig(
-            system_prompt=system_prompt,
-            tools=sorted(subagent_tools) if subagent_tools is not None else None,
-        )
-        return await self.run_subagent_task(
+
+        system = self.initialize_subagent_system()
+        handle = await system.spawn(
             input_text,
-            config=config,
-            task_id=f"command-{str(uuid.uuid4())[:8]}",
-            stream=False,
-            record_parent_messages=True,
+            agent_type="general-purpose",
+            instructions=system_prompt,
+            tools=subagent_tools,
+            max_turns=3,
+            timeout=300,
         )
+        result = await system.wait_completion(handle.task_id, timeout=300)
+
+        content = result.content if result.success else f"SubAgent failed: {result.error or 'unknown error'}"
+
+        self.context.add_message("user", input_text)
+        self.context.add_message("assistant", content)
+
+        encoder = getattr(self.context.system_layer, "_encoder", None)
+        if encoder is not None:
+            self.context.record_response_length(len(encoder.encode(content)))
+
+        return content
     
     async def run_task(
         self,
@@ -561,21 +579,16 @@ class Agent:
         self._register_skill_path(skill)
 
         if skill.config.as_subagent:
-            # Run as subagent
-            config = SubAgentConfig(
-                system_prompt=skill.get_system_prompt(input=input_text),
+            system = self.initialize_subagent_system()
+            handle = await system.spawn(
+                input_text,
+                agent_type="general-purpose",
+                instructions=skill.get_system_prompt(input=input_text),
                 tools=skill.config.allowed_tools if skill.config.allowed_tools else None,
                 max_turns=skill.config.max_turns,
                 timeout=skill.config.timeout,
             )
-
-            subagent, result = await self._run_subagent(
-                input_text=input_text,
-                config=config,
-                task_id=f"skill-{skill_name}",
-                stream=True,
-            )
-            
+            result = await system.wait_completion(handle.task_id, timeout=skill.config.timeout)
             return result.content if result.success else f"Error: {result.error}"
         else:
             # Inject prompt directly. We tag the overlay by skill name so a

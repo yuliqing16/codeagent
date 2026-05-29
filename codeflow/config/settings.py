@@ -472,7 +472,8 @@ class UISettings(BaseModel):
 
 
 class SubAgentSettings(BaseModel):
-    max_concurrent: int = 3
+    max_threads: int = 6
+    max_depth: int = 1
     default_timeout: int = 300
 
 
@@ -549,7 +550,8 @@ ui:
   show_preview: true
 
 subagent:
-  max_concurrent: 3
+  max_threads: 6
+  max_depth: 1
   default_timeout: 300
 
 retry:
