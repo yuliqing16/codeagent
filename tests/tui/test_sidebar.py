@@ -10,6 +10,8 @@ from codeflow.tools.verify import VerificationStatus
 from codeflow.tui.widgets.preview import PreviewWidget
 from codeflow.tui.widgets.sidebar import (
     AgentSidebarWidget,
+    ChangedFile,
+    FileEntryWidget,
     SidebarState,
     SidebarTab,
     build_sidebar_state,
@@ -217,3 +219,98 @@ async def test_agent_sidebar_files_tab_embeds_preview_widget():
         preview = sidebar.query_one(PreviewWidget)
         assert preview.current_file == "demo.py"
         assert preview._current_content == "print('x')\n"
+
+
+def test_changed_files_empty_without_baseline():
+    state = build_sidebar_state(
+        context=ContextManager(max_tokens=100000),
+        model_client=OpenAIClient("https://api.test.com/v1", "key"),
+        settings=Settings(model=ModelSettings(current_model="gpt-4")),
+        skills={},
+        stats=SessionStats(),
+        collaboration_mode=CollaborationMode.BUILD,
+    )
+    assert state.changed_files == []
+
+
+@pytest.mark.asyncio
+async def test_changed_files_populated_from_baseline(tmp_path):
+    from codeflow.bootstrap import build_runtime
+
+    file_path = tmp_path / "changed.py"
+    file_path.write_text("x = 1\n", encoding="utf-8")
+    runtime = build_runtime(settings=Settings(), cwd=str(tmp_path))
+
+    read_tool = runtime.tools.get("Read")
+    write_tool = runtime.tools.get("Write")
+    await read_tool.execute(file_path=str(file_path))
+    await write_tool.execute(file_path=str(file_path), content="x = 2\n")
+
+    context = ContextManager(max_tokens=100000)
+    context.add_file(str(file_path), file_path.read_text(encoding="utf-8"))
+    state = build_sidebar_state(
+        context=context,
+        model_client=runtime.model_client,
+        settings=Settings(model=ModelSettings(current_model="gpt-4")),
+        skills={},
+        stats=SessionStats(),
+        collaboration_mode=CollaborationMode.BUILD,
+        baseline=runtime.baseline,
+        workspace_root=tmp_path,
+    )
+
+    assert len(state.changed_files) >= 1
+    cf = state.changed_files[0]
+    assert isinstance(cf, ChangedFile)
+    assert cf.status == "changed"
+    assert cf.rel_path == "changed.py"
+    assert "---" in cf.diff
+    assert "+++" in cf.diff
+    await runtime.model_client.close()
+
+
+@pytest.mark.asyncio
+async def test_sidebar_files_tab_shows_file_entry_widgets(tmp_path):
+    class TestApp(App):
+        def compose(self):
+            yield AgentSidebarWidget()
+
+    async with TestApp().run_test() as pilot:
+        sidebar = pilot.app.query_one(AgentSidebarWidget)
+        changed = [
+            ChangedFile(
+                path=str(tmp_path / "a.py"),
+                rel_path="a.py",
+                status="changed",
+                diff="--- a.py\n+++ a.py\n@@ -1 +1 @@\n-old\n+new\n",
+            ),
+            ChangedFile(
+                path=str(tmp_path / "b.py"),
+                rel_path="b.py",
+                status="created",
+                diff="--- /dev/null\n+++ b.py\n@@ -0,0 +1 @@\n+hello\n",
+            ),
+        ]
+        state = SidebarState(changed_files=changed)
+        sidebar.update_state(state)
+        sidebar.select_tab(SidebarTab.FILES)
+        await pilot.pause()
+
+        # Should have file entry widgets rendered
+        entries = sidebar.query(FileEntryWidget)
+        assert len(entries) == 2
+
+        # Click first entry to expand
+        first = entries.first()
+        first._expanded = True
+        first._render_entry()
+        await pilot.pause()
+
+        assert "▾" in str(first.render())
+
+        # Click again to collapse
+        first._expanded = False
+        first._render_entry()
+        await pilot.pause()
+
+        assert "▸" in str(first.render())

@@ -1495,7 +1495,7 @@ class TestPilotInteractions:
                 
                 # Post escape key event directly
                 from textual.events import Key
-                input_widget.on_key(Key("escape", "\x1b"))
+                input_widget._on_key(Key("escape", "\x1b"))
                 await pilot.pause()
                 
                 # Value should be cleared (based on app implementation)

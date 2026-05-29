@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -42,6 +43,15 @@ class FileSummary:
     token_count: int
     last_accessed: float = 0.0
     status: str = "untracked"
+
+
+@dataclass(slots=True)
+class ChangedFile:
+    """A file that has changed relative to the baseline snapshot."""
+    path: str
+    rel_path: str
+    status: str  # "created", "changed", "deleted"
+    diff: str = ""
 
 
 @dataclass(slots=True)
@@ -99,6 +109,7 @@ class SidebarState:
     skills: list[SkillSummary] = field(default_factory=list)
     active_subagents: int = 0
     subagent_descriptions: list[str] = field(default_factory=list)
+    changed_files: list[ChangedFile] = field(default_factory=list)
 
 
 def _format_tokens(tokens: int) -> str:
@@ -147,6 +158,7 @@ def build_sidebar_state(
     baseline: BaselineTracker | None = None,
     active_subagents: int = 0,
     subagent_descriptions: list[str] | None = None,
+    workspace_root: Path | str | None = None,
 ) -> SidebarState:
     """Build a pure sidebar state snapshot from app runtime objects."""
     current_tokens = context.count_rendered_tokens()
@@ -239,7 +251,62 @@ def build_sidebar_state(
         skills=skill_summaries,
         active_subagents=active_subagents,
         subagent_descriptions=list(subagent_descriptions or []),
+        changed_files=_build_changed_files(baseline, workspace_root),
     )
+
+
+def _build_changed_files(
+    baseline: BaselineTracker | None,
+    workspace_root: Path | str | None = None,
+) -> list[ChangedFile]:
+    """Build a list of changed files from the baseline tracker."""
+    if baseline is None:
+        return []
+    if workspace_root is None:
+        workspace_root = Path.cwd()
+    else:
+        workspace_root = Path(workspace_root).resolve()
+
+    changed: list[ChangedFile] = []
+    for key in baseline.keys():
+        path = Path(key)
+        # Only include files within the workspace
+        try:
+            rel = path.relative_to(workspace_root)
+        except ValueError:
+            continue
+        status = get_file_change_status(key, baseline=baseline)
+        if status in ("unchanged", "untracked", "unknown"):
+            continue
+        # Generate diff
+        baseline_content = baseline.get(key)
+        current_content: str | None = None
+        try:
+            if path.exists() and path.is_file():
+                current_content = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            pass
+
+        if baseline_content == current_content:
+            continue
+
+        before = [] if baseline_content is None else baseline_content.splitlines(keepends=True)
+        after = [] if current_content is None else current_content.splitlines(keepends=True)
+        diff_lines = list(difflib.unified_diff(
+            before, after,
+            fromfile=f"baseline/{rel}",
+            tofile=f"current/{rel}",
+            lineterm="",
+        ))
+        diff_text = "\n".join(diff_lines) if diff_lines else ""
+
+        changed.append(ChangedFile(
+            path=key,
+            rel_path=str(rel),
+            status=status,
+            diff=diff_text,
+        ))
+    return changed
 
 
 class SidebarTabButton(Static):
@@ -276,6 +343,95 @@ class SidebarTabButton(Static):
         self.post_message(self.Selected(self.tab))
 
 
+class FileEntryWidget(Static):
+    """A clickable file entry that shows/hides its diff on click."""
+
+    DEFAULT_CSS = """
+    FileEntryWidget {
+        width: 100%;
+        height: auto;
+        min-height: 1;
+        padding: 0 1;
+        color: #c9d6e6;
+        background: transparent;
+    }
+
+    FileEntryWidget:hover {
+        background: #1a2538;
+    }
+
+    FileEntryWidget .file-diff {
+        color: #8b9bb0;
+        background: #0d1321;
+        margin-top: 0;
+        margin-bottom: 1;
+        padding: 0 1;
+    }
+    """
+
+    class DiffToggled(Message):
+        """Posted when this file entry is clicked to toggle diff visibility."""
+
+        def __init__(self, path: str) -> None:
+            super().__init__()
+            self.path = path
+
+    def __init__(self, changed_file: ChangedFile, **kwargs):
+        self._changed_file = changed_file
+        self._expanded = False
+        super().__init__(**kwargs)
+
+    def on_mount(self) -> None:
+        self._render_entry()
+
+    def on_click(self, event: Click) -> None:
+        event.stop()
+        self._expanded = not self._expanded
+        self._render_entry()
+
+    def _render_entry(self) -> None:
+        cf = self._changed_file
+        status_style = {
+            "created": "#8bd5a0",
+            "changed": "#f3c37a",
+            "deleted": "#f87171",
+        }.get(cf.status, "#8b9bb0")
+        status_label = {
+            "created": "+",
+            "changed": "~",
+            "deleted": "-",
+        }.get(cf.status, "?")
+
+        arrow = "▾" if self._expanded else "▸"
+        header = Text()
+        header.append(f"{arrow} ", style="#8b9bb0")
+        header.append(f"{status_label} ", style=status_style)
+        header.append(cf.rel_path, style="#c9d6e6")
+
+        if self._expanded and cf.diff:
+            diff_text = self._colorize_diff(cf.diff)
+            self.update(Text.assemble(header, Text("\n"), diff_text))
+        else:
+            self.update(header)
+
+    @staticmethod
+    def _colorize_diff(diff: str) -> Text:
+        """Apply syntax coloring to unified diff output."""
+        result = Text()
+        for line in diff.splitlines():
+            if line.startswith("---") or line.startswith("+++"):
+                result.append(line + "\n", style="bold #c9d6e6")
+            elif line.startswith("@@"):
+                result.append(line + "\n", style="#79c7ff")
+            elif line.startswith("+"):
+                result.append(line + "\n", style="#8bd5a0")
+            elif line.startswith("-"):
+                result.append(line + "\n", style="#f87171")
+            else:
+                result.append(line + "\n", style="#8b9bb0")
+        return result
+
+
 class AgentSidebarWidget(VerticalScroll):
     """Right-side tabbed sidebar for agent runtime information."""
 
@@ -309,6 +465,18 @@ class AgentSidebarWidget(VerticalScroll):
         margin-bottom: 1;
     }
 
+    AgentSidebarWidget .changed-files-header {
+        height: 1;
+        color: #e6edf7;
+        text-style: bold;
+        margin-bottom: 0;
+    }
+
+    AgentSidebarWidget .no-changes {
+        color: #8b9bb0;
+        height: 1;
+    }
+
     AgentSidebarWidget PreviewWidget {
         height: auto;
         min-height: 12;
@@ -324,6 +492,7 @@ class AgentSidebarWidget(VerticalScroll):
         self._tab_buttons: dict[SidebarTab, SidebarTabButton] = {}
         self._body_widget = Static("", classes="sidebar-body")
         self._preview_widget = PreviewWidget()
+        self._file_entries: list[Static] = []
 
     @property
     def current_file(self) -> str:
@@ -370,12 +539,43 @@ class AgentSidebarWidget(VerticalScroll):
             else:
                 button.remove_class("active")
 
-        self._body_widget.update(self._render_active_tab())
+        if self.active_tab == SidebarTab.FILES:
+            self._body_widget.display = False
+            self._refresh_file_entries()
+        else:
+            self._body_widget.display = True
+            self._body_widget.update(self._render_active_tab())
+            self._remove_file_entries()
+
         self._preview_widget.display = self.active_tab == SidebarTab.FILES
 
+    def _refresh_file_entries(self):
+        """Rebuild file entry widgets when the Files tab is active."""
+        self._remove_file_entries()
+        changed = self.state.changed_files
+        if not changed:
+            header = Static("Changes (0)", classes="no-changes")
+            self.mount(header, before=self._preview_widget)
+            self._file_entries.append(header)
+            return
+        header = Static(f"Changes ({len(changed)})", classes="changed-files-header")
+        self.mount(header, before=self._preview_widget)
+        self._file_entries.append(header)
+        for cf in changed:
+            entry = FileEntryWidget(cf)
+            self.mount(entry, after=self._file_entries[-1])
+            self._file_entries.append(entry)
+
+    def _remove_file_entries(self):
+        """Remove all file entry widgets."""
+        for widget in self._file_entries:
+            try:
+                widget.remove()
+            except Exception:
+                pass
+        self._file_entries.clear()
+
     def _render_active_tab(self) -> Text:
-        if self.active_tab == SidebarTab.FILES:
-            return self._render_files()
         if self.active_tab == SidebarTab.ACTIVITY:
             return self._render_activity()
         if self.active_tab == SidebarTab.SKILLS:
@@ -439,22 +639,6 @@ class AgentSidebarWidget(VerticalScroll):
             for desc in state.subagent_descriptions[:3]:
                 text.append(f"  ● {desc[:36]}\n", style="#c9d6e6")
 
-        return text
-
-    def _render_files(self) -> Text:
-        text = Text()
-        text.append("Loaded Files\n", style="bold #d7e8ff")
-        if not self.state.loaded_files:
-            text.append("No loaded files\n", style="#8b9bb0")
-            text.append(f"Project docs: {self.state.project_doc_count}\n", style="#8b9bb0")
-            return text
-
-        for file_summary in self.state.loaded_files[:8]:
-            text.append(_short_path(file_summary.path), style="#c9d6e6")
-            text.append(
-                f"  {file_summary.status}  {file_summary.line_count} lines  {_format_tokens(file_summary.token_count)}\n",
-                style="#8b9bb0",
-            )
         return text
 
     def _render_activity(self) -> Text:

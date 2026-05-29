@@ -774,6 +774,7 @@ class CodeFlowApp(App):
                     baseline=self.baseline,
                     active_subagents=len(self._subagent_widgets),
                     subagent_descriptions=active_subagent_descs,
+                    workspace_root=Path.cwd(),
                 )
             )
         except Exception:
