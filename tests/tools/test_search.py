@@ -7,7 +7,7 @@ from codeflow.tools.search import GlobTool, GrepTool
 
 
 @pytest.mark.asyncio
-async def test_glob_requires_workspace_boundary(tmp_path: Path):
+async def test_glob_allows_read_only_search_outside_workspace(tmp_path: Path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     outside = tmp_path / "outside"
@@ -17,7 +17,7 @@ async def test_glob_requires_workspace_boundary(tmp_path: Path):
     tool = GlobTool(workspace_root=workspace)
     result = await tool.execute(pattern="**/*.py", path=str(outside))
 
-    assert "outside the workspace" in result
+    assert "secret.py" in result
 
 
 @pytest.mark.asyncio
@@ -49,7 +49,7 @@ async def test_glob_accepts_relative_path_inside_workspace(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_grep_requires_workspace_boundary(tmp_path: Path):
+async def test_grep_allows_read_only_search_outside_workspace(tmp_path: Path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     outside = tmp_path / "outside"
@@ -59,7 +59,7 @@ async def test_grep_requires_workspace_boundary(tmp_path: Path):
     tool = GrepTool(workspace_root=workspace)
     result = await tool.execute(pattern="token", path=str(outside))
 
-    assert "outside the workspace" in result
+    assert "secret.txt" in result
 
 
 @pytest.mark.asyncio

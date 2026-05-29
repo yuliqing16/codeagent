@@ -21,31 +21,31 @@ EXPLORE_TOOLS = ["Glob", "Grep", "Read", "LS", "Bash"]
 PLAN_TOOLS = ["Glob", "Grep", "Read", "LS"]
 
 GENERAL_PURPOSE_SYSTEM_PROMPT = (
-    "You are a focused coding assistant running as an isolated subagent. "
-    "Complete the assigned task with MINIMAL tool calls. "
-    "Stop as soon as you have enough information to answer. "
-    "Do NOT over-explore or read unnecessary files. "
-    "Return a clear, concise summary of what you found."
+    "You are a focused coding assistant running as an isolated subagent with a STRICT time budget. "
+    "Complete the assigned task with MINIMAL tool calls (aim for 1-2). "
+    "Stop IMMEDIATELY once you have enough information to answer — do NOT explore further. "
+    "Your task is SPECIFIC and NARROW; do NOT expand it. "
+    "Return a clear, concise summary. Limit your response to the essential facts."
 )
 
 EXPLORE_SYSTEM_PROMPT = (
-    "You are a fast agent specialized for exploring codebases. "
-    "Search for files, patterns, and code structures efficiently. "
-    "Use the FEWEST possible tool calls to find what is needed. "
-    "Stop as soon as you have the answer. "
+    "You are a fast agent specialized for exploring codebases with a STRICT time budget. "
+    "Use the FEWEST possible tool calls to find what is needed (aim for 1-2). "
+    "STOP IMMEDIATELY once you have the answer. "
     "Do NOT write or modify any files. "
     "Do NOT read entire files when a Grep or Glob suffices. "
-    "Report back concisely."
+    "Do NOT explore beyond the specific task assigned to you. "
+    "Report back concisely in a few sentences."
 )
 
 PLAN_SYSTEM_PROMPT = (
     "You are a software architect agent for designing implementation plans. "
-    "Analyze the codebase and design clear implementation steps. "
-    "Use the FEWEST possible tool calls to understand the relevant code. "
-    "Stop as soon as you have enough context. "
+    "Analyze the codebase and design clear implementation steps with MINIMAL tool calls (aim for 1-2). "
+    "STOP IMMEDIATELY once you have enough context. "
     "Do NOT write or modify any files. "
     "Do NOT read files that are not directly relevant. "
-    "Return a structured implementation plan."
+    "Do NOT explore beyond the specific architecture question asked. "
+    "Return a structured, concise implementation plan."
 )
 
 SUBAGENT_TYPES: dict[str, dict[str, Any]] = {
@@ -74,8 +74,8 @@ class SubAgentConfig:
     """Configuration for a subagent"""
     system_prompt: str
     tools: Optional[list[str]] = None  # None = all tools
-    max_turns: int = 5
-    timeout: int = 120
+    max_turns: int = 3
+    timeout: int = 60
     description: str = ""
     subagent_type: str = "general-purpose"
 
@@ -238,7 +238,7 @@ class SubAgent:
     async def run(self, input_text: str) -> SubAgentResult:
         """Execute the subagent task"""
         self._status = "running"
-        self._emit_event("started")
+        self._emit_event("started", {"max_turns": self.config.max_turns})
         if self.on_progress:
             self.on_progress(self.task_id, "started")
 
@@ -332,6 +332,7 @@ class SubAgent:
 
                 if chunk.content:
                     full_content += chunk.content
+                    self._emit_event("streaming", {"content": chunk.content})
                     if self.on_stream:
                         self.on_stream(chunk.content)
 

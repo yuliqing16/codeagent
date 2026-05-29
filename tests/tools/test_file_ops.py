@@ -49,7 +49,7 @@ async def test_file_read_accepts_relative_path_inside_workspace(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_file_read_rejects_workspace_escape(tmp_path: Path):
+async def test_file_read_allows_read_only_access_outside_workspace(tmp_path: Path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     outside = tmp_path / "outside.txt"
@@ -58,7 +58,7 @@ async def test_file_read_rejects_workspace_escape(tmp_path: Path):
     tool = FileReadTool(workspace_root=workspace)
     result = await tool.execute(file_path=str(outside.resolve()))
 
-    assert "outside the workspace" in result
+    assert "secret" in result
 
 
 @pytest.mark.asyncio

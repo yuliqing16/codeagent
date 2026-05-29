@@ -107,6 +107,7 @@ class SubAgentWidget(Static):
         task_id: str,
         description: str = "",
         subagent_type: str = "general-purpose",
+        max_turns: int = 3,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -115,7 +116,7 @@ class SubAgentWidget(Static):
         self._subagent_type = subagent_type
         self._status = "pending"
         self._turn = 0
-        self._max_turns = 10
+        self._max_turns = max_turns
         self._tool_calls_count = 0
         self._start_time = time.time()
         self._elapsed_ms = 0.0
@@ -124,6 +125,9 @@ class SubAgentWidget(Static):
         self._files_read: list[str] = []
         self._files_changed: list[str] = []
         self._tool_log: list[str] = []
+        self._streaming_text: str = ""
+        self._streaming_turn: int = -1
+        self._streaming_active: bool = False
         self._expanded = False
 
         self._summary_widget: Static | None = None
@@ -152,7 +156,11 @@ class SubAgentWidget(Static):
         """Update the subagent status and optional fields."""
         self._status = status
         if "turn" in kwargs:
-            self._turn = kwargs["turn"]
+            turn_val = kwargs["turn"]
+            if turn_val != self._streaming_turn:
+                self._streaming_turn = turn_val
+                self._streaming_active = False
+            self._turn = turn_val
         if "max_turns" in kwargs:
             self._max_turns = kwargs["max_turns"]
         if "tool_calls_count" in kwargs:
@@ -172,16 +180,27 @@ class SubAgentWidget(Static):
             self._elapsed_ms = (time.time() - self._start_time) * 1000
             self.remove_class("running")
             self.add_class(status)
+            self._streaming_active = False
 
         self._refresh()
 
     def add_tool_event(self, name: str, call_id: str, target: str = "", is_error: bool = False):
         """Record a tool call in the subagent's activity log."""
+        self._streaming_active = False
         icon = "✗" if is_error else "✓"
         target_part = f" {target}" if target else ""
         self._tool_log.append(f"  {icon} {name}{target_part}")
         if len(self._tool_log) > self.MAX_DETAIL_LINES:
             self._tool_log = self._tool_log[-self.MAX_DETAIL_LINES:]
+        self._refresh()
+
+    def add_content(self, content: str):
+        """Append streaming content to the subagent's visible output."""
+        if self._streaming_active:
+            self._streaming_text = self._streaming_text + content
+        else:
+            self._streaming_active = True
+            self._streaming_text = content
         self._refresh()
 
     def set_result(self, result: SubAgentResult):
@@ -265,10 +284,13 @@ class SubAgentWidget(Static):
         text = Text()
         text.append("─── Activity ───\n", style="dim #56647a")
 
+        if self._streaming_text:
+            text.append(f"  ▸ {self._streaming_text}\n", style="#8b9bb0")
+
         if self._tool_log:
             for line in self._tool_log:
                 text.append(f"{line}\n", style="#8b9bb0")
-        else:
+        elif not self._streaming_text:
             text.append("(no tool activity)\n", style="dim #56647a")
 
         if self._files_read:

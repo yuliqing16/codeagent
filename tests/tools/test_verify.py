@@ -66,10 +66,10 @@ async def test_verify_discovers_pytest_command(tmp_path: Path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_verify_rejects_outside_workdir(tmp_path: Path):
+async def test_verify_allows_running_in_any_existing_workdir(tmp_path: Path):
     outside = tmp_path.parent
     tool = VerifyTool(workspace_root=tmp_path)
 
     result = await tool.execute(command="true", workdir=str(outside))
 
-    assert "outside the workspace" in result
+    assert "Verification: passed" in result

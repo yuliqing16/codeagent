@@ -13,17 +13,34 @@ from codeflow.config.ssl_config import (
     ssl_verify_enabled,
 )
 
+_SSL_ENV_VARS = (
+    "CODEFLOW_SSL_VERIFY",
+    "CODEFLOW_SSL_CERT",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "PYTHONHTTPSVERIFY",
+)
 
-@pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
-    monkeypatch.delenv("CODEFLOW_SSL_VERIFY", raising=False)
-    monkeypatch.delenv("CODEFLOW_SSL_CERT", raising=False)
-    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
-    monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
-    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
-    monkeypatch.delenv("PYTHONHTTPSVERIFY", raising=False)
+
+@pytest.fixture(scope="module", autouse=True)
+def _restore_ssl_env_on_exit():
+    saved = {var: os.environ.get(var) for var in _SSL_ENV_VARS}
+    yield
+    for var, original in saved.items():
+        if original is None:
+            os.environ.pop(var, None)
+        else:
+            os.environ[var] = original
 
 
+@pytest.fixture
+def clean_ssl_env(monkeypatch):
+    for var in _SSL_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.mark.usefixtures("clean_ssl_env")
 class TestSslVerifyEnabled:
     def test_default_is_true(self):
         assert ssl_verify_enabled() is True
@@ -39,6 +56,7 @@ class TestSslVerifyEnabled:
         assert ssl_verify_enabled() is True
 
 
+@pytest.mark.usefixtures("clean_ssl_env")
 class TestSslCertPath:
     def test_default_is_none(self):
         assert ssl_cert_path() is None
@@ -56,6 +74,7 @@ class TestSslCertPath:
         assert ssl_cert_path() == "/path/to/ca.pem"
 
 
+@pytest.mark.usefixtures("clean_ssl_env")
 class TestGetHttpxVerify:
     def test_default_returns_true(self):
         assert get_httpx_verify() is True
@@ -74,6 +93,7 @@ class TestGetHttpxVerify:
         assert get_httpx_verify() is False
 
 
+@pytest.mark.usefixtures("clean_ssl_env")
 class TestGetAiohttpSsl:
     def test_default_returns_none(self):
         assert get_aiohttp_ssl() is None
@@ -99,6 +119,7 @@ class TestGetAiohttpSsl:
         assert isinstance(result, ssl.SSLContext)
 
 
+@pytest.mark.usefixtures("clean_ssl_env")
 class TestApplyTiktokenEnv:
     def test_default_does_not_set_vars(self):
         apply_tiktoken_env()

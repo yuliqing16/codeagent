@@ -597,3 +597,79 @@ async def test_subagent_manager_cancel_all():
     result = await run_task
 
     assert not result.success
+
+
+@pytest.mark.asyncio
+async def test_subagent_emits_streaming_events():
+    """SubAgent emits streaming events for content chunks."""
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    events: list[SubAgentEvent] = []
+
+    call_count = 0
+
+    async def mock_stream(*args, **kwargs):
+        from codeflow.model.client import StreamChunk
+
+        nonlocal call_count
+        if call_count == 0:
+            call_count += 1
+            yield StreamChunk(content="Hello")
+            yield StreamChunk(content=" world")
+            yield StreamChunk(content="!", finish_reason="stop")
+        else:
+            if False:
+                yield None
+
+    mock_client.stream = mock_stream
+
+    config = SubAgentConfig(
+        system_prompt="Helper",
+        description="stream test",
+        subagent_type="general-purpose",
+    )
+    subagent = SubAgent(
+        task_id="stream-test",
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+        config=config,
+        on_event=lambda e: events.append(e),
+    )
+
+    result = await subagent.run("Test streaming")
+
+    assert result.success
+    assert result.content == "Hello world!"
+    streaming_events = [e for e in events if e.event_type == "streaming"]
+    assert len(streaming_events) == 3
+    assert streaming_events[0].data["content"] == "Hello"
+    assert streaming_events[1].data["content"] == " world"
+    assert streaming_events[2].data["content"] == "!"
+
+
+@pytest.mark.asyncio
+async def test_subagent_started_event_includes_max_turns():
+    """Started event carries max_turns from config."""
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    events: list[SubAgentEvent] = []
+
+    async def mock_stream(*args, **kwargs):
+        from codeflow.model.client import StreamChunk
+        yield StreamChunk(content="Done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+
+    config = SubAgentConfig(system_prompt="Helper", max_turns=7)
+    subagent = SubAgent(
+        task_id="maxturns-test",
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+        config=config,
+        on_event=lambda e: events.append(e),
+    )
+
+    await subagent.run("Test")
+
+    started_event = next(e for e in events if e.event_type == "started")
+    assert started_event.data.get("max_turns") == 7

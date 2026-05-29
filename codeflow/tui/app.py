@@ -332,6 +332,7 @@ class CodeFlowApp(App):
                 task_id=task_id,
                 description=event.description,
                 subagent_type=event.subagent_type,
+                max_turns=event.data.get("max_turns", 3),
             )
             self._subagent_widgets[task_id] = widget
             chat.add_subagent_card(widget)
@@ -361,6 +362,11 @@ class CodeFlowApp(App):
                 status_bar.on_subagent_progress(
                     f"{event.description[:20]}: {name}{target_part}" if event.description else f"{name}{target_part}",
                 )
+
+            elif event_type == "streaming":
+                content = event.data.get("content", "")
+                if content:
+                    widget.add_content(content)
 
             elif event_type == "tool_end":
                 name = event.data.get("name", "")

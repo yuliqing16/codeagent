@@ -11,14 +11,17 @@ class AgentTool(BaseTool):
 
     name = "Agent"
     description = (
-        "Launch a sub-agent for a clearly independent research or search task.\n\n"
-        "Use ONLY when the task is genuinely independent and would benefit from "
-        "an isolated context – for example:\n"
-        "- Searching a large codebase for a pattern across many directories\n"
-        "- Reviewing or researching an unrelated area of the project\n"
-        "- Running multiple independent investigations in parallel\n\n"
-        "Do NOT use the Agent tool when you can accomplish the task directly "
-        "with Read, Glob, Grep, or Bash – those tools are faster and more accurate.\n\n"
+        "Launch a sub-agent for a CLEARLY INDEPENDENT research or search task.\n\n"
+        "IMPORTANT: You must default to using Read, Glob, Grep, and Bash directly.\n"
+        "ONLY use Agent when ALL of these conditions are met:\n"
+        "1. The task truly cannot be done with direct tool calls\n"
+        "2. The task requires searching across many unrelated directories\n"
+        "3. The task benefits from an isolated, fresh context\n\n"
+        "Do NOT use Agent for:\n"
+        "- Reading a few files (use Read)\n"
+        "- Searching code patterns (use Grep/Glob)\n"
+        "- Running shell commands (use Bash)\n"
+        "- Tasks you can complete in 1-2 direct tool calls\n\n"
         "Agent types:\n"
         "- explore: Search & read only (Glob, Grep, Read, LS, Bash)\n"
         "- plan: Architecture analysis (Glob, Grep, Read, LS)\n"
@@ -84,8 +87,8 @@ class AgentTool(BaseTool):
         subagent_type: str = "general-purpose",
         system_prompt: Optional[str] = None,
         tools: Optional[list[str]] = None,
-        max_turns: int = 5,
-        timeout: int = 120,
+        max_turns: int = 3,
+        timeout: int = 60,
         allow_writes: bool = False,
     ) -> str:
         type_config = SUBAGENT_TYPES.get(subagent_type, SUBAGENT_TYPES["general-purpose"])
