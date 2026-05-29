@@ -451,7 +451,7 @@ class Agent:
         stream: bool = False,
         record_parent_messages: bool = False,
     ) -> str:
-        system = self.initialize_subagent_system()
+        system = await self.initialize_subagent_system()
 
         instructions = config.system_prompt if hasattr(config, "system_prompt") else config.instructions
         tools_list = config.tools if hasattr(config, "tools") and config.tools else None
@@ -489,7 +489,7 @@ class Agent:
         subagent_type: Optional[str] = None,
     ) -> str:
         del model
-        system = self.initialize_subagent_system()
+        system = await self.initialize_subagent_system()
 
         if subagent_type is not None:
             role = system.role_loader.resolve(subagent_type, model_client=self.model_client)
@@ -593,7 +593,7 @@ class Agent:
         self._register_skill_path(skill)
 
         if skill.config.as_subagent:
-            system = self.initialize_subagent_system()
+            system = await self.initialize_subagent_system()
             handle = await system.spawn(
                 input_text,
                 agent_type="general-purpose",
