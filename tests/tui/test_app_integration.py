@@ -1995,6 +1995,7 @@ class TestCollaborationModes:
                     "Inspect src/app.py",
                     collaboration_mode=CollaborationMode.BUILD,
                     allowed_tools={"Read"},
+                    subagent_type=None,
                 )
                 chat = app.query_one("#chat-panel", ChatWidget)
                 assert ("assistant", "subagent result") in chat._messages

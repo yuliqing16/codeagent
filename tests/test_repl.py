@@ -281,6 +281,7 @@ class TestReplRunner:
             "Inspect src/app.py",
             collaboration_mode=None,
             allowed_tools={"Read"},
+            subagent_type=None,
         )
 
     @pytest.mark.asyncio

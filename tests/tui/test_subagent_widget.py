@@ -129,7 +129,7 @@ def test_subagent_widget_completed_status_disables_streaming():
 
 
 def test_subagent_widget_max_turns_default():
-    """Default max_turns is 3 matching SubAgentConfig default."""
+    """Default max_turns is 3 matching AgentRoleConfig default."""
     widget = SubAgentWidget(task_id="t1")
     assert widget._max_turns == 3
 

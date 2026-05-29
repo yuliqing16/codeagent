@@ -307,6 +307,7 @@ class ReplRunner:
                     allowed_tools=allowed_tools,
                     model=model,
                     as_subagent=bool(payload.get("subagent")),
+                    subagent_type=str(payload.get("subagent_type", "")).strip() or None,
                 )
         elif action.type == "set_mode":
             mode_value = str(payload.get("mode", ""))
@@ -390,6 +391,7 @@ class ReplRunner:
         allowed_tools: Optional[set[str]] = None,
         model: Optional[str] = None,
         as_subagent: bool = False,
+        subagent_type: Optional[str] = None,
     ):
         """Process a user message through the agent."""
         # Validate configuration
@@ -422,6 +424,7 @@ class ReplRunner:
                     text,
                     collaboration_mode=collaboration_mode,
                     allowed_tools=allowed_tools,
+                    subagent_type=subagent_type,
                 )
                 if full_content:
                     print(f"\r{' ' * 30}\r", end="", flush=True)

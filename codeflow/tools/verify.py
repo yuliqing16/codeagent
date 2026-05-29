@@ -170,7 +170,8 @@ class VerifyTool(BaseTool):
     def _discover_command(self, workdir: Path) -> str:
         if (workdir / "pytest.ini").exists() or (workdir / "pyproject.toml").exists():
             if (workdir / "tests").is_dir():
-                return "python -m pytest tests/ -q"
+                python = shlex.quote(sys.executable)
+                return f"{python} -m pytest tests/ -q"
         if (workdir / "package.json").exists():
             return "npm test"
         if (workdir / "Cargo.toml").exists():

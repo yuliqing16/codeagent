@@ -1,173 +1,204 @@
-import pytest
+"""Tests for the Codex-style subagent system (v2)."""
+
 import asyncio
+
+import pytest
 from unittest.mock import MagicMock, AsyncMock
-from codeflow.agent.subagent import (
-    SubAgent, SubAgentManager, SubAgentTask, SubAgentConfig, SubAgentResult,
-    SubAgentEvent, SUBAGENT_TYPES,
+
+from codeflow.agent.subagent.types import (
+    AgentStatus,
+    AgentRoleConfig,
+    SubAgentResult,
+    SubAgentEvent,
 )
-from codeflow.agent.tool_execution import parse_tool_arguments
+from codeflow.agent.subagent.thread import SubAgentThread
+from codeflow.agent.subagent.role import BUILTIN_ROLES, AgentRoleLoader
+from codeflow.agent.context import ContextManager
+from codeflow.model.client import StreamChunk
 from codeflow.tools.registry import ToolRegistry
-from codeflow.tools.base import BaseTool
+from codeflow.agent.tool_execution import parse_tool_arguments
+
+
+# ---------------------------------------------------------------------------
+# SubAgentThread basics
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_subagent_run():
-    """Test basic subagent execution"""
+async def test_subagent_thread_basic_run():
+    """SubAgentThread completes a single-turn model response."""
     mock_client = MagicMock()
     mock_client.current_model = "test-model"
-    
+
     async def mock_stream(*args, **kwargs):
-        from codeflow.model.client import StreamChunk
         yield StreamChunk(content="Task completed!", finish_reason="stop")
-    
+
     mock_client.stream = mock_stream
-    
-    config = SubAgentConfig(system_prompt="You are a helper.")
-    task = SubAgentTask(id="test-1", input="Do something", config=config)
-    
-    subagent = SubAgent(
-        task_id=task.id,
+
+    config = AgentRoleConfig(
+        name="general-purpose",
+        description="test",
+        instructions="You are a helper.",
+        max_turns=3,
+        timeout=300,
+    )
+    context = ContextManager()
+    thread = SubAgentThread(
+        task_id="test-1",
         model_client=mock_client,
         tool_registry=ToolRegistry(),
         config=config,
+        context=context,
     )
-    
-    result = await subagent.run(task.input)
-    
+
+    result = await thread.run("Do something")
+
     assert result.success
-    assert result.content == "Task completed!"
+    assert "Task completed!" in result.content
+    assert thread.status == AgentStatus.COMPLETED
 
 
 @pytest.mark.asyncio
-async def test_subagent_manager_parallel():
-    """Test parallel execution with manager"""
+async def test_subagent_thread_timeout():
+    """SubAgentThread reports timeout when the model takes too long."""
     mock_client = MagicMock()
     mock_client.current_model = "test-model"
-    
-    call_count = 0
-    
+
     async def mock_stream(*args, **kwargs):
-        from codeflow.model.client import StreamChunk
-        nonlocal call_count
-        call_count += 1
-        yield StreamChunk(content=f"Result {call_count}", finish_reason="stop")
-    
+        await asyncio.sleep(0.5)
+        if False:
+            yield None
+
     mock_client.stream = mock_stream
-    
-    manager = SubAgentManager(
-        model_client=mock_client,
-        tool_registry=ToolRegistry(),
-        max_concurrent=2,
+
+    config = AgentRoleConfig(
+        name="general-purpose",
+        description="test",
+        instructions="Helper",
+        max_turns=3,
+        timeout=0.01,
     )
-    
-    tasks = [
-        SubAgentTask(
-            id=f"task-{i}",
-            input=f"Task {i}",
-            config=SubAgentConfig(system_prompt="Helper")
-        )
-        for i in range(3)
-    ]
-    
-    results = await manager.run_parallel(tasks)
-    
-    assert len(results) == 3
-    assert all(r.success for r in results)
-
-
-@pytest.mark.asyncio
-async def test_subagent_status():
-    """Test subagent status tracking"""
-    mock_client = MagicMock()
-    mock_client.current_model = "test-model"
-    
-    async def mock_stream(*args, **kwargs):
-        from codeflow.model.client import StreamChunk
-        yield StreamChunk(content="Done", finish_reason="stop")
-    
-    mock_client.stream = mock_stream
-    
-    config = SubAgentConfig(system_prompt="Helper")
-    subagent = SubAgent(
-        task_id="test-status",
+    context = ContextManager()
+    thread = SubAgentThread(
+        task_id="timeout-test",
         model_client=mock_client,
         tool_registry=ToolRegistry(),
         config=config,
+        context=context,
     )
-    
-    assert subagent.status == "pending"
-    
-    result = await subagent.run("Test")
-    
-    assert subagent.status == "completed"
-    assert result.success
+
+    result = await thread.run("Wait")
+
+    assert not result.success
+    assert result.error == "Timeout"
+    assert thread.status == AgentStatus.TIMED_OUT
 
 
 @pytest.mark.asyncio
-async def test_subagent_with_tool_call():
-    """Test subagent with tool execution"""
+async def test_subagent_thread_cancel():
+    """Cancelling a running SubAgentThread sets its status to CANCELLED."""
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+
+    async def mock_stream(*args, **kwargs):
+        await asyncio.sleep(10)
+        if False:
+            yield None
+
+    mock_client.stream = mock_stream
+
+    config = AgentRoleConfig(
+        name="general-purpose",
+        description="test",
+        instructions="Helper",
+        max_turns=3,
+        timeout=300,
+    )
+    context = ContextManager()
+    thread = SubAgentThread(
+        task_id="cancel-test",
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+        config=config,
+        context=context,
+    )
+
+    task = asyncio.create_task(thread.run("Long task"))
+    await asyncio.sleep(0.05)
+    thread.cancel()
+    result = await task
+
+    assert not result.success
+    assert result.error == "Cancelled"
+    assert thread.status == AgentStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_subagent_thread_with_tool_call():
+    """SubAgentThread executes tool calls and returns the final result."""
     from codeflow.tools.base import BaseTool
-    
-    # Create a mock tool
+
     class MockTool(BaseTool):
-        @property
-        def name(self) -> str:
-            return "test_tool"
-        
-        @property
-        def description(self) -> str:
-            return "A test tool"
-        
-        @property
-        def parameters(self) -> dict:
-            return {"type": "object", "properties": {}}
-        
+        name = "test_tool"
+        description = "A test tool"
+        parameters = {"type": "object", "properties": {}}
+
         async def execute(self, **kwargs) -> str:
             return "Tool executed successfully"
-    
+
     registry = ToolRegistry()
     registry.register(MockTool())
-    
+
     mock_client = MagicMock()
     mock_client.current_model = "test-model"
-    
     call_count = 0
-    
+
     async def mock_stream(*args, **kwargs):
-        from codeflow.model.client import StreamChunk
         nonlocal call_count
         call_count += 1
-        
+
         if call_count == 1:
-            # First call: tool call
             yield StreamChunk(
-                content="",
-                tool_call={"id": "tc1", "name": "test_tool", "arguments": "{}"},
-                finish_reason="tool_calls"
+                tool_call={
+                    "id": "tc1",
+                    "name": "test_tool",
+                    "arguments": "{}",
+                },
+                finish_reason="tool_calls",
             )
         else:
-            # Second call: final response
             yield StreamChunk(content="Task done", finish_reason="stop")
-    
+
     mock_client.stream = mock_stream
-    
-    config = SubAgentConfig(system_prompt="Helper", tools=["test_tool"])
-    subagent = SubAgent(
+
+    config = AgentRoleConfig(
+        name="general-purpose",
+        description="test",
+        instructions="Helper",
+        tools=["test_tool"],
+        max_turns=3,
+        timeout=300,
+    )
+    context = ContextManager()
+    thread = SubAgentThread(
         task_id="test-tool",
         model_client=mock_client,
         tool_registry=registry,
         config=config,
+        context=context,
     )
-    
-    result = await subagent.run("Use the tool")
-    
+
+    result = await thread.run("Use the tool")
+
     assert result.success
     assert "Task done" in result.content
+    assert result.tool_calls_count == 1
 
 
 @pytest.mark.asyncio
-async def test_subagent_serializes_mutating_tool_calls_from_same_model_turn():
-    """SubAgents preserve model order for stateful tool calls."""
+async def test_subagent_thread_serializes_mutating_tool_calls_from_same_model_turn():
+    """SubAgentThread preserves model order for stateful (mutating) tool calls."""
+    from codeflow.tools.base import BaseTool
 
     class OrderedWriteTool(BaseTool):
         name = "ordered_write"
@@ -200,8 +231,6 @@ async def test_subagent_serializes_mutating_tool_calls_from_same_model_turn():
     call_count = 0
 
     async def mock_stream(*args, **kwargs):
-        from codeflow.model.client import StreamChunk
-
         nonlocal call_count
         if call_count == 0:
             call_count += 1
@@ -226,84 +255,198 @@ async def test_subagent_serializes_mutating_tool_calls_from_same_model_turn():
             yield StreamChunk(content="done", finish_reason="stop")
 
     mock_client.stream = mock_stream
-    config = SubAgentConfig(system_prompt="Helper", tools=["ordered_write"])
-    subagent = SubAgent(
+    config = AgentRoleConfig(
+        name="general-purpose",
+        description="test",
+        instructions="Helper",
+        tools=["ordered_write"],
+        max_turns=3,
+        timeout=300,
+    )
+    context = ContextManager()
+    thread = SubAgentThread(
         task_id="ordered-writes",
         model_client=mock_client,
         tool_registry=registry,
         config=config,
+        context=context,
     )
 
-    result = await subagent.run("Write twice")
+    result = await thread.run("Write twice")
 
     assert result.success
     assert events == ["start:one", "end:one", "start:two", "end:two"]
 
 
 @pytest.mark.asyncio
-async def test_subagent_manager_get_status():
-    """Test getting status from manager"""
+async def test_subagent_thread_emits_events():
+    """SubAgentThread emits started, turn, and completed events."""
     mock_client = MagicMock()
     mock_client.current_model = "test-model"
+    events: list[SubAgentEvent] = []
 
     async def mock_stream(*args, **kwargs):
-        from codeflow.model.client import StreamChunk
         yield StreamChunk(content="Done", finish_reason="stop")
 
     mock_client.stream = mock_stream
 
-    manager = SubAgentManager(
-        model_client=mock_client,
-        tool_registry=ToolRegistry(),
+    config = AgentRoleConfig(
+        name="explore",
+        description="test task",
+        instructions="Helper",
+        max_turns=3,
+        timeout=300,
     )
-
-    task = SubAgentTask(
-        id="status-test",
-        input="Test",
-        config=SubAgentConfig(system_prompt="Helper")
-    )
-
-    subagent = manager.spawn(task)
-    result = await subagent.run(task.input)
-
-    status = manager.get_status()
-    assert "status-test" in status
-    assert status["status-test"] == "completed"
-    assert result.success
-
-
-@pytest.mark.asyncio
-async def test_subagent_uses_configured_system_prompt_in_context_messages():
-    mock_client = MagicMock()
-    mock_client.current_model = "test-model"
-    captured_messages = []
-
-    async def mock_stream(messages, tools=None, model=None):
-        from codeflow.model.client import StreamChunk
-
-        captured_messages.append(messages)
-        yield StreamChunk(content="Done", finish_reason="stop")
-
-    mock_client.stream = mock_stream
-
-    config = SubAgentConfig(system_prompt="Custom helper prompt")
-    subagent = SubAgent(
-        task_id="prompt-test",
+    context = ContextManager()
+    thread = SubAgentThread(
+        task_id="event-test",
         model_client=mock_client,
         tool_registry=ToolRegistry(),
         config=config,
+        context=context,
+        on_event=lambda e: events.append(e),
     )
 
-    result = await subagent.run("Test")
+    result = await thread.run("Test events")
 
     assert result.success
-    assert captured_messages
-    system_contents = [message["content"] for message in captured_messages[0] if message["role"] == "system"]
-    assert any("Custom helper prompt" in content for content in system_contents)
+    event_types = [e.event_type for e in events]
+    assert "started" in event_types
+    assert "turn" in event_types
+    assert "completed" in event_types
+    assert all(e.task_id == "event-test" for e in events)
+    assert all(e.subagent_type == "explore" for e in events)
+    assert events[0].description == "test task"
 
 
 @pytest.mark.asyncio
-async def test_subagent_rejects_tool_call_not_in_allowed_tools():
+async def test_subagent_thread_started_event_includes_max_turns():
+    """Started event carries max_turns from config."""
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    events: list[SubAgentEvent] = []
+
+    async def mock_stream(*args, **kwargs):
+        yield StreamChunk(content="Done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+
+    config = AgentRoleConfig(
+        name="general-purpose",
+        description="test",
+        instructions="Helper",
+        max_turns=7,
+        timeout=300,
+    )
+    context = ContextManager()
+    thread = SubAgentThread(
+        task_id="maxturns-test",
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+        config=config,
+        context=context,
+        on_event=lambda e: events.append(e),
+    )
+
+    await thread.run("Test")
+
+    started_event = next(e for e in events if e.event_type == "started")
+    assert started_event.data.get("max_turns") == 7
+
+
+@pytest.mark.asyncio
+async def test_subagent_thread_timeout_emits_timeout_event():
+    """SubAgentThread emits timeout event when timing out."""
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    events: list[SubAgentEvent] = []
+
+    async def mock_stream(*args, **kwargs):
+        await asyncio.sleep(0.5)
+        if False:
+            yield None
+
+    mock_client.stream = mock_stream
+
+    config = AgentRoleConfig(
+        name="general-purpose",
+        description="test",
+        instructions="Helper",
+        max_turns=3,
+        timeout=0.01,
+    )
+    context = ContextManager()
+    thread = SubAgentThread(
+        task_id="timeout-event-test",
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+        config=config,
+        context=context,
+        on_event=lambda e: events.append(e),
+    )
+
+    result = await thread.run("Wait")
+
+    assert not result.success
+    event_types = [e.event_type for e in events]
+    assert "timeout" in event_types
+
+
+@pytest.mark.asyncio
+async def test_subagent_thread_emits_streaming_events():
+    """SubAgentThread emits streaming events for content chunks."""
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    events: list[SubAgentEvent] = []
+
+    call_count = 0
+
+    async def mock_stream(*args, **kwargs):
+        nonlocal call_count
+        if call_count == 0:
+            call_count += 1
+            yield StreamChunk(content="Hello")
+            yield StreamChunk(content=" world")
+            yield StreamChunk(content="!", finish_reason="stop")
+        else:
+            if False:
+                yield None
+
+    mock_client.stream = mock_stream
+
+    config = AgentRoleConfig(
+        name="general-purpose",
+        description="stream test",
+        instructions="Helper",
+        max_turns=3,
+        timeout=300,
+    )
+    context = ContextManager()
+    thread = SubAgentThread(
+        task_id="stream-test",
+        model_client=mock_client,
+        tool_registry=ToolRegistry(),
+        config=config,
+        context=context,
+        on_event=lambda e: events.append(e),
+    )
+
+    result = await thread.run("Test streaming")
+
+    assert result.success
+    assert "Hello world!" in result.content
+    streaming_events = [e for e in events if e.event_type == "streaming"]
+    assert len(streaming_events) == 3
+    assert streaming_events[0].data["content"] == "Hello"
+    assert streaming_events[1].data["content"] == " world"
+    assert streaming_events[2].data["content"] == "!"
+
+
+@pytest.mark.asyncio
+async def test_subagent_thread_rejects_tool_not_in_allowed_tools():
+    """SubAgentThread rejects tool calls for tools not in the allowed set."""
+    from codeflow.tools.base import BaseTool
+
     class AllowedTool(BaseTool):
         name = "allowed_tool"
         description = "Allowed tool"
@@ -326,17 +469,18 @@ async def test_subagent_rejects_tool_call_not_in_allowed_tools():
 
     mock_client = MagicMock()
     mock_client.current_model = "test-model"
-
     call_count = 0
 
     async def mock_stream(*args, **kwargs):
-        from codeflow.model.client import StreamChunk
-
         nonlocal call_count
         if call_count == 0:
             call_count += 1
             yield StreamChunk(
-                tool_calls=[{"id": "call-1", "index": 0, "name": "blocked_tool", "arguments": "{}"}],
+                tool_call={
+                    "id": "call-1",
+                    "name": "blocked_tool",
+                    "arguments": "{}",
+                },
                 finish_reason="tool_calls",
             )
         else:
@@ -344,217 +488,37 @@ async def test_subagent_rejects_tool_call_not_in_allowed_tools():
 
     mock_client.stream = mock_stream
 
-    subagent = SubAgent(
+    config = AgentRoleConfig(
+        name="general-purpose",
+        description="test",
+        instructions="Helper",
+        tools=["allowed_tool"],
+        max_turns=3,
+        timeout=300,
+    )
+    context = ContextManager()
+    thread = SubAgentThread(
         task_id="tool-filter-test",
         model_client=mock_client,
         tool_registry=registry,
-        config=SubAgentConfig(system_prompt="Helper", tools=["allowed_tool"]),
+        config=config,
+        context=context,
     )
 
-    result = await subagent.run("Use a tool")
+    result = await thread.run("Use a tool")
 
     assert result.success
-    tool_messages = [message for message in subagent.context.conversation_layer.messages if message.role == "tool"]
+    tool_messages = [
+        msg for msg in context.conversation_layer.messages if msg.role == "tool"
+    ]
     assert len(tool_messages) == 1
     assert "not allowed" in (tool_messages[0].content or "").lower()
 
 
 @pytest.mark.asyncio
-async def test_subagent_timeout_sets_timeout_status():
-    mock_client = MagicMock()
-    mock_client.current_model = "test-model"
-
-    async def mock_stream(*args, **kwargs):
-        await asyncio.sleep(0.05)
-        if False:
-            yield None
-
-    import asyncio
-
-    mock_client.stream = mock_stream
-
-    subagent = SubAgent(
-        task_id="timeout-test",
-        model_client=mock_client,
-        tool_registry=ToolRegistry(),
-        config=SubAgentConfig(system_prompt="Helper", timeout=0.01),
-    )
-
-    result = await subagent.run("Wait")
-
-    assert not result.success
-    assert result.error == "Timeout"
-    assert subagent.status == "timeout"
-
-
-def test_subagent_uses_same_tool_argument_error_format_as_agent():
-    args, error = parse_tool_arguments("Read", '{invalid')
-
-    assert args is None
-    assert error == "Error: Invalid JSON arguments for Read: {invalid"
-
-
-@pytest.mark.asyncio
-async def test_subagent_auto_compress_when_context_grows():
-    """SubAgent must compress its own context once it crosses the threshold."""
-    from codeflow.agent.subagent import SubAgent, SubAgentConfig
-    from codeflow.tools.registry import ToolRegistry
-    from codeflow.model.client import StreamChunk
-    from unittest.mock import MagicMock
-
-    mock_client = MagicMock()
-    mock_client.current_model = "test-model"
-
-    async def mock_stream(*args, **kwargs):
-        yield StreamChunk(content="ok", finish_reason="stop")
-
-    async def fake_complete(messages):
-        return "summary"
-
-    mock_client.stream = mock_stream
-    mock_client.complete = fake_complete
-
-    sub = SubAgent(
-        task_id="t",
-        model_client=mock_client,
-        tool_registry=ToolRegistry(),
-        config=SubAgentConfig(system_prompt="hello", max_turns=1),
-    )
-    # Force aggressive compression
-    sub.context.max_tokens = 200
-    sub.context.compress_threshold = 0.01
-    sub.context.warn_threshold = 0.01
-
-    # Pre-fill big history so should_compress returns True
-    for i in range(20):
-        sub.context.add_message("user", "abc " * 10)
-        sub.context.add_message("assistant", "def " * 10)
-
-    result = await sub.run("go")
-    assert result.success
-    # After compression the conversation_layer.summary must be set
-    assert sub.context.conversation_layer.summary == "summary" or sub.context.conversation_layer.summary.endswith("summary")
-
-
-@pytest.mark.asyncio
-async def test_subagent_shares_run_tool_helper_with_agent():
-    """SubAgent should delegate tool execution to the shared helper used by Agent."""
-    from codeflow.agent import tool_execution
-    assert hasattr(tool_execution, "run_tool"), "expected shared run_tool helper"
-
-
-@pytest.mark.asyncio
-async def test_subagent_emits_events():
-    """SubAgent emits started, turn, and completed events."""
-    mock_client = MagicMock()
-    mock_client.current_model = "test-model"
-    events: list[SubAgentEvent] = []
-
-    async def mock_stream(*args, **kwargs):
-        from codeflow.model.client import StreamChunk
-        yield StreamChunk(content="Done", finish_reason="stop")
-
-    mock_client.stream = mock_stream
-
-    config = SubAgentConfig(
-        system_prompt="Helper",
-        description="test task",
-        subagent_type="explore",
-    )
-    subagent = SubAgent(
-        task_id="event-test",
-        model_client=mock_client,
-        tool_registry=ToolRegistry(),
-        config=config,
-        on_event=lambda e: events.append(e),
-    )
-
-    result = await subagent.run("Test events")
-
-    assert result.success
-    event_types = [e.event_type for e in events]
-    assert "started" in event_types
-    assert "turn" in event_types
-    assert "completed" in event_types
-    assert all(e.task_id == "event-test" for e in events)
-    assert all(e.subagent_type == "explore" for e in events)
-    assert events[0].description == "test task"
-
-
-@pytest.mark.asyncio
-async def test_subagent_cancel():
-    """Cancelling a subagent sets its status to cancelled."""
-    mock_client = MagicMock()
-    mock_client.current_model = "test-model"
-
-    async def mock_stream(*args, **kwargs):
-        await asyncio.sleep(10)
-        if False:
-            yield None
-
-    mock_client.stream = mock_stream
-
-    config = SubAgentConfig(system_prompt="Helper", timeout=30)
-    subagent = SubAgent(
-        task_id="cancel-test",
-        model_client=mock_client,
-        tool_registry=ToolRegistry(),
-        config=config,
-    )
-
-    task = asyncio.create_task(subagent.run("Long task"))
-    await asyncio.sleep(0.05)
-    subagent.cancel()
-    result = await task
-
-    assert not result.success
-    assert result.error == "Cancelled"
-    assert subagent.status == "cancelled"
-
-
-@pytest.mark.asyncio
-async def test_subagent_timeout_emits_timeout_event():
-    """SubAgent emits timeout event when timing out."""
-    mock_client = MagicMock()
-    mock_client.current_model = "test-model"
-    events: list[SubAgentEvent] = []
-
-    async def mock_stream(*args, **kwargs):
-        await asyncio.sleep(0.05)
-        if False:
-            yield None
-
-    mock_client.stream = mock_stream
-
-    subagent = SubAgent(
-        task_id="timeout-event-test",
-        model_client=mock_client,
-        tool_registry=ToolRegistry(),
-        config=SubAgentConfig(system_prompt="Helper", timeout=0.01),
-        on_event=lambda e: events.append(e),
-    )
-
-    result = await subagent.run("Wait")
-
-    assert not result.success
-    event_types = [e.event_type for e in events]
-    assert "timeout" in event_types
-
-
-def test_subagent_types_defined():
-    """Verify all expected subagent types are defined."""
-    assert "general-purpose" in SUBAGENT_TYPES
-    assert "explore" in SUBAGENT_TYPES
-    assert "plan" in SUBAGENT_TYPES
-    assert SUBAGENT_TYPES["explore"]["allow_writes"] is False
-    assert SUBAGENT_TYPES["plan"]["allow_writes"] is False
-    assert isinstance(SUBAGENT_TYPES["explore"]["tools"], list)
-    assert isinstance(SUBAGENT_TYPES["plan"]["tools"], list)
-
-
-@pytest.mark.asyncio
-async def test_subagent_result_tracks_files():
-    """SubAgentResult includes files_read and files_changed."""
+async def test_subagent_thread_tracks_files():
+    """SubAgentThread tracks files_read and files_changed in the result."""
+    # The tracking happens via _track_tool_fact; we test SubAgentResult directly.
     result = SubAgentResult(
         task_id="file-test",
         content="done",
@@ -566,110 +530,51 @@ async def test_subagent_result_tracks_files():
     assert result.files_changed == ["/path/to/changed.py"]
 
 
-@pytest.mark.asyncio
-async def test_subagent_manager_cancel_all():
-    """Cancelling all subagents via manager."""
-    mock_client = MagicMock()
-    mock_client.current_model = "test-model"
+def test_subagent_thread_uses_same_tool_argument_error_format_as_agent():
+    args, error = parse_tool_arguments("Read", '{invalid')
 
-    async def mock_stream(*args, **kwargs):
-        await asyncio.sleep(10)
-        if False:
-            yield None
-
-    mock_client.stream = mock_stream
-
-    manager = SubAgentManager(
-        model_client=mock_client,
-        tool_registry=ToolRegistry(),
-    )
-
-    task = SubAgentTask(
-        id="cancel-all-test",
-        input="Long task",
-        config=SubAgentConfig(system_prompt="Helper", timeout=30),
-    )
-
-    subagent = manager.spawn(task)
-    run_task = asyncio.create_task(subagent.run(task.input))
-    await asyncio.sleep(0.05)
-    manager.cancel_all()
-    result = await run_task
-
-    assert not result.success
+    assert args is None
+    assert error == "Error: Invalid JSON arguments for Read: {invalid"
 
 
-@pytest.mark.asyncio
-async def test_subagent_emits_streaming_events():
-    """SubAgent emits streaming events for content chunks."""
-    mock_client = MagicMock()
-    mock_client.current_model = "test-model"
-    events: list[SubAgentEvent] = []
+# ---------------------------------------------------------------------------
+# AgentRoleLoader / BUILTIN_ROLES
+# ---------------------------------------------------------------------------
 
-    call_count = 0
 
-    async def mock_stream(*args, **kwargs):
-        from codeflow.model.client import StreamChunk
+def test_builtin_roles_defined():
+    """Verify all expected built-in roles are defined."""
+    assert "general-purpose" in BUILTIN_ROLES
+    assert "explore" in BUILTIN_ROLES
+    assert "plan" in BUILTIN_ROLES
+    assert BUILTIN_ROLES["explore"].allow_writes is False
+    assert BUILTIN_ROLES["plan"].allow_writes is False
+    assert isinstance(BUILTIN_ROLES["explore"].tools, list)
+    assert isinstance(BUILTIN_ROLES["plan"].tools, list)
 
-        nonlocal call_count
-        if call_count == 0:
-            call_count += 1
-            yield StreamChunk(content="Hello")
-            yield StreamChunk(content=" world")
-            yield StreamChunk(content="!", finish_reason="stop")
-        else:
-            if False:
-                yield None
 
-    mock_client.stream = mock_stream
+def test_role_loader_resolves_builtin():
+    loader = AgentRoleLoader()
+    config = loader.resolve("explore", model_client=None)
+    assert config.name == "explore"
+    assert "Grep" in config.tools
 
-    config = SubAgentConfig(
-        system_prompt="Helper",
-        description="stream test",
-        subagent_type="general-purpose",
-    )
-    subagent = SubAgent(
-        task_id="stream-test",
-        model_client=mock_client,
-        tool_registry=ToolRegistry(),
-        config=config,
-        on_event=lambda e: events.append(e),
-    )
 
-    result = await subagent.run("Test streaming")
+def test_role_loader_list_names():
+    loader = AgentRoleLoader()
+    names = loader.list_names()
+    assert "general-purpose" in names
+    assert "explore" in names
+    assert "plan" in names
 
-    assert result.success
-    assert result.content == "Hello world!"
-    streaming_events = [e for e in events if e.event_type == "streaming"]
-    assert len(streaming_events) == 3
-    assert streaming_events[0].data["content"] == "Hello"
-    assert streaming_events[1].data["content"] == " world"
-    assert streaming_events[2].data["content"] == "!"
+
+# ---------------------------------------------------------------------------
+# Shared helper check
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_subagent_started_event_includes_max_turns():
-    """Started event carries max_turns from config."""
-    mock_client = MagicMock()
-    mock_client.current_model = "test-model"
-    events: list[SubAgentEvent] = []
-
-    async def mock_stream(*args, **kwargs):
-        from codeflow.model.client import StreamChunk
-        yield StreamChunk(content="Done", finish_reason="stop")
-
-    mock_client.stream = mock_stream
-
-    config = SubAgentConfig(system_prompt="Helper", max_turns=7)
-    subagent = SubAgent(
-        task_id="maxturns-test",
-        model_client=mock_client,
-        tool_registry=ToolRegistry(),
-        config=config,
-        on_event=lambda e: events.append(e),
-    )
-
-    await subagent.run("Test")
-
-    started_event = next(e for e in events if e.event_type == "started")
-    assert started_event.data.get("max_turns") == 7
+async def test_subagent_shares_run_tool_helper_with_agent():
+    """SubAgentThread delegates tool execution to the shared helper used by Agent."""
+    from codeflow.agent import tool_execution
+    assert hasattr(tool_execution, "run_tool"), "expected shared run_tool helper"

@@ -515,43 +515,6 @@ class Agent:
         )
         return self.subagent_system
 
-    async def run_subagent_task(
-        self,
-        input_text: str,
-        config,  # AgentRoleConfig compatibility, or old SubAgentConfig dict
-        task_id: str,
-        stream: bool = False,
-        record_parent_messages: bool = False,
-    ) -> str:
-        system = await self.initialize_subagent_system()
-
-        instructions = config.system_prompt if hasattr(config, "system_prompt") else config.instructions
-        tools_list = config.tools if hasattr(config, "tools") and config.tools else None
-        max_t = config.max_turns if hasattr(config, "max_turns") else 3
-        timeout = config.timeout if hasattr(config, "timeout") else 300
-
-        handle = await system.spawn(
-            input_text,
-            agent_type="general-purpose",
-            instructions=instructions,
-            tools=tools_list,
-            max_turns=max_t,
-            timeout=timeout,
-        )
-        result = await system.wait_completion(handle.task_id, timeout=timeout)
-
-        content = result.content if result.success else f"SubAgent failed: {result.error or 'unknown error'}"
-
-        if record_parent_messages:
-            self.context.add_message("user", input_text)
-            self.context.add_message("assistant", content)
-
-            encoder = getattr(self.context.system_layer, "_encoder", None)
-            if encoder is not None:
-                self.context.record_response_length(len(encoder.encode(content)))
-
-        return content
-
     async def run_command_subagent(
         self,
         input_text: str,

@@ -1118,6 +1118,16 @@ class CodeFlowApp(App):
             await self._render_command_action(action)
         if command.name in ("auth", "model", "endpoints") and not result.require_input:
             save_settings(self.settings)
+        # Sync verification status bar after /verify runs the tool directly.
+        if command.name == "verify":
+            try:
+                input_container = self.query_one("#input-container", InputContainer)
+                status_bar = input_container.get_status_bar()
+                status_bar.update_verification(
+                    getattr(self.agent.verification_status, "last_status", "not_run")
+                )
+            except Exception:
+                pass
 
     async def on_user_input_command_submitted(self, event: UserInput.CommandSubmitted):
         """Handle slash command submission"""

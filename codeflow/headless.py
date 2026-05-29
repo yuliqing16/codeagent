@@ -199,6 +199,7 @@ class HeadlessRunner:
                 allowed_tools=allowed_tools,
                 model=model,
                 as_subagent=bool(payload.get("subagent")),
+                subagent_type=str(payload.get("subagent_type", "")).strip() or None,
             )
             if not result.success:
                 raise RuntimeError(result.error)
@@ -229,6 +230,7 @@ class HeadlessRunner:
         allowed_tools: set[str] | None = None,
         model: str | None = None,
         as_subagent: bool = False,
+        subagent_type: str | None = None,
     ) -> HeadlessResult:
         """Run a message through the agent and return the final response."""
         # Validate configuration
@@ -265,6 +267,7 @@ class HeadlessRunner:
                     message,
                     collaboration_mode=collaboration_mode,
                     allowed_tools=allowed_tools,
+                    subagent_type=subagent_type,
                 )
                 if full_content:
                     print(full_content, end="", flush=True)

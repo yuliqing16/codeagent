@@ -230,5 +230,6 @@ async def test_headless_start_agent_turn_subagent_payload_runs_subagent():
             "Inspect src/app.py",
             collaboration_mode=None,
             allowed_tools={"Read"},
+            subagent_type=None,
         )
         await runner.close()

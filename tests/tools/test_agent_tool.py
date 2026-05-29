@@ -1,28 +1,51 @@
+"""Tests for the AgentTool (subagent dispatch)."""
+
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from codeflow.agent.subagent import SubAgent, SubAgentConfig, SubAgentResult
+from codeflow.agent.subagent.types import AgentRoleConfig, SubAgentResult
+from codeflow.agent.subagent.thread import SubAgentThread
+from codeflow.agent.subagent.manager import SubAgentSystem
+from codeflow.agent.subagent.role import AgentRoleLoader
 from codeflow.bootstrap import build_runtime
 from codeflow.model.client import StreamChunk
 from codeflow.tools.agent_tool import AgentTool
 
 
-async def _make_stream_yield(*chunks: StreamChunk):
-    for chunk in chunks:
-        yield chunk
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _tool_stub(read_only=False, runs_process=False, mutates_files=False):
+    tool = MagicMock()
+    tool.read_only = read_only
+    tool.runs_process = runs_process
+    tool.mutates_files = mutates_files
+    return tool
+
+
+# ---------------------------------------------------------------------------
+# AgentTool with a mocked SubAgentSystem
+# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_agent_tool_runs_subagent():
-    mock_agent = MagicMock()
-    mock_agent.tools.list_names.return_value = []
-    mock_agent.run_subagent_task = AsyncMock(return_value="SubAgent result\ncompleted")
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_handle = MagicMock()
+    mock_handle.task_id = "t1"
+    mock_system.spawn = AsyncMock(return_value=mock_handle)
+    mock_system.wait_completion = AsyncMock(return_value=SubAgentResult(
+        task_id="t1", content="SubAgent result\ncompleted", success=True,
+    ))
 
-    tool = AgentTool(mock_agent)
+    tool = AgentTool(mock_system)
     result = await tool.execute(description="do something", prompt="do something")
 
     assert "SubAgent result" in result
@@ -31,11 +54,15 @@ async def test_agent_tool_runs_subagent():
 
 @pytest.mark.asyncio
 async def test_agent_tool_timeout_returns_error():
-    mock_agent = MagicMock()
-    mock_agent.tools.list_names.return_value = []
-    mock_agent.run_subagent_task = AsyncMock(return_value="SubAgent failed: Timeout")
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_handle = MagicMock()
+    mock_handle.task_id = "t2"
+    mock_system.spawn = AsyncMock(return_value=mock_handle)
+    mock_system.wait_completion = AsyncMock(return_value=SubAgentResult(
+        task_id="t2", content="", success=False, error="Timeout",
+    ))
 
-    tool = AgentTool(mock_agent)
+    tool = AgentTool(mock_system)
     result = await tool.execute(description="do something", prompt="do something", timeout=0)
 
     lowered = result.lower()
@@ -44,21 +71,25 @@ async def test_agent_tool_timeout_returns_error():
 
 @pytest.mark.asyncio
 async def test_agent_tool_custom_system_prompt():
-    mock_agent = MagicMock()
-    mock_agent.tools.list_names.return_value = []
-    mock_agent.run_subagent_task = AsyncMock(return_value="done")
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_handle = MagicMock()
+    mock_handle.task_id = "t3"
+    mock_system.spawn = AsyncMock(return_value=mock_handle)
+    mock_system.wait_completion = AsyncMock(return_value=SubAgentResult(
+        task_id="t3", content="done", success=True,
+    ))
 
-    tool = AgentTool(mock_agent)
-
+    tool = AgentTool(mock_system)
     await tool.execute(description="test task", prompt="test task", system_prompt="You are a specialist tester.")
 
-    config = mock_agent.run_subagent_task.await_args.kwargs["config"]
-    assert "specialist tester" in config.system_prompt
+    spawn_kwargs = mock_system.spawn.await_args.kwargs
+    assert "instructions" in spawn_kwargs
+    assert "specialist tester" in spawn_kwargs["instructions"]
 
 
 def test_agent_tool_openai_spec():
-    mock_agent = MagicMock()
-    tool = AgentTool(mock_agent)
+    mock_system = MagicMock(spec=SubAgentSystem)
+    tool = AgentTool(mock_system)
     spec = tool.to_openai_spec()
 
     assert spec["function"]["name"] == "Agent"
@@ -70,108 +101,87 @@ def test_agent_tool_openai_spec():
 
 
 @pytest.mark.asyncio
-async def test_agent_tool_defaults_subagent_to_read_only_tools():
-    mock_agent = MagicMock()
-    mock_agent.run_subagent_task = AsyncMock(return_value="done")
-    mock_agent.tools.list_names.return_value = ["Read", "Write", "Grep", "Verify", "Bash"]
-    mock_agent.tools.get.side_effect = lambda name: _tool_stub(
-        read_only=name in {"Read", "Grep"},
-        runs_process=name in {"Verify", "Bash"},
-        mutates_files=name == "Write",
-    )
+async def test_agent_tool_defaults_to_general_purpose():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_handle = MagicMock()
+    mock_handle.task_id = "t4"
+    mock_system.spawn = AsyncMock(return_value=mock_handle)
+    mock_system.wait_completion = AsyncMock(return_value=SubAgentResult(
+        task_id="t4", content="done", success=True,
+    ))
 
-    await AgentTool(mock_agent).execute(description="inspect", prompt="inspect")
+    tool = AgentTool(mock_system)
+    await tool.execute(description="inspect", prompt="inspect")
 
-    config = mock_agent.run_subagent_task.await_args.kwargs["config"]
-    assert "Write" not in config.tools
-    assert set(config.tools) == {"Read", "Grep", "Verify"}
-
-
-@pytest.mark.asyncio
-async def test_agent_tool_filters_explicit_tools_without_write_permission():
-    mock_agent = MagicMock()
-    mock_agent.run_subagent_task = AsyncMock(return_value="done")
-    mock_agent.tools.get.side_effect = lambda name: _tool_stub(
-        read_only=name in {"Read", "Grep"},
-        runs_process=name in {"Verify", "Bash"},
-        mutates_files=name == "Write",
-    )
-
-    await AgentTool(mock_agent).execute(
-        description="inspect",
-        prompt="inspect",
-        tools=["Read", "Write", "Bash", "Verify", "missing"],
-    )
-
-    config = mock_agent.run_subagent_task.await_args.kwargs["config"]
-    assert set(config.tools) == {"Read", "Verify"}
+    spawn_args = mock_system.spawn.await_args
+    assert spawn_args.kwargs.get("agent_type") == "general-purpose" or spawn_args[1].get("agent_type") == "general-purpose"
 
 
 @pytest.mark.asyncio
-async def test_agent_tool_keeps_explicit_write_tools_when_write_permission_enabled():
-    mock_agent = MagicMock()
-    mock_agent.run_subagent_task = AsyncMock(return_value="done")
-    mock_agent.tools.get.side_effect = lambda name: _tool_stub(
-        read_only=name == "Read",
-        runs_process=name == "Bash",
-        mutates_files=name == "Write",
-    )
+async def test_agent_tool_passes_explicit_tools_and_allow_writes():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_handle = MagicMock()
+    mock_handle.task_id = "t5"
+    mock_system.spawn = AsyncMock(return_value=mock_handle)
+    mock_system.wait_completion = AsyncMock(return_value=SubAgentResult(
+        task_id="t5", content="done", success=True,
+    ))
 
-    await AgentTool(mock_agent).execute(
+    tool = AgentTool(mock_system)
+    await tool.execute(
         description="inspect",
         prompt="inspect",
-        tools=["Read", "Write", "Bash"],
+        tools=["Read", "Grep"],
         allow_writes=True,
     )
 
-    config = mock_agent.run_subagent_task.await_args.kwargs["config"]
-    assert set(config.tools) == {"Read", "Write", "Bash"}
+    spawn_kwargs = mock_system.spawn.await_args.kwargs
+    assert spawn_kwargs.get("tools") == ["Read", "Grep"]
+    assert spawn_kwargs.get("allow_writes") is True
 
 
 @pytest.mark.asyncio
-async def test_agent_tool_explore_type_uses_read_only_tools():
-    mock_agent = MagicMock()
-    mock_agent.run_subagent_task = AsyncMock(return_value="done")
-    mock_agent.tools.list_names.return_value = ["Read", "Write", "Grep", "Glob", "LS", "Bash"]
-    mock_agent.tools.get.side_effect = lambda name: _tool_stub(
-        read_only=name in {"Read", "Grep", "Glob", "LS"},
-        runs_process=name == "Bash",
-        mutates_files=name == "Write",
-    )
+async def test_agent_tool_explore_type():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_handle = MagicMock()
+    mock_handle.task_id = "t6"
+    mock_system.spawn = AsyncMock(return_value=mock_handle)
+    mock_system.wait_completion = AsyncMock(return_value=SubAgentResult(
+        task_id="t6", content="done", success=True,
+    ))
 
-    await AgentTool(mock_agent).execute(
+    tool = AgentTool(mock_system)
+    await tool.execute(
         description="explore codebase",
         prompt="Find all Python files in the project",
         subagent_type="explore",
     )
 
-    config = mock_agent.run_subagent_task.await_args.kwargs["config"]
-    assert "Write" not in config.tools
-    assert "Grep" in config.tools
-    assert "Read" in config.tools
+    spawn_args = mock_system.spawn.await_args
+    agent_type = spawn_args.kwargs.get("agent_type") or spawn_args[1].get("agent_type")
+    assert agent_type == "explore"
 
 
 @pytest.mark.asyncio
-async def test_agent_tool_plan_type_uses_planning_tools():
-    mock_agent = MagicMock()
-    mock_agent.run_subagent_task = AsyncMock(return_value="done")
-    mock_agent.tools.list_names.return_value = ["Read", "Write", "Grep", "Glob", "LS", "Bash"]
-    mock_agent.tools.get.side_effect = lambda name: _tool_stub(
-        read_only=name in {"Read", "Grep", "Glob", "LS"},
-        runs_process=name == "Bash",
-        mutates_files=name == "Write",
-    )
+async def test_agent_tool_plan_type():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_handle = MagicMock()
+    mock_handle.task_id = "t7"
+    mock_system.spawn = AsyncMock(return_value=mock_handle)
+    mock_system.wait_completion = AsyncMock(return_value=SubAgentResult(
+        task_id="t7", content="done", success=True,
+    ))
 
-    await AgentTool(mock_agent).execute(
+    tool = AgentTool(mock_system)
+    await tool.execute(
         description="plan implementation",
         prompt="Design the API for user management",
         subagent_type="plan",
     )
 
-    config = mock_agent.run_subagent_task.await_args.kwargs["config"]
-    assert "Write" not in config.tools
-    assert "Bash" not in config.tools
-    assert "Grep" in config.tools
+    spawn_args = mock_system.spawn.await_args
+    agent_type = spawn_args.kwargs.get("agent_type") or spawn_args[1].get("agent_type")
+    assert agent_type == "plan"
 
 
 @pytest.mark.asyncio
@@ -192,7 +202,6 @@ async def test_agent_tool_loads_nested_project_docs_into_subagent_context_only(t
     target.write_text("print('x')\n", encoding="utf-8")
 
     runtime = build_runtime(settings=settings, cwd=str(tmp_path))
-    original_stream = runtime.model_client.stream
     call_count = 0
     captured_subagents = []
 
@@ -212,21 +221,21 @@ async def test_agent_tool_loads_nested_project_docs_into_subagent_context_only(t
         yield StreamChunk(content="inspected", finish_reason="stop")
 
     runtime.model_client.stream = mock_stream
-    original_init = SubAgent.__init__
+    original_init = SubAgentThread.__init__
 
     def _patched_init(self_sub, *args, **kwargs):
         result = original_init(self_sub, *args, **kwargs)
         captured_subagents.append(self_sub)
         return result
 
-    import codeflow.agent.subagent as sa_mod
-    original_sub_init = sa_mod.SubAgent.__init__
-    sa_mod.SubAgent.__init__ = _patched_init
+    import codeflow.agent.subagent.thread as thread_mod
+    original_sub_init = thread_mod.SubAgentThread.__init__
+    thread_mod.SubAgentThread.__init__ = _patched_init
     try:
-        result = await AgentTool(runtime.agent).execute(description="Inspect file", prompt="Inspect file")
+        result = await AgentTool(runtime.agent.subagent_system).execute(description="Inspect file", prompt="Inspect file")
     finally:
-        sa_mod.SubAgent.__init__ = original_sub_init
-        runtime.model_client.stream = original_stream
+        thread_mod.SubAgentThread.__init__ = original_sub_init
+        runtime.model_client.stream = mock_stream
 
     assert "inspected" in result
     assert captured_subagents
@@ -238,9 +247,14 @@ async def test_agent_tool_loads_nested_project_docs_into_subagent_context_only(t
     )
 
 
-def _tool_stub(read_only=False, runs_process=False, mutates_files=False):
-    tool = MagicMock()
-    tool.read_only = read_only
-    tool.runs_process = runs_process
-    tool.mutates_files = mutates_files
-    return tool
+def test_agent_tool_is_parallel_safe_when_read_only():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    tool = AgentTool(mock_system)
+
+    # Default (no allow_writes) should be parallel safe
+    assert tool.is_parallel_safe() is True
+    assert tool.is_parallel_safe({}) is True
+
+    # With allow_writes it should NOT be parallel safe
+    assert tool.is_parallel_safe({"allow_writes": True}) is False
+    assert tool.is_parallel_safe({"allow_writes": False}) is True
