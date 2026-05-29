@@ -181,13 +181,13 @@ class OpenAIClient:
             # This prevents infinite waiting when server sends data but then stalls
             self._client = httpx.AsyncClient(
                 verify=get_httpx_verify(),
-                timeout=httpx.Timeout(
-                    timeout=120.0,  # Global timeout
-                    connect=30.0,   # Connection timeout
-                    read=60.0,      # Read timeout (between chunks)
-                    write=30.0,     # Write timeout
-                    pool=10.0       # Pool acquisition timeout
-                ),
+        timeout=httpx.Timeout(
+            timeout=300.0,  # Global timeout (5 min)
+            connect=30.0,   # Connection timeout
+            read=120.0,     # Read timeout (between chunks) — generous for long-thinking models
+            write=30.0,     # Write timeout
+            pool=10.0       # Pool acquisition timeout
+        ),
             )
         return self._client
     
@@ -617,6 +617,18 @@ class OpenAIClient:
                 return
             except Exception as e:
                 if emitted[0]:
+                    # Stream already started yielding data — we cannot retry
+                    # because partial content has been delivered upstream.
+                    # For timeout exceptions, gracefully end the stream so the
+                    # caller can keep whatever content was already received.
+                    if isinstance(e, httpx.TimeoutException):
+                        from codeflow import debug
+                        debug.log_error(e, "Stream timeout after partial data received")
+                        yield StreamChunk(
+                            finish_reason="timeout",
+                            content="\n[Stream timed out — partial response received. You can continue the conversation to pick up where it left off.]",
+                        )
+                        return
                     raise
                 if not _should_retry(e, self.retry_settings):
                     raise

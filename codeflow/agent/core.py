@@ -31,7 +31,6 @@ from codeflow import debug
 class Agent:
     """Main agent orchestrating LLM, tools, and context"""
 
-    MAX_TOOL_TURNS = 50
     TODO_NUDGE_THRESHOLD = 3
 
     def __init__(
@@ -124,12 +123,7 @@ class Agent:
         
         self.context.add_message("user", user_input)
 
-        turn_count = 0
         while True:
-            turn_count += 1
-            if turn_count > self.MAX_TOOL_TURNS:
-                yield StreamChunk(content="\n[Max tool turns reached, stopping]", finish_reason="stop")
-                break
             # Auto-prune old tool outputs (OpenCode-style)
             # Check before compression to free space first
             if self._auto_compress:
@@ -192,6 +186,7 @@ class Agent:
             full_reasoning = ""
             is_tool_turn = False
             cancelled_mid_stream = False
+            timed_out = False
 
             async for chunk in self.model_client.stream(messages, tools=tool_specs):
                 # Honor cancellation as soon as the user requests it so long
@@ -221,6 +216,9 @@ class Agent:
                 if chunk.finish_reason == "tool_calls":
                     is_tool_turn = True
 
+                if chunk.finish_reason == "timeout":
+                    timed_out = True
+
             ordered_tool_calls = aggregate_tool_call_chunks(chunk_tool_calls_collected)
 
             if cancelled_mid_stream:
@@ -229,6 +227,13 @@ class Agent:
                     self.context.add_message("assistant", full_content)
                 yield StreamChunk(content="\n[Operation cancelled]", finish_reason="cancelled")
                 self._cancelled = False
+                return
+
+            # Handle stream timeout — persist partial content so context
+            # stays consistent and the user can continue the conversation.
+            if timed_out:
+                if full_content:
+                    self.context.add_message("assistant", full_content)
                 return
 
             if is_tool_turn:

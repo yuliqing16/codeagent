@@ -1,6 +1,7 @@
 """Main TUI application"""
 
 import asyncio
+import httpx
 from pathlib import Path
 from textual.app import App
 from textual.dom import NoScreen
@@ -923,6 +924,15 @@ class CodeFlowApp(App):
             status_bar.stop()
             chat.finish_streaming()
             raise
+        except httpx.TimeoutException as e:
+            from codeflow import debug
+            debug.log_error(e, "API timeout in user input message processing")
+            status_bar.stop()
+            chat.finish_streaming()
+            chat.add_message(
+                "system",
+                "⚠ API 请求超时。模型响应时间过长，可能是网络波动或服务端繁忙。你可以重新发送消息继续对话。"
+            )
         except Exception as e:
             from codeflow import debug
             debug.log_error(e, "Error in user input message processing")

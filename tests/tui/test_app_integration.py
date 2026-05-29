@@ -1203,7 +1203,7 @@ class TestModelClientTimeout:
         assert httpx_client.timeout is not None
         # The timeout should be a Timeout object with read timeout
         assert hasattr(httpx_client.timeout, 'read')
-        assert httpx_client.timeout.read == 60.0  # read timeout
+        assert httpx_client.timeout.read == 120.0  # read timeout (increased for long-thinking models)
         assert httpx_client.timeout.connect == 30.0  # connect timeout
 
 

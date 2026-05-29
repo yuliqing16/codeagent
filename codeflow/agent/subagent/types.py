@@ -57,6 +57,8 @@ class SubAgentEvent:
     task_id: str
     event_type: str
     data: dict = field(default_factory=dict)
+    description: str = ""
+    subagent_type: str = ""
 
 
 @dataclass

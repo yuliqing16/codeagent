@@ -56,7 +56,13 @@ class SubAgentThread:
         if self.on_event is None:
             return
         try:
-            self.on_event(SubAgentEvent(task_id=self.task_id, event_type=event_type, data=data or {}))
+            self.on_event(SubAgentEvent(
+                task_id=self.task_id,
+                event_type=event_type,
+                data=data or {},
+                description=self.config.description,
+                subagent_type=self.config.name,
+            ))
         except Exception as exc:
             debug.log_error(exc, "SubAgentThread on_event callback error")
 
