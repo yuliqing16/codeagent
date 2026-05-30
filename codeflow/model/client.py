@@ -635,7 +635,11 @@ class OpenAIClient:
                 last_exception = e
                 attempts += 1
                 if attempts < self.retry_settings.max_attempts:
-                    wait_time = _calculate_backoff(attempts, self.retry_settings)
+                    retry_after = _extract_retry_after_from_exception(e)
+                    if retry_after is not None:
+                        wait_time = retry_after
+                    else:
+                        wait_time = _calculate_backoff(attempts, self.retry_settings)
                     await asyncio.sleep(wait_time)
 
         if last_exception:
@@ -1102,6 +1106,41 @@ class OpenAIClient:
                 if isinstance(text, str):
                     parts.append(text)
         return "".join(parts)
+
+
+def _parse_retry_after(response: httpx.Response) -> Optional[float]:
+    """Parse Retry-After header from a 429 response.
+
+    Returns seconds to wait, or None if header is absent/malformed.
+    """
+    header = response.headers.get("Retry-After")
+    if not header:
+        return None
+    header = header.strip()
+    if not header:
+        return None
+    try:
+        seconds = int(header)
+        return float(seconds)
+    except ValueError:
+        pass
+    from email.utils import parsedate_to_datetime
+    try:
+        retry_date = parsedate_to_datetime(header)
+        delay = retry_date.timestamp() - time.time()
+        return max(0.0, delay)
+    except Exception:
+        return None
+
+
+def _extract_retry_after_from_exception(exception: Exception) -> Optional[float]:
+    """Extract Retry-After delay from an HTTPStatusError if it has a response."""
+    if isinstance(exception, httpx.HTTPStatusError):
+        try:
+            return _parse_retry_after(exception.response)
+        except Exception:
+            return None
+    return None
 
 
 def _should_retry(exception: Exception, settings: RetrySettings) -> bool:

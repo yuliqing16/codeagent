@@ -1,0 +1,58 @@
+"""Tests for KV cache optimization features."""
+import pytest
+import httpx
+from unittest.mock import MagicMock
+from codeflow.model.client import _parse_retry_after, _calculate_backoff
+from codeflow.config.settings import RetrySettings
+
+
+class TestRetryAfterParsing:
+    """Tests for Retry-After header parsing."""
+
+    def test_parse_retry_after_seconds(self):
+        """Parse Retry-After header with integer seconds."""
+        response = MagicMock(spec=httpx.Response)
+        response.headers = {"Retry-After": "42"}
+        assert _parse_retry_after(response) == 42
+
+    def test_parse_retry_after_http_date(self):
+        """Parse Retry-After header with HTTP-date format."""
+        from email.utils import formatdate
+        from time import time
+        future = time() + 30
+        response = MagicMock(spec=httpx.Response)
+        response.headers = {"Retry-After": formatdate(future, usegmt=True)}
+        result = _parse_retry_after(response)
+        assert 29 <= result <= 31
+
+    def test_parse_retry_after_missing_header(self):
+        """Return None when no Retry-After header present."""
+        response = MagicMock(spec=httpx.Response)
+        response.headers = {}
+        assert _parse_retry_after(response) is None
+
+    def test_parse_retry_after_invalid_header(self):
+        """Return None when Retry-After header is malformed."""
+        response = MagicMock(spec=httpx.Response)
+        response.headers = {"Retry-After": "not-valid"}
+        assert _parse_retry_after(response) is None
+
+
+class TestSmartBackoff:
+    """Tests for smart backoff that prefers Retry-After."""
+
+    def test_backoff_falls_back_to_exponential(self):
+        """When no Retry-After header, use exponential backoff."""
+        settings = RetrySettings(initial_wait=1.0, max_wait=60.0, jitter=0.0)
+        wait = _calculate_backoff(1, settings)
+        assert wait == 1.0
+        wait = _calculate_backoff(2, settings)
+        assert wait == 2.0
+        wait = _calculate_backoff(3, settings)
+        assert wait == 4.0
+
+    def test_backoff_respects_max_wait(self):
+        """Exponential backoff is capped at max_wait."""
+        settings = RetrySettings(initial_wait=10.0, max_wait=30.0, jitter=0.0)
+        wait = _calculate_backoff(3, settings)
+        assert wait == 30.0
