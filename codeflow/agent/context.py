@@ -562,6 +562,7 @@ class ContextManager:
         self._prune_last_msg_count: int = 0
         self._needs_warmup: bool = False
         self._last_rendered_messages: Optional[list[dict]] = None
+        self._last_volatile_content: str = ""  # Track volatile content for cache-aware rendering
         self._recent_response_lengths: list[int] = []
         self._output_reserve_min = 2048
         self._output_reserve_max = 8192
@@ -673,11 +674,13 @@ class ContextManager:
         self._system_overlays.clear()
         self.session_facts.clear()
         self._plan_text = ""
+        self._last_volatile_content = ""
 
     def _invalidate_rendered_cache(self) -> None:
         """Mark that message structure has changed and cache needs rebuilding."""
         self._rendered_tokens_cache = None
         self._last_rendered_messages = None
+        self._last_volatile_content = ""  # Reset so next build treats volatile as changed
         self._needs_warmup = True
 
     def _clear_warmup_flag(self) -> None:
@@ -983,6 +986,25 @@ class ContextManager:
         if file_msgs:
             facts_parts.append(file_msgs[0]["content"])
 
+        # Build volatile content (facts + plan + files + mode overlay)
+        # BEFORE the stable message, so we can decide whether to merge.
+        volatile_parts = list(facts_parts)
+        if extra_system_prompts:
+            volatile_parts.append("\n\n".join(extra_system_prompts))
+        volatile_content = "\n\n".join(volatile_parts) if volatile_parts else ""
+
+        # Cache-aware rendering: if volatile content is byte-identical to
+        # the previous request, merge it into the stable prefix so the
+        # entire prefix is cacheable.  When volatile content changes,
+        # keep it as a separate message so only the volatile portion
+        # breaks the cache (the stable prefix above remains cached).
+        volatile_unchanged = (
+            volatile_content == self._last_volatile_content
+            and volatile_content != ""
+        )
+        if volatile_unchanged:
+            merged_parts.append(volatile_content)
+
         messages: list[dict] = []
         if merged_parts:
             messages.append({
@@ -990,32 +1012,19 @@ class ContextManager:
                 "content": "\n\n".join(merged_parts),
             })
 
-        # [VOLATILE-STRUCTURAL] Session facts + loaded files + mode overlay
-        # merged into a single system message.  This content changes
-        # frequently (facts grow, files are added/removed, mode may switch),
-        # so keeping it outside the stable prefix avoids invalidating the
-        # bulk of the cached prefix.
-        #
-        # MODE OVERLAY is merged here (not as a separate 3rd system message)
-        # so the prefix structure is always [system, system, user, ...]
-        # regardless of collaboration mode.  A separate per-request system
-        # message would change the positional structure and invalidate more
-        # of the cached prefix.
-        #
-        # CRITICAL for KV-cache stability: we ALWAYS emit this system
-        # message, even when empty.  If it were omitted, the message
-        # structure would change from [system, system, user, ...] to
-        # [system, user, ...], which completely invalidates any previously
-        # cached prefix.  An empty placeholder is cheap and keeps the
-        # prefix structure stable.
-        volatile_parts = list(facts_parts)
-        if extra_system_prompts:
-            volatile_parts.append("\n\n".join(extra_system_prompts))
-        volatile_content = "\n\n".join(volatile_parts) if volatile_parts else ""
-        messages.append({
-            "role": "system",
-            "content": volatile_content,
-        })
+        # Always emit a second system message for structural stability.
+        # When volatile was merged above, this is empty but keeps the
+        # prefix structure [system, system, user, ...] consistent.
+        if not volatile_unchanged:
+            messages.append({
+                "role": "system",
+                "content": volatile_content,
+            })
+        else:
+            messages.append({"role": "system", "content": ""})
+
+        # Track volatile content for next request's comparison.
+        self._last_volatile_content = volatile_content
 
         # [GROWING] Conversation history
         source_messages = self.conversation_layer.messages
