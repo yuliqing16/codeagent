@@ -2,7 +2,11 @@
 import pytest
 import httpx
 from unittest.mock import MagicMock
-from codeflow.model.client import _parse_retry_after, _calculate_backoff
+from codeflow.model.client import (
+    _parse_retry_after,
+    _calculate_backoff,
+    _extract_retry_after_from_exception,
+)
 from codeflow.config.settings import RetrySettings
 
 
@@ -36,6 +40,22 @@ class TestRetryAfterParsing:
         response = MagicMock(spec=httpx.Response)
         response.headers = {"Retry-After": "not-valid"}
         assert _parse_retry_after(response) is None
+
+
+class TestExtractRetryAfter:
+    """Tests for _extract_retry_after_from_exception helper."""
+
+    def test_extract_from_http_status_error(self):
+        """Extracts Retry-After from HTTPStatusError with valid header."""
+        response = MagicMock(spec=httpx.Response)
+        response.headers = {"Retry-After": "15"}
+        err = httpx.HTTPStatusError("429", request=MagicMock(), response=response)
+        assert _extract_retry_after_from_exception(err) == 15
+
+    def test_extract_from_non_http_error(self):
+        """Returns None for non-HTTPStatusError exceptions."""
+        err = ValueError("not an HTTP error")
+        assert _extract_retry_after_from_exception(err) is None
 
 
 class TestSmartBackoff:

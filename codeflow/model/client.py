@@ -637,7 +637,7 @@ class OpenAIClient:
                 if attempts < self.retry_settings.max_attempts:
                     retry_after = _extract_retry_after_from_exception(e)
                     if retry_after is not None:
-                        wait_time = retry_after
+                        wait_time = min(retry_after, self.retry_settings.max_wait)
                     else:
                         wait_time = _calculate_backoff(attempts, self.retry_settings)
                     await asyncio.sleep(wait_time)
