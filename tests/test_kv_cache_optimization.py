@@ -262,3 +262,50 @@ class TestIncrementalPlanUpdate:
         cm._rendered_tokens_cache = 42
         cm.set_plan_text("new")
         assert cm._rendered_tokens_cache is None
+
+
+class TestIncrementalMessageBuild:
+    """Tests for incremental message construction."""
+
+    def test_reuses_last_rendered_when_no_changes(self):
+        """When no destructive changes, build_messages reuses last rendered."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager(max_tokens=100000)
+        messages1 = cm.build_messages()
+        messages2 = cm.build_messages()
+        assert messages1 is messages2
+
+    def test_full_rebuild_after_invalidation(self):
+        """After _invalidate_rendered_cache, build_messages does full rebuild."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager(max_tokens=100000)
+        messages1 = cm.build_messages()
+        cm._invalidate_rendered_cache()
+        messages2 = cm.build_messages()
+        assert len(messages1) == len(messages2)
+
+    def test_full_rebuild_with_extra_system_prompts(self):
+        """With extra_system_prompts, build_messages always rebuilds."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager(max_tokens=100000)
+        messages1 = cm.build_messages(extra_system_prompts=["MODE"])
+        messages2 = cm.build_messages(extra_system_prompts=["MODE"])
+        assert messages1 is not messages2
+
+    def test_cache_cleared_by_set_plan_text(self):
+        """set_plan_text (with change) clears last_rendered_messages cache."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager(max_tokens=100000)
+        cm.build_messages()
+        assert cm._last_rendered_messages is not None
+        cm.set_plan_text("new plan")
+        assert cm._last_rendered_messages is None
+
+    def test_cache_cleared_by_record_fact(self):
+        """record_fact clears last_rendered_messages cache."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager(max_tokens=100000)
+        cm.build_messages()
+        assert cm._last_rendered_messages is not None
+        cm.record_fact("file", "test.py", "Write changed")
+        assert cm._last_rendered_messages is None

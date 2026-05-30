@@ -561,6 +561,7 @@ class ContextManager:
         # it fires on a request that re-uses an already-sent prefix.
         self._prune_last_msg_count: int = 0
         self._needs_warmup: bool = False
+        self._last_rendered_messages: Optional[list[dict]] = None
         self._recent_response_lengths: list[int] = []
         self._output_reserve_min = 2048
         self._output_reserve_max = 8192
@@ -576,6 +577,7 @@ class ContextManager:
     ):
         """Add a message to the conversation"""
         self._rendered_tokens_cache = None
+        self._last_rendered_messages = None
         self.conversation_layer.add_message(Message(
             role=role,
             content=content,
@@ -601,11 +603,13 @@ class ContextManager:
     def add_file(self, path: str, content: str, last_modified: float = 0.0):
         """Add a file to the context"""
         self._rendered_tokens_cache = None
+        self._last_rendered_messages = None
         self.project_layer.add_file(path, content, last_modified=last_modified or None)
     
     def add_project_doc(self, name: str, content: str):
         """Add a permanent project document such as AGENTS.md or CLAUDE.md."""
         self._rendered_tokens_cache = None
+        self._last_rendered_messages = None
         self.project_docs_layer.add_doc(name, content)
 
     def add_system_overlay(self, content: str, tag: Optional[str] = None):
@@ -620,6 +624,7 @@ class ContextManager:
         if not content:
             return
         self._rendered_tokens_cache = None
+        self._last_rendered_messages = None
         if tag is not None:
             # replace previous tagged entry, if any
             self._system_overlays = [
@@ -642,6 +647,7 @@ class ContextManager:
         removed = len(self._system_overlays) != before
         if removed:
             self._rendered_tokens_cache = None
+            self._last_rendered_messages = None
         return removed
 
     @property
@@ -652,11 +658,13 @@ class ContextManager:
     def remove_file(self, path: str):
         """Remove a file from context"""
         self._rendered_tokens_cache = None
+        self._last_rendered_messages = None
         self.project_layer.remove_file(path)
     
     def clear(self):
         """Clear all messages and files (except project docs)"""
         self._rendered_tokens_cache = None
+        self._last_rendered_messages = None
         self._micro_compact_last_msg_count = 0
         self._prune_last_msg_count = 0
         self._needs_warmup = False
@@ -669,6 +677,7 @@ class ContextManager:
     def _invalidate_rendered_cache(self) -> None:
         """Mark that message structure has changed and cache needs rebuilding."""
         self._rendered_tokens_cache = None
+        self._last_rendered_messages = None
         self._needs_warmup = True
 
     def _clear_warmup_flag(self) -> None:
@@ -680,6 +689,7 @@ class ContextManager:
         if not category or not key:
             return
         self._rendered_tokens_cache = None
+        self._last_rendered_messages = None
         self.session_facts[(category, key)] = value
 
     def set_plan_text(self, text: str) -> None:
@@ -695,6 +705,7 @@ class ContextManager:
         if text == self._plan_text:
             return
         self._rendered_tokens_cache = None
+        self._last_rendered_messages = None
         self._plan_text = text
 
     def _render_facts(self) -> str:
@@ -835,6 +846,7 @@ class ContextManager:
 
         if compacted:
             self._rendered_tokens_cache = None
+            self._last_rendered_messages = None
             self._needs_warmup = True
 
         # Record how many messages we've seen so we don't re-compact
@@ -894,6 +906,15 @@ class ContextManager:
 
         # System gets priority
         extra_system_prompts = [prompt for prompt in (extra_system_prompts or []) if prompt]
+
+        # Incremental reuse: if no destructive changes since last build and no
+        # pending messages or mode overlay changes, return cached messages.
+        if (self._last_rendered_messages is not None
+                and not self._needs_warmup
+                and not pending_messages
+                and not extra_system_prompts):
+            return self._last_rendered_messages
+
         system_overlays = [prompt for prompt in self.system_overlays if prompt]
         env_text = self._render_env_text()
         facts_text = self._render_facts()
@@ -1016,6 +1037,12 @@ class ContextManager:
             self.last_overflow = f"Context overflow: dropped ~{dropped} tokens from older messages"
         else:
             self.last_overflow = None
+
+        # Cache rendered messages for incremental reuse.
+        # Only cache when there are no pending/extra messages (which are
+        # per-turn and would make the cache stale).
+        if not pending_messages and not extra_system_prompts:
+            self._last_rendered_messages = messages
 
         return messages
 
@@ -1146,6 +1173,7 @@ class ContextManager:
 
         # Force re-render so callers observe the smaller payload immediately.
         self._rendered_tokens_cache = None
+        self._last_rendered_messages = None
         self._needs_warmup = True
 
         # Record how many messages we've seen so we don't re-prune
@@ -1338,6 +1366,7 @@ class ContextManager:
         # Render token cache must be invalidated so subsequent
         # should_compress() / count_rendered_tokens() observe the new state.
         self._rendered_tokens_cache = None
+        self._last_rendered_messages = None
         self._needs_warmup = True
 
         # Add continue prompt (OpenCode style)
