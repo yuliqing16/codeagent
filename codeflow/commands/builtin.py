@@ -5,6 +5,8 @@ import platform
 from datetime import datetime
 from pathlib import Path
 
+from pydantic import BaseModel
+
 from codeflow import __version__
 from codeflow.commands.base import BaseCommand, CommandAction, CommandContext, CommandResult
 from codeflow.collaboration import CollaborationMode
@@ -1215,3 +1217,125 @@ class InitCommand(BaseCommand):
                 )
             ],
         )
+
+
+class SettingsCommand(BaseCommand):
+    """Open the settings configuration screen (TUI) or show settings key assignments."""
+
+    name = "settings"
+    description = "Configure all non-model settings"
+    aliases = ("setting", "config", "prefs")
+    category = "Settings"
+    argument_hint = "[key=value]"
+
+    async def execute(self, ctx: CommandContext) -> CommandResult:
+        # If user provided key=value pairs, apply them directly
+        if ctx.args:
+            return await self._apply_settings(ctx)
+
+        # TUI mode → open the SettingScreen
+        if getattr(ctx.app, "command_ui", "") == "tui":
+            return CommandResult(
+                success=True,
+                message="Opening settings...",
+                actions=[
+                    CommandAction(
+                        type="open_settings_screen",
+                        payload={},
+                    )
+                ],
+            )
+
+        # Non-TUI: show current settings summary
+        return self._format_settings_summary(ctx)
+
+    async def _apply_settings(self, ctx: CommandContext) -> CommandResult:
+        """Parse key=value pairs and apply them to settings."""
+        from codeflow.config.settings import save_settings
+
+        applied: list[str] = []
+        errors: list[str] = []
+        settings = ctx.app.settings
+
+        for arg in ctx.args:
+            if "=" not in arg:
+                errors.append(f"Invalid format: {arg} (expected key=value)")
+                continue
+            key, value = arg.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+
+            # Resolve nested key like agent.max_context_tokens
+            parts = key.split(".")
+            try:
+                current = settings
+                for part in parts[:-1]:
+                    current = getattr(current, part)
+
+                # Get the expected type
+                field_info = type(current).model_fields.get(parts[-1])
+                if field_info is None:
+                    errors.append(f"Unknown setting: {key}")
+                    continue
+
+                field_type = field_info.annotation
+                origin = getattr(field_type, "__origin__", None)
+
+                # Parse value
+                if field_type is bool:
+                    parsed = value.lower() in ("true", "1", "yes")
+                elif origin is list or field_type is list:
+                    parsed = [v.strip() for v in value.split(",") if v.strip()]
+                elif field_type is int:
+                    parsed = int(value)
+                elif field_type is float:
+                    parsed = float(value)
+                else:
+                    parsed = value
+
+                setattr(current, parts[-1], parsed)
+                applied.append(key)
+            except Exception as exc:
+                errors.append(f"{key}: {exc}")
+
+        if applied:
+            save_settings(settings)
+            sync = getattr(ctx.app, "sync_settings", None)
+            if callable(sync):
+                sync()
+
+        lines = []
+        if applied:
+            lines.append(f"Applied: {', '.join(applied)}")
+        if errors:
+            lines.append(f"Errors: {'; '.join(errors)}")
+
+        return CommandResult(success=not errors, message="\n".join(lines) if lines else "No changes.")
+
+    def _format_settings_summary(self, ctx: CommandContext) -> CommandResult:
+        """Show a summary of current non-model settings."""
+        settings = ctx.app.settings
+        lines = ["Current Settings:", ""]
+
+        sections = [
+            ("Agent", settings.agent),
+            ("Tools", settings.tools),
+            ("UI", settings.ui),
+            ("SubAgent", settings.subagent),
+            ("Retry", settings.retry),
+        ]
+
+        for section_name, section_obj in sections:
+            lines.append(f"[{section_name}]")
+            for key, value in section_obj.model_dump().items():
+                if isinstance(value, BaseModel):
+                    for sub_key, sub_value in value.model_dump().items():
+                        lines.append(f"  {section_name.lower()}.{key}.{sub_key} = {sub_value}")
+                else:
+                    lines.append(f"  {section_name.lower()}.{key} = {value}")
+            lines.append("")
+
+        lines.append("In TUI mode, use /settings to open the interactive editor.")
+        lines.append("Usage: /settings key=value  (e.g. /settings agent.max_context_tokens=32000)")
+
+        return CommandResult(success=True, message="\n".join(lines))

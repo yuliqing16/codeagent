@@ -35,6 +35,7 @@ from codeflow.tui.widgets.tool_call import ToolCallWidget
 from codeflow.tui.widgets.subagent import SubAgentWidget
 from codeflow.agent.subagent.types import SubAgentEvent, SubAgentResult
 from codeflow.tui.screens.model_select import EndpointManagerScreen, ModelSelectScreen
+from codeflow.tui.screens.settings import SettingScreen
 from codeflow.commands.setup import build_builtin_command_registry
 from codeflow.commands.base import CommandAction
 from codeflow.commands.service import CommandService
@@ -666,6 +667,11 @@ class CodeFlowApp(App):
         save_settings(self.settings)
         self.agent.context.max_tokens = self.settings.get_max_context_tokens()
         self._refresh_sidebar()
+
+    def sync_settings(self):
+        """Re-apply settings after edits from SettingScreen."""
+        self.agent.context.max_tokens = self.settings.get_max_context_tokens()
+        self._refresh_sidebar()
     
     def action_manage_skills(self):
         """Show available skills"""
@@ -1072,6 +1078,15 @@ class CodeFlowApp(App):
 
         if action.type == "open_endpoint_manager":
             self.action_manage_endpoints()
+            return
+
+        if action.type == "open_settings_screen":
+            self.push_screen(
+                SettingScreen(
+                    self.settings,
+                    app=self,
+                )
+            )
             return
 
         if action.type == "set_mode":

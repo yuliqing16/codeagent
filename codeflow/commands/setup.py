@@ -30,6 +30,7 @@ from codeflow.commands.builtin import (
     ResumeCommand,
     RevertCommand,
     ReviewCommand,
+    SettingsCommand,
     SkillCommand,
     SkillsCommand,
     StatsCommand,
@@ -133,6 +134,7 @@ def build_builtin_command_registry(
     registry.register(MentionCommand())
     registry.register(CompressCommand())
     registry.register(InitCommand())
+    registry.register(SettingsCommand())
     registry.register(StatsCommand())
     if include_dynamic:
         loader = DynamicCommandLoader(project_root=cwd or Path.cwd())
