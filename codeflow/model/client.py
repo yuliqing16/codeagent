@@ -608,6 +608,7 @@ class OpenAIClient:
         attempts = 0
         last_exception: Optional[Exception] = None
         emitted = [False]
+        selected_model = model or self.current_model
 
         while attempts < self.retry_settings.max_attempts:
             try:
@@ -640,11 +641,47 @@ class OpenAIClient:
                         wait_time = min(retry_after, self.retry_settings.max_wait)
                     else:
                         wait_time = _calculate_backoff(attempts, self.retry_settings)
-                    await asyncio.sleep(wait_time)
+
+                    if wait_time > 30.0:
+                        await asyncio.sleep(wait_time / 2)
+                        await self._cache_ping(selected_model)
+                        await asyncio.sleep(wait_time / 2)
+                    else:
+                        await asyncio.sleep(wait_time)
 
         if last_exception:
             raise last_exception
-    
+
+    async def _cache_ping(self, model: str) -> None:
+        from codeflow.agent.prompt_builder import DEFAULT_SYSTEM_PROMPT
+        messages = [{"role": "system", "content": DEFAULT_SYSTEM_PROMPT}]
+        try:
+            await asyncio.wait_for(
+                self._send_keepalive(messages, model),
+                timeout=15.0,
+            )
+        except (asyncio.TimeoutError, Exception):
+            pass
+
+    async def _send_keepalive(self, messages: list[dict], model: str) -> None:
+        endpoint, raw_model, _ = self._resolve_endpoint_and_model(model)
+        base_url = self._normalize_base_url(endpoint.base_url)
+        payload = {
+            "model": raw_model,
+            "messages": messages,
+            "max_tokens": 1,
+            "temperature": 0,
+        }
+        if endpoint.protocol == "responses":
+            url = f"{base_url}/v1/responses"
+        else:
+            url = f"{base_url}/v1/chat/completions"
+
+        headers = self._auth_headers(endpoint.api_key)
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as cli:
+            resp = await cli.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+
     def _parse_chunk(self, data_str: str) -> Optional[StreamChunk]:
         """Parse SSE chunk into StreamChunk"""
         try:

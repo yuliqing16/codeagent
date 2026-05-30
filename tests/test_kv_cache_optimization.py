@@ -3,6 +3,7 @@ import pytest
 import httpx
 from unittest.mock import MagicMock
 from codeflow.model.client import (
+    OpenAIClient,
     _parse_retry_after,
     _calculate_backoff,
     _extract_retry_after_from_exception,
@@ -76,3 +77,17 @@ class TestSmartBackoff:
         settings = RetrySettings(initial_wait=10.0, max_wait=30.0, jitter=0.0)
         wait = _calculate_backoff(3, settings)
         assert wait == 30.0
+
+
+class TestCachePing:
+    """Tests for cache keepalive ping."""
+
+    def test_cache_ping_method_exists(self):
+        """_cache_ping is a method on OpenAIClient."""
+        from codeflow.model.client import OpenAIClient
+        client = OpenAIClient(
+            base_url="https://test.example.com/v1",
+            api_key="test-key",
+        )
+        assert hasattr(client, "_cache_ping")
+        assert hasattr(client, "_send_keepalive")
