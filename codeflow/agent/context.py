@@ -479,16 +479,15 @@ class ContextManager:
       3. System overlays (skill injections – sorted by tag for stability)
       4. Environment variables (date may change at midnight)
 
-    - **[VOLATILE-STRUCTURAL]** A separate system message containing:
+    - **[GROWING]** Conversation history (grows every turn)
+
+    - **[VOLATILE]** A system message at the END of the array containing:
       5. Session facts (may grow with each tool call)
       6. Loaded files (sorted by path for deterministic ordering)
-      7. Mode overlay / collaboration-mode prompts (merged here)
-      Kept separate from the stable prefix because these change
-      frequently and would invalidate the entire cached prefix.
-      Mode overlay is merged into this message (not as a separate 3rd
-      system message) so the prefix structure never varies.
-
-    - **[GROWING]** Conversation history (grows every turn)
+      7. Active plan state
+      8. Mode overlay / collaboration-mode prompts
+      Placed at the end so changes only invalidate this one message,
+      while the stable prefix and all old conversation remain cached.
 
     Compression strategy (three layers, following Claude Code):
     - **micro_compact** (silent, every turn): Tool outputs older than
@@ -562,7 +561,6 @@ class ContextManager:
         self._prune_last_msg_count: int = 0
         self._needs_warmup: bool = False
         self._last_rendered_messages: Optional[list[dict]] = None
-        self._last_volatile_content: str = ""  # Track volatile content for cache-aware rendering
         self._recent_response_lengths: list[int] = []
         self._output_reserve_min = 2048
         self._output_reserve_max = 8192
@@ -674,13 +672,11 @@ class ContextManager:
         self._system_overlays.clear()
         self.session_facts.clear()
         self._plan_text = ""
-        self._last_volatile_content = ""
 
     def _invalidate_rendered_cache(self) -> None:
         """Mark that message structure has changed and cache needs rebuilding."""
         self._rendered_tokens_cache = None
         self._last_rendered_messages = None
-        self._last_volatile_content = ""  # Reset so next build treats volatile as changed
         self._needs_warmup = True
 
     def _clear_warmup_flag(self) -> None:
@@ -879,18 +875,16 @@ class ContextManager:
            - System overlays (sorted by tag, change infrequently)
            - Environment variables (date may change at midnight)
 
-        2. **[VOLATILE-STRUCTURAL]** – a *separate* ``system`` message (always
-           emitted, even when empty) containing:
+        2. **[GROWING]** Conversation history (grows every turn)
+
+        3. **[VOLATILE]** – a ``system`` message at the END containing:
            - Session facts (may grow with each tool call)
            - Loaded files (sorted by path)
-           - Mode overlay / collaboration-mode prompts (merged here, not as
-             a 3rd system message, so prefix structure never varies)
-           Kept separate because these change frequently and would
-           invalidate the entire cached prefix if they were inside the
-           stable prefix.  The message is always present so the prefix
-           structure [system, system, user, …] stays stable across requests.
-
-        3. **[GROWING]** Conversation history (grows every turn)
+           - Active plan state
+           - Mode overlay / collaboration-mode prompts
+           Placed at the end so changes only invalidate this one small
+           message, while the stable prefix and all old conversation
+           remain fully cached.
 
         Before assembling, we run micro-compact to silently shrink old
         tool outputs.  prune_tool_outputs is also guarded by a message-count
@@ -986,25 +980,27 @@ class ContextManager:
         if file_msgs:
             facts_parts.append(file_msgs[0]["content"])
 
-        # Build volatile content (facts + plan + files + mode overlay)
-        # BEFORE the stable message, so we can decide whether to merge.
+        # Cache-aware layout: volatile content (facts + plan + files + mode)
+        # is placed at the END of the messages array, AFTER conversation
+        # history.  This way, when volatile content changes between requests,
+        # only the last message is invalidated — the stable prefix [0],
+        # user message [1], and all old conversation [2..N-1] remain cached.
+        #
+        # Layout:
+        #   [0] system: stable prefix (prompt + docs + overlays + env)
+        #   [1..N-1] conversation history (user + assistant + tool)
+        #   [N] system: volatile (facts + plan + files + mode)
+        #
+        # Previous layout put volatile at position [1], which meant any
+        # volatile change invalidated the entire prefix from position [1]
+        # onward (~70K tokens).  Now only the last small message is affected.
         volatile_parts = list(facts_parts)
         if extra_system_prompts:
             volatile_parts.append("\n\n".join(extra_system_prompts))
         volatile_content = "\n\n".join(volatile_parts) if volatile_parts else ""
 
-        # Cache-aware rendering: if volatile content is byte-identical to
-        # the previous request, merge it into the stable prefix so the
-        # entire prefix is cacheable.  When volatile content changes,
-        # keep it as a separate message so only the volatile portion
-        # breaks the cache (the stable prefix above remains cached).
-        volatile_unchanged = (
-            volatile_content == self._last_volatile_content
-            and volatile_content != ""
-        )
-        if volatile_unchanged:
-            merged_parts.append(volatile_content)
-
+        # [STABLE PREFIX] One merged system message — byte-identical across
+        # requests.  Maximises the cacheable prefix length.
         messages: list[dict] = []
         if merged_parts:
             messages.append({
@@ -1012,21 +1008,7 @@ class ContextManager:
                 "content": "\n\n".join(merged_parts),
             })
 
-        # Always emit a second system message for structural stability.
-        # When volatile was merged above, this is empty but keeps the
-        # prefix structure [system, system, user, ...] consistent.
-        if not volatile_unchanged:
-            messages.append({
-                "role": "system",
-                "content": volatile_content,
-            })
-        else:
-            messages.append({"role": "system", "content": ""})
-
-        # Track volatile content for next request's comparison.
-        self._last_volatile_content = volatile_content
-
-        # [GROWING] Conversation history
+        # [CONVERSATION] user + assistant + tool messages
         source_messages = self.conversation_layer.messages
         if pending_messages:
             source_messages = [*source_messages, *pending_messages]
@@ -1036,6 +1018,14 @@ class ContextManager:
                 messages=source_messages,
             )
         )
+
+        # [VOLATILE] facts + plan + files + mode — placed at the END so
+        # changes only invalidate this one message, not the entire prefix.
+        # Always emitted (even when empty) for structural consistency.
+        messages.append({
+            "role": "system",
+            "content": volatile_content,
+        })
 
         rendered_tokens = sum(
             len(self.system_layer._encoder.encode(json.dumps(m)))

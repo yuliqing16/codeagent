@@ -17,13 +17,12 @@ def test_build_messages():
     ctx.add_message("user", "Hello")
     
     messages = ctx.build_messages()
-    # After merging: stable system + volatile system + user message
-    # The volatile system message is always present (even when empty)
-    # to keep the prefix structure stable for KV-cache hits.
+    # New layout: stable system + user + conversation + volatile system (at end)
+    # Volatile is placed at the END so changes don't invalidate the prefix cache.
     assert len(messages) == 3
-    assert messages[0]["role"] == "system"
-    assert messages[1]["role"] == "system"  # volatile (facts + files), may be empty
-    assert messages[2]["role"] == "user"
+    assert messages[0]["role"] == "system"   # stable prefix
+    assert messages[1]["role"] == "user"     # user message
+    assert messages[2]["role"] == "system"   # volatile (facts + files), at end
     # The merged stable system message should contain both the main prompt and env vars
     assert "minimal terminal coding harness" in messages[0]["content"]
     assert "Working directory" in messages[0]["content"]
@@ -639,10 +638,10 @@ def test_prefix_stability_across_build_calls():
     ctx.record_fact("file", "b.py", "changed")
     msgs2 = ctx.build_messages()
 
-    # The stable system message (first system msg) should be byte-identical
+    # The stable system message (first message) should be byte-identical
     assert msgs1[0]["content"] == msgs2[0]["content"]
-    # The volatile system message may differ (new fact added)
-    assert msgs1[1]["content"] != msgs2[1]["content"]
+    # The volatile system message (last message) may differ (new fact added)
+    assert msgs1[-1]["content"] != msgs2[-1]["content"]
 
 
 def test_micro_compact_skips_when_no_new_messages():
@@ -771,18 +770,18 @@ def test_volatile_system_message_always_present():
     ctx = ContextManager()
     ctx.add_message("user", "hello")
 
-    # No facts, no files – but volatile system message should still exist
+    # No facts, no files – but volatile system message should still exist at the end
     msgs = ctx.build_messages()
-    assert len(msgs) >= 3  # system[0] + system[1](volatile, empty) + user
+    assert len(msgs) >= 3  # system[0] + user + system[-1](volatile)
     assert msgs[0]["role"] == "system"  # stable prefix
-    assert msgs[1]["role"] == "system"  # volatile, always present
-    assert msgs[1]["content"] == ""  # empty when no facts/files
+    assert msgs[-1]["role"] == "system"  # volatile, always present at end
+    assert msgs[-1]["content"] == ""  # empty when no facts/files
 
     # After adding a file, the volatile message should have content
     ctx.add_file("test.py", "print('hello')")
     msgs2 = ctx.build_messages()
-    assert msgs2[1]["role"] == "system"
-    assert msgs2[1]["content"] != ""  # now has file content
+    assert msgs2[-1]["role"] == "system"
+    assert msgs2[-1]["content"] != ""  # now has file content
 
     # Stable prefix should be byte-identical
     assert msgs[0]["content"] == msgs2[0]["content"]

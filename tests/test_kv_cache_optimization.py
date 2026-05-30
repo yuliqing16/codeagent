@@ -197,10 +197,10 @@ class TestCacheWarmup:
 
 
 class TestPrefixStructure:
-    """Tests for prefix zone refactoring (mode overlay merged into volatile)."""
+    """Tests for prefix layout (volatile at end for cache stability)."""
 
-    def test_no_third_system_message_for_mode_overlay(self):
-        """Mode overlay is merged into volatile system message."""
+    def test_two_system_messages_stable_and_volatile(self):
+        """Layout is [system(stable), conversation..., system(volatile)]."""
         from codeflow.agent.context import ContextManager, Message
 
         cm = ContextManager(max_tokens=100000)
@@ -213,9 +213,13 @@ class TestPrefixStructure:
         roles = [m["role"] for m in messages]
         system_count = roles.count("system")
         assert system_count == 2, f"Expected 2 system messages, got {system_count}: {roles}"
+        # First message is stable prefix
+        assert messages[0]["role"] == "system"
+        # Last message is volatile
+        assert messages[-1]["role"] == "system"
 
-    def test_mode_overlay_in_volatile_message(self):
-        """Mode overlay text appears inside volatile system message."""
+    def test_mode_overlay_in_volatile_at_end(self):
+        """Mode overlay appears in the volatile message at the END."""
         from codeflow.agent.context import ContextManager, Message
 
         cm = ContextManager(max_tokens=100000)
@@ -225,20 +229,27 @@ class TestPrefixStructure:
             pending_messages=pending,
             extra_system_prompts=["[MODE: Build]"],
         )
-        volatile_msg = messages[1]
+        volatile_msg = messages[-1]
         assert "[MODE: Build]" in volatile_msg["content"]
 
-    def test_prefix_structure_consistent_without_mode(self):
-        """Without mode overlay, structure is still [system, system, user, ...]."""
+    def test_stable_prefix_first_volatile_last(self):
+        """Stable prefix is first, volatile is last."""
         from codeflow.agent.context import ContextManager, Message
 
         cm = ContextManager(max_tokens=100000)
         pending = [Message(role="user", content="hello")]
 
         messages = cm.build_messages(pending_messages=pending)
+        # First is stable prefix (system)
+        assert messages[0]["role"] == "system"
+        assert "minimal terminal coding harness" in messages[0]["content"]
+        # Last is volatile (system, possibly empty)
+        assert messages[-1]["role"] == "system"
+        # User message is somewhere in the middle
         roles = [m["role"] for m in messages]
-        system_count = roles.count("system")
-        assert system_count == 2, f"Expected 2 system messages, got {system_count}: {roles}"
+        user_idx = roles.index("user")
+        assert user_idx > 0, "User message should come after stable prefix"
+        assert user_idx < len(messages) - 1, "User message should come before volatile"
 
 
 class TestIncrementalPlanUpdate:
