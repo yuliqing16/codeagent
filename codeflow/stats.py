@@ -32,6 +32,7 @@ class ModelUsage:
     input_tokens: int = 0
     output_tokens: int = 0
     cached_input_tokens: int = 0
+    warmup_input_tokens: int = 0
     api_time_ms: float = 0.0
 
 
@@ -91,6 +92,16 @@ class SessionStats:
         usage.output_tokens += output_tokens
         usage.cached_input_tokens += cached_input_tokens
         usage.api_time_ms += elapsed_ms
+
+    def record_warmup_call(
+        self,
+        model_name: str,
+        input_tokens: int = 0,
+    ):
+        """Record a cache warmup request (separate from regular API calls)."""
+        if model_name not in self.model_usage:
+            self.model_usage[model_name] = ModelUsage(model_name=model_name)
+        self.model_usage[model_name].warmup_input_tokens += input_tokens
 
     def record_tool_call(
         self,
@@ -241,7 +252,7 @@ class SessionStats:
         # Model usage
         if self.model_usage:
             lines.append("│                                                               │")
-            lines.append("│  模型使用情况          请求    输入Token   输出Token   缓存命中 │")
+            lines.append("│  模型使用情况          请求    输入Token   输出Token   缓存命中  warmupToken│")
             lines.append("│  ─────────────────────────────────────────────────────────────│")
 
             for usage in self.model_usage.values():
@@ -249,8 +260,9 @@ class SessionStats:
                 inp = f"{usage.input_tokens:,}"
                 out = f"{usage.output_tokens:,}"
                 cached = f"{usage.cached_input_tokens:,}"
+                warmup = f"{usage.warmup_input_tokens:,}"
                 name = usage.model_name[:18]  # Limit model name length
-                model_line = f"{name:<18}  {req:>4}  {inp:>10}  {out:>9}  {cached:>9}"
+                model_line = f"{name:<18}  {req:>4}  {inp:>10}  {out:>9}  {cached:>9}  {warmup:>9}"
                 lines.append(self._pad_line(model_line))
 
         lines.append("│                                                               │")

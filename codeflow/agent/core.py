@@ -168,6 +168,28 @@ class Agent:
 
             self._inject_plan_state()
             messages = self.context.build_messages(extra_system_prompts=extra_system_prompts)
+
+            # Warmup: if context was compressed/pruned, rebuild prefix cache
+            if self.context._needs_warmup:
+                warmup_msgs = messages[:3] if len(messages) >= 3 else messages
+                try:
+                    from codeflow.stats import get_stats
+                    success = await self.model_client._warm_cache(
+                        warmup_msgs, self.model_client.current_model
+                    )
+                    if success:
+                        warmup_tokens = sum(
+                            len(self.context.system_layer._encoder.encode(json.dumps(m)))
+                            for m in warmup_msgs
+                        )
+                        get_stats().record_warmup_call(
+                            model_name=self.model_client.current_model,
+                            input_tokens=warmup_tokens,
+                        )
+                except Exception:
+                    pass  # Warmup failure is non-fatal
+                self.context._clear_warmup_flag()
+
             tool_specs = self.tools.to_openai_tools(allowed_names=allowed_tool_names)
             if not tool_specs:
                 tool_specs = None

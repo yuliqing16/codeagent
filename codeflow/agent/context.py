@@ -561,6 +561,7 @@ class ContextManager:
         # existing tool messages, which would invalidate KV-cache hits if
         # it fires on a request that re-uses an already-sent prefix.
         self._prune_last_msg_count: int = 0
+        self._needs_warmup: bool = False
         self._recent_response_lengths: list[int] = []
         self._output_reserve_min = 2048
         self._output_reserve_max = 8192
@@ -659,11 +660,21 @@ class ContextManager:
         self._rendered_tokens_cache = None
         self._micro_compact_last_msg_count = 0
         self._prune_last_msg_count = 0
+        self._needs_warmup = False
         self.conversation_layer.clear()
         self.project_layer.clear()
         self._system_overlays.clear()
         self.session_facts.clear()
         self._plan_text = ""
+
+    def _invalidate_rendered_cache(self) -> None:
+        """Mark that message structure has changed and cache needs rebuilding."""
+        self._rendered_tokens_cache = None
+        self._needs_warmup = True
+
+    def _clear_warmup_flag(self) -> None:
+        """Clear the warmup flag after a warmup request has been sent."""
+        self._needs_warmup = False
 
     def record_fact(self, category: str, key: str, value: str) -> None:
         """Record a compact structured fact that should survive summarization."""
@@ -819,6 +830,7 @@ class ContextManager:
 
         if compacted:
             self._rendered_tokens_cache = None
+            self._needs_warmup = True
 
         # Record how many messages we've seen so we don't re-compact
         # the same batch on the next build_messages() call.
@@ -1130,6 +1142,7 @@ class ContextManager:
 
         # Force re-render so callers observe the smaller payload immediately.
         self._rendered_tokens_cache = None
+        self._needs_warmup = True
 
         # Record how many messages we've seen so we don't re-prune
         # the same batch on the next build_messages() call.
@@ -1321,6 +1334,7 @@ class ContextManager:
         # Render token cache must be invalidated so subsequent
         # should_compress() / count_rendered_tokens() observe the new state.
         self._rendered_tokens_cache = None
+        self._needs_warmup = True
 
         # Add continue prompt (OpenCode style)
         if add_continue_prompt:

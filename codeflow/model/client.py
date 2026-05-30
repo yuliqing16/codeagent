@@ -682,6 +682,21 @@ class OpenAIClient:
             resp = await cli.post(url, json=payload, headers=headers)
             resp.raise_for_status()
 
+    async def _warm_cache(self, messages: list[dict], model: str) -> bool:
+        """Send a warmup request to rebuild prefix cache after context changes.
+
+        Uses the provided messages (prefix + first few turns) with max_tokens=1.
+        Returns True on success, False on failure (warmup failures are non-fatal).
+        """
+        try:
+            await asyncio.wait_for(
+                self._send_keepalive(messages, model),
+                timeout=10.0,
+            )
+            return True
+        except (asyncio.TimeoutError, Exception):
+            return False
+
     def _parse_chunk(self, data_str: str) -> Optional[StreamChunk]:
         """Parse SSE chunk into StreamChunk"""
         try:

@@ -130,3 +130,67 @@ class TestDelayedCompression:
         from codeflow.agent.context import ContextManager
         cm = ContextManager(max_tokens=0)
         assert cm._should_compact() is False
+
+
+class TestCacheWarmup:
+    """Tests for compression cache warmup mechanism."""
+
+    def test_warmup_input_tokens_tracked_separately(self):
+        """warmup_input_tokens is tracked in ModelUsage."""
+        from codeflow.stats import ModelUsage
+        mu = ModelUsage(model_name="test")
+        assert mu.warmup_input_tokens == 0
+        mu.warmup_input_tokens += 15000
+        assert mu.warmup_input_tokens == 15000
+        assert mu.input_tokens == 0
+
+    def test_invalidate_rendered_cache_sets_warmup_flag(self):
+        """_invalidate_rendered_cache sets _needs_warmup to True."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager()
+        assert cm._needs_warmup is False
+        cm._invalidate_rendered_cache()
+        assert cm._needs_warmup is True
+
+    def test_warmup_flag_cleared_after_clear(self):
+        """_needs_warmup is reset by _clear_warmup_flag()."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager()
+        cm._needs_warmup = True
+        cm._clear_warmup_flag()
+        assert cm._needs_warmup is False
+
+    def test_clear_resets_warmup_flag(self):
+        """clear() resets _needs_warmup."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager()
+        cm._needs_warmup = True
+        cm.clear()
+        assert cm._needs_warmup is False
+
+    def test_warm_cache_method_exists(self):
+        """_warm_cache is a method on OpenAIClient."""
+        from codeflow.model.client import OpenAIClient
+        client = OpenAIClient(
+            base_url="https://test.example.com/v1",
+            api_key="test-key",
+        )
+        assert hasattr(client, "_warm_cache")
+
+    def test_record_warmup_call(self):
+        """record_warmup_call tracks warmup tokens separately."""
+        from codeflow.stats import SessionStats
+        stats = SessionStats()
+        stats.record_warmup_call(model_name="gpt-4", input_tokens=5000)
+        assert "gpt-4" in stats.model_usage
+        assert stats.model_usage["gpt-4"].warmup_input_tokens == 5000
+        assert stats.model_usage["gpt-4"].input_tokens == 0
+        assert stats.model_usage["gpt-4"].request_count == 0
+
+    def test_record_warmup_call_accumulates(self):
+        """record_warmup_call accumulates across multiple calls."""
+        from codeflow.stats import SessionStats
+        stats = SessionStats()
+        stats.record_warmup_call(model_name="gpt-4", input_tokens=3000)
+        stats.record_warmup_call(model_name="gpt-4", input_tokens=2000)
+        assert stats.model_usage["gpt-4"].warmup_input_tokens == 5000
