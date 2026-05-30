@@ -288,7 +288,12 @@ class Agent:
 
                 # 2. Execute tool calls with the harness policy while
                 # preserving result order so tool_call_ids line up with the
-                # assistant message.
+                # assistant message.  Tool calls are executed in index order
+                # (sorted by index from the API response), and results are
+                # appended in the same order.  This deterministic ordering is
+                # essential for KV-cache / prefix-cache stability: if tool
+                # results appeared in different order across requests, the
+                # cached prefix would be invalidated.
                 results = await self._execute_tool_batch(
                     ordered_tool_calls,
                     allowed_tools=allowed_tool_names,
