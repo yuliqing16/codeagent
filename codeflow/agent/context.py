@@ -479,15 +479,14 @@ class ContextManager:
       3. System overlays (skill injections – sorted by tag for stability)
       4. Environment variables (date may change at midnight)
 
-    - **[VOLATILE SYSTEM]** A separate system message containing:
+    - **[VOLATILE-STRUCTURAL]** A separate system message containing:
       5. Session facts (may grow with each tool call)
       6. Loaded files (sorted by path for deterministic ordering)
+      7. Mode overlay / collaboration-mode prompts (merged here)
       Kept separate from the stable prefix because these change
       frequently and would invalidate the entire cached prefix.
-
-    - **[PER-REQUEST]** Extra system prompts (collaboration mode etc.)
-      Kept separate because they change per request and would break the
-      stable prefix.
+      Mode overlay is merged into this message (not as a separate 3rd
+      system message) so the prefix structure never varies.
 
     - **[GROWING]** Conversation history (grows every turn)
 
@@ -688,7 +687,13 @@ class ContextManager:
         system message.  Unlike overlays (which live in the stable prefix
         and invalidate the entire KV-cache on change), plan text is placed
         in the volatile message that already changes every turn, so
-        updating it costs no extra cache invalidation."""
+        updating it costs no extra cache invalidation.
+
+        Skips cache invalidation when text is unchanged to preserve
+        KV-cache / prefix-cache hits across turns with no plan changes.
+        """
+        if text == self._plan_text:
+            return
         self._rendered_tokens_cache = None
         self._plan_text = text
 
@@ -859,20 +864,18 @@ class ContextManager:
            - System overlays (sorted by tag, change infrequently)
            - Environment variables (date may change at midnight)
 
-        2. **[VOLATILE SYSTEM]** – a *separate* ``system`` message (always
+        2. **[VOLATILE-STRUCTURAL]** – a *separate* ``system`` message (always
            emitted, even when empty) containing:
            - Session facts (may grow with each tool call)
            - Loaded files (sorted by path)
+           - Mode overlay / collaboration-mode prompts (merged here, not as
+             a 3rd system message, so prefix structure never varies)
            Kept separate because these change frequently and would
            invalidate the entire cached prefix if they were inside the
            stable prefix.  The message is always present so the prefix
-           structure [system, system, …] stays stable across requests.
+           structure [system, system, user, …] stays stable across requests.
 
-        3. **[PER-REQUEST]** Extra system prompts (collaboration mode etc.)
-           Kept as a *separate* system message because they vary per
-           request and would otherwise break the stable prefix.
-
-        4. **[GROWING]** Conversation history (grows every turn)
+        3. **[GROWING]** Conversation history (grows every turn)
 
         Before assembling, we run micro-compact to silently shrink old
         tool outputs.  prune_tool_outputs is also guarded by a message-count
@@ -966,10 +969,17 @@ class ContextManager:
                 "content": "\n\n".join(merged_parts),
             })
 
-        # [VOLATILE] Session facts + loaded files as a separate system
-        # message.  This content changes frequently (facts grow, files are
-        # added/removed), so keeping it outside the stable prefix avoids
-        # invalidating the bulk of the cached prefix.
+        # [VOLATILE-STRUCTURAL] Session facts + loaded files + mode overlay
+        # merged into a single system message.  This content changes
+        # frequently (facts grow, files are added/removed, mode may switch),
+        # so keeping it outside the stable prefix avoids invalidating the
+        # bulk of the cached prefix.
+        #
+        # MODE OVERLAY is merged here (not as a separate 3rd system message)
+        # so the prefix structure is always [system, system, user, ...]
+        # regardless of collaboration mode.  A separate per-request system
+        # message would change the positional structure and invalidate more
+        # of the cached prefix.
         #
         # CRITICAL for KV-cache stability: we ALWAYS emit this system
         # message, even when empty.  If it were omitted, the message
@@ -977,20 +987,14 @@ class ContextManager:
         # [system, user, ...], which completely invalidates any previously
         # cached prefix.  An empty placeholder is cheap and keeps the
         # prefix structure stable.
-        volatile_content = "\n\n".join(facts_parts) if facts_parts else ""
+        volatile_parts = list(facts_parts)
+        if extra_system_prompts:
+            volatile_parts.append("\n\n".join(extra_system_prompts))
+        volatile_content = "\n\n".join(volatile_parts) if volatile_parts else ""
         messages.append({
             "role": "system",
             "content": volatile_content,
         })
-
-        # [PER-REQUEST] Extra system prompts – collaboration mode etc.
-        # Kept separate from the stable prefix so that varying
-        # collaboration-mode prompts don't invalidate the cache.
-        if extra_system_prompts:
-            messages.append({
-                "role": "system",
-                "content": "\n\n".join(extra_system_prompts),
-            })
 
         # [GROWING] Conversation history
         source_messages = self.conversation_layer.messages

@@ -395,25 +395,30 @@ class Agent:
     def _inject_plan_state(self) -> None:
         """Inject the current plan state into the volatile system message.
 
-        This ensures the model can see its plan on every turn, even after
-        micro_compact replaces the original TodoWrite tool result with a
-        placeholder.  The plan text lives in the volatile message (alongside
-        session facts and loaded files), so updating it costs no extra
-        KV-cache invalidation beyond what the volatile block already pays.
+        Uses incremental update: only calls set_plan_text when the plan
+        actually changed.  This avoids unnecessary cache invalidation of
+        the rendered messages cache.  The plan text lives in the volatile
+        message (alongside session facts and loaded files), so updating it
+        costs no extra KV-cache invalidation beyond what the volatile block
+        already pays.
         """
         todo_tool = self.tools.get("TodoWrite")
         if not todo_tool or not hasattr(todo_tool, "get_todos"):
-            self.context.set_plan_text("")
+            if self.context._plan_text:
+                self.context.set_plan_text("")
             return
         todos = todo_tool.get_todos()
         if not todos:
-            self.context.set_plan_text("")
+            if self.context._plan_text:
+                self.context.set_plan_text("")
             return
         lines = ["# Active plan (update with TodoWrite after completing each item)"]
         for item in todos:
             icon = "✔" if item.status == "completed" else ("►" if item.status == "in_progress" else "□")
             lines.append(f"  {icon} {item.content}")
-        self.context.set_plan_text("\n".join(lines))
+        new_text = "\n".join(lines)
+        if new_text != self.context._plan_text:
+            self.context.set_plan_text(new_text)
 
     def _should_nudge_todo(self) -> bool:
         """Decide whether to inject a <system-reminder> nudge prompting

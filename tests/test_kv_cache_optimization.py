@@ -194,3 +194,71 @@ class TestCacheWarmup:
         stats.record_warmup_call(model_name="gpt-4", input_tokens=3000)
         stats.record_warmup_call(model_name="gpt-4", input_tokens=2000)
         assert stats.model_usage["gpt-4"].warmup_input_tokens == 5000
+
+
+class TestPrefixStructure:
+    """Tests for prefix zone refactoring (mode overlay merged into volatile)."""
+
+    def test_no_third_system_message_for_mode_overlay(self):
+        """Mode overlay is merged into volatile system message."""
+        from codeflow.agent.context import ContextManager, Message
+
+        cm = ContextManager(max_tokens=100000)
+        pending = [Message(role="user", content="test question")]
+
+        messages = cm.build_messages(
+            pending_messages=pending,
+            extra_system_prompts=["[MODE: Build]"],
+        )
+        roles = [m["role"] for m in messages]
+        system_count = roles.count("system")
+        assert system_count == 2, f"Expected 2 system messages, got {system_count}: {roles}"
+
+    def test_mode_overlay_in_volatile_message(self):
+        """Mode overlay text appears inside volatile system message."""
+        from codeflow.agent.context import ContextManager, Message
+
+        cm = ContextManager(max_tokens=100000)
+        pending = [Message(role="user", content="test")]
+
+        messages = cm.build_messages(
+            pending_messages=pending,
+            extra_system_prompts=["[MODE: Build]"],
+        )
+        volatile_msg = messages[1]
+        assert "[MODE: Build]" in volatile_msg["content"]
+
+    def test_prefix_structure_consistent_without_mode(self):
+        """Without mode overlay, structure is still [system, system, user, ...]."""
+        from codeflow.agent.context import ContextManager, Message
+
+        cm = ContextManager(max_tokens=100000)
+        pending = [Message(role="user", content="hello")]
+
+        messages = cm.build_messages(pending_messages=pending)
+        roles = [m["role"] for m in messages]
+        system_count = roles.count("system")
+        assert system_count == 2, f"Expected 2 system messages, got {system_count}: {roles}"
+
+
+class TestIncrementalPlanUpdate:
+    """Tests for incremental plan state updates."""
+
+    def test_set_plan_text_noop_when_unchanged(self):
+        """set_plan_text does not invalidate cache when text is same."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager()
+        cm.set_plan_text("line1\nline2")
+        assert cm._rendered_tokens_cache is None
+        cm._rendered_tokens_cache = 42  # simulate a cached value
+        cm.set_plan_text("line1\nline2")  # same text
+        assert cm._rendered_tokens_cache == 42  # cache NOT cleared
+
+    def test_set_plan_text_clears_cache_on_change(self):
+        """set_plan_text invalidates cache when text changes."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager()
+        cm.set_plan_text("old")
+        cm._rendered_tokens_cache = 42
+        cm.set_plan_text("new")
+        assert cm._rendered_tokens_cache is None
