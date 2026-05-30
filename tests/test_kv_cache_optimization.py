@@ -197,10 +197,10 @@ class TestCacheWarmup:
 
 
 class TestPrefixStructure:
-    """Tests for DeepSeek-friendly prefix layout (1 system message)."""
+    """Tests for DeepSeek-friendly prefix layout."""
 
-    def test_single_system_message_no_volatile(self):
-        """When volatile is empty, only 1 system message (no extra msg)."""
+    def test_single_system_message_when_volatile_empty(self):
+        """When volatile is empty, only 1 system message."""
         from codeflow.agent.context import ContextManager, Message
 
         cm = ContextManager(max_tokens=100000)
@@ -211,34 +211,35 @@ class TestPrefixStructure:
         system_count = roles.count("system")
         assert system_count == 1, f"Expected 1 system message, got {system_count}: {roles}"
 
-    def test_mode_overlay_merged_into_stable(self):
-        """Mode overlay is merged into stable prefix (1 system message)."""
+    def test_volatile_at_end_when_non_empty(self):
+        """When volatile has content, it's at the END."""
         from codeflow.agent.context import ContextManager, Message
 
         cm = ContextManager(max_tokens=100000)
+        cm.record_fact("file", "test.py", "changed")
         pending = [Message(role="user", content="test")]
 
-        messages = cm.build_messages(
-            pending_messages=pending,
-            extra_system_prompts=["[MODE: Build]"],
-        )
+        messages = cm.build_messages(pending_messages=pending)
         system_msgs = [m for m in messages if m["role"] == "system"]
-        assert len(system_msgs) == 1
-        assert "[MODE: Build]" in system_msgs[0]["content"]
+        assert len(system_msgs) == 2
+        # First is stable prefix
+        assert "minimal terminal coding harness" in system_msgs[0]["content"]
+        # Last is volatile with facts
+        assert "Session facts" in system_msgs[1]["content"]
 
-    def test_stable_prefix_first(self):
-        """Stable prefix is the first message."""
+    def test_stable_prefix_unchanged_with_facts(self):
+        """Stable prefix stays identical when facts change (volatile at end)."""
         from codeflow.agent.context import ContextManager, Message
 
         cm = ContextManager(max_tokens=100000)
         pending = [Message(role="user", content="hello")]
 
-        messages = cm.build_messages(pending_messages=pending)
-        assert messages[0]["role"] == "system"
-        assert "minimal terminal coding harness" in messages[0]["content"]
-        # No second system message when volatile is empty
-        system_count = sum(1 for m in messages if m["role"] == "system")
-        assert system_count == 1
+        messages1 = cm.build_messages(pending_messages=pending)
+        cm.record_fact("file", "a.py", "changed")
+        messages2 = cm.build_messages(pending_messages=pending)
+
+        # Stable prefix byte-identical
+        assert messages1[0]["content"] == messages2[0]["content"]
 
 
 class TestIncrementalPlanUpdate:

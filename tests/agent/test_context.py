@@ -515,28 +515,29 @@ def test_merged_system_message_reduces_fragmentation():
 
     messages = ctx.build_messages()
     system_msgs = [m for m in messages if m["role"] == "system"]
-    # DeepSeek-friendly: volatile merged into stable prefix → 1 system message
-    assert len(system_msgs) == 1, f"Expected 1 system message (merged), got {len(system_msgs)}"
+    # DeepSeek-friendly: volatile at END when non-empty → 2 system messages
+    assert len(system_msgs) == 2, f"Expected 2 system messages, got {len(system_msgs)}"
     stable_content = system_msgs[0]["content"]
+    volatile_content = system_msgs[1]["content"]
     # Stable prefix: main prompt, project doc, overlay, env
-    assert "minimal terminal coding harness" in stable_content  # main prompt
-    assert "root rules" in stable_content  # project doc
-    assert "skill content" in stable_content  # overlay
-    assert "Working directory" in stable_content  # env
-    # Volatile content merged into stable prefix
-    assert "Session facts" in stable_content  # facts
-    assert "Loaded files" in stable_content  # files
+    assert "minimal terminal coding harness" in stable_content
+    assert "root rules" in stable_content
+    assert "skill content" in stable_content
+    assert "Working directory" in stable_content
+    # Volatile at end: facts + files
+    assert "Session facts" in volatile_content
+    assert "Loaded files" in volatile_content
 
 
 def test_extra_system_prompts_are_separate():
-    """Extra system prompts are merged into the stable prefix (DeepSeek-friendly)."""
+    """Extra system prompts are placed at the end with volatile content."""
     ctx = ContextManager()
     messages = ctx.build_messages(extra_system_prompts=["PLAN MODE"])
     system_msgs = [m for m in messages if m["role"] == "system"]
-    # Only 1 system message (extra prompts merged into stable prefix)
-    assert len(system_msgs) == 1
+    # 2 system messages: stable prefix + volatile at end (with mode overlay)
+    assert len(system_msgs) == 2
     assert "minimal terminal coding harness" in system_msgs[0]["content"]
-    assert "PLAN MODE" in system_msgs[0]["content"]
+    assert "PLAN MODE" in system_msgs[1]["content"]
 
 
 def test_micro_compact_replaces_old_tool_outputs():
@@ -630,15 +631,14 @@ def test_prefix_stability_across_build_calls():
     ctx.add_message("user", "hello")
 
     msgs1 = ctx.build_messages()
-    # Add a fact between calls – volatile content changes → merged into stable prefix
+    # Add a fact between calls – volatile at end, stable prefix unchanged
     ctx.record_fact("file", "b.py", "changed")
     msgs2 = ctx.build_messages()
 
-    # With DeepSeek-friendly layout: volatile is merged into stable prefix.
-    # When volatile changes (new fact), the stable prefix changes too.
-    # But when volatile is stable (no new facts), the prefix is byte-identical.
-    assert "Session facts" in msgs2[0]["content"]  # fact merged into prefix
-    assert "b.py" in msgs2[0]["content"]
+    # Stable prefix (first message) MUST be byte-identical
+    assert msgs1[0]["content"] == msgs2[0]["content"]
+    # Volatile at end may differ (new fact added)
+    assert msgs1[-1]["content"] != msgs2[-1]["content"]
 
 
 def test_micro_compact_skips_when_no_new_messages():
@@ -691,7 +691,7 @@ def test_micro_compact_clear_resets_guard():
 
 
 def test_stable_prefix_survives_fact_changes():
-    """Adding new facts merges them into the stable prefix (DeepSeek-friendly)."""
+    """Adding new facts does NOT change the stable prefix (volatile at end)."""
     ctx = ContextManager()
     ctx.add_project_doc("AGENTS.md", "project rules")
     ctx.add_message("user", "hello")
@@ -699,17 +699,17 @@ def test_stable_prefix_survives_fact_changes():
     msgs1 = ctx.build_messages()
     stable_before = msgs1[0]["content"]
 
-    # Record several facts – these get merged into the stable prefix
+    # Record several facts – these go into volatile at end, not stable prefix
     for i in range(5):
         ctx.record_fact("file", f"/tmp/f{i}.py", f"changed v{i}")
 
     msgs2 = ctx.build_messages()
     stable_after = msgs2[0]["content"]
 
-    # With DeepSeek-friendly layout, facts are merged into the stable prefix.
-    # The prefix changes when facts change, but the structure is consistent.
-    assert "Session facts" in stable_after
-    assert "/tmp/f0.py" in stable_after
+    # Stable prefix MUST be byte-identical (volatile at end, not merged)
+    assert stable_before == stable_after
+    # Facts in volatile at end
+    assert "Session facts" in msgs2[-1]["content"]
 
 
 def test_prune_tool_outputs_skips_micro_compacted():
@@ -764,28 +764,25 @@ def test_prune_tool_outputs_skips_when_no_new_messages():
 
 
 def test_volatile_system_message_always_present():
-    """The volatile message is OMITTED when empty (DeepSeek-friendly).
-    When non-empty, it's merged into the stable prefix."""
+    """Volatile message omitted when empty, appended at end when non-empty."""
     ctx = ContextManager()
     ctx.add_message("user", "hello")
 
-    # No facts, no files – volatile is omitted, only 1 system message
+    # No facts, no files – volatile omitted, only 1 system message
     msgs = ctx.build_messages()
-    assert len(msgs) >= 2  # system[0] + user
-    assert msgs[0]["role"] == "system"  # stable prefix
-    # No second system message when volatile is empty
     system_count = sum(1 for m in msgs if m["role"] == "system")
     assert system_count == 1, f"Expected 1 system msg (volatile empty), got {system_count}"
 
-    # After adding a file, volatile has content → merged into stable prefix
+    # After adding a file, volatile at end → 2 system messages
     ctx.add_file("test.py", "print('hello')")
     msgs2 = ctx.build_messages()
-    # Still only 1 system message (volatile merged into stable prefix)
     system_count2 = sum(1 for m in msgs2 if m["role"] == "system")
-    assert system_count2 == 1
-    # The system message now includes file content
-    assert "Loaded files" in msgs2[0]["content"]
-    assert "test.py" in msgs2[0]["content"]
+    assert system_count2 == 2
+    # Stable prefix unchanged
+    assert msgs[0]["content"] == msgs2[0]["content"]
+    # Volatile at end has file content
+    assert "Loaded files" in msgs2[-1]["content"]
+    assert "test.py" in msgs2[-1]["content"]
 
 
 def test_clear_resets_prune_guard():

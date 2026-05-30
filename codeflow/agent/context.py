@@ -1021,17 +1021,16 @@ class ContextManager:
         # message when empty, consecutive requests have identical message
         # structure (1 system + user + conversation), maximizing cache hits.
         #
-        # When volatile HAS content (facts/plan/files), merge it into the
-        # stable prefix so we still have only 1 system message.  This
-        # changes the system message content (breaking exact-match cache
-        # for that request), but the NEXT request's system message will
-        # be stable again if volatile content hasn't changed.
+        # When volatile HAS content (facts/plan/files), append it at the END
+        # of the messages array.  This keeps message[0] (stable prefix) and
+        # all conversation messages byte-identical — only the last message
+        # differs.  DeepSeek's cache can match on the shared prefix of
+        # consecutive requests, maximizing cache hits.
         if volatile_content:
-            # Merge volatile into stable prefix for single system message
-            merged_parts.append(volatile_content)
-            # Rebuild the system message with merged content
-            if messages and messages[0]["role"] == "system":
-                messages[0]["content"] = "\n\n".join(merged_parts)
+            messages.append({
+                "role": "system",
+                "content": volatile_content,
+            })
 
         rendered_tokens = sum(
             len(self.system_layer._encoder.encode(json.dumps(m)))
