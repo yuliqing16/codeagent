@@ -672,7 +672,7 @@ def test_micro_compact_skips_when_no_new_messages():
     # After adding a new message, micro_compact should fire again
     ctx.add_message("assistant", tool_calls=[ToolCall(id="3", name="Grep")])
     ctx.add_message("tool", "another result", tool_call_id="3")
-    compacted3 = ctx.micro_compact()
+    compacted3 = ctx.micro_compact(force=True)
     assert compacted3 > 0
     assert tool_msgs[0].content == MICRO_COMPACT_PLACEHOLDER
 

@@ -37,7 +37,7 @@ COMPRESS_RETAIN_COUNT = 10
 # How many conversation turns to keep tool results before micro-compacting.
 # A "turn" here = one (assistant + tool*) group.  Results older than this
 # are replaced with a one-line placeholder.
-MICRO_COMPACT_AGE_TURNS = 3
+MICRO_COMPACT_AGE_TURNS = 10
 
 # Placeholder used when micro-compact replaces an old tool output.
 MICRO_COMPACT_PLACEHOLDER = "[Previous tool output compacted]"
@@ -507,7 +507,7 @@ class ContextManager:
     def __init__(
         self,
         max_tokens: int = 100000,
-        compress_threshold: float = 0.85,
+        compress_threshold: float = 0.92,
         warn_threshold: float = 0.80,
         prune_protect_tokens: int = 40000,
         prune_minimum_tokens: int = 20000,
@@ -781,6 +781,12 @@ class ContextManager:
         if not force and msg_count == self._micro_compact_last_msg_count:
             return 0
 
+        # Budget-driven precondition: only compact when context exceeds 80% of budget.
+        # Below this threshold, compacting would destroy cache hits for marginal gain.
+        if not force and not self._should_compact():
+            self._micro_compact_last_msg_count = msg_count
+            return 0
+
         # Identify turn boundaries (assistant messages start a new turn).
         # We count "tool-call turns" only: assistant+tool_calls followed
         # by its tool results.
@@ -861,7 +867,8 @@ class ContextManager:
         check to avoid mutating already-sent messages that the API has cached.
         """
         # 0. Micro-compact old tool outputs (Claude Code Layer 1)
-        self.micro_compact()
+        if self._should_compact():
+            self.micro_compact()
 
         # 1. Update environment variables (only when values actually change)
         self._update_env_vars()
@@ -1073,6 +1080,11 @@ class ContextManager:
         msg_count = len(messages)
         if not force and msg_count == self._prune_last_msg_count:
             return 0
+
+        # Budget-driven precondition: only prune when context is actually near limit.
+        if not force and not self._should_compact(ratio=0.90):
+            self._prune_last_msg_count = msg_count
+            return 0
         
         # Calculate total tokens from end
         total_tokens = 0
@@ -1131,7 +1143,26 @@ class ContextManager:
     def should_warn_compression(self) -> bool:
         """Check if we should warn user about approaching compression"""
         return self.count_rendered_tokens() > self.max_tokens * self.warn_threshold
-    
+
+    def _should_compact(self, ratio: Optional[float] = None) -> bool:
+        """Check if compression should trigger based on budget usage.
+
+        When ``ratio`` is not provided, computes the ratio of rendered tokens
+        to max_tokens.  Returns True when the ratio exceeds 0.8 (80%).
+        """
+        if ratio is None:
+            try:
+                # Use cached token count if available to avoid recursion
+                # (build_messages calls micro_compact, which calls _should_compact)
+                if self._rendered_tokens_cache is not None:
+                    ratio = self._rendered_tokens_cache / self.max_tokens
+                else:
+                    # Estimate without triggering build_messages
+                    ratio = self.count_tokens() / self.max_tokens
+            except ZeroDivisionError:
+                return False
+        return ratio >= 0.80
+
     def _build_compression_messages(
         self,
         messages: List[Message],

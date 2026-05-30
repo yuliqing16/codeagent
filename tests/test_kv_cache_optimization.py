@@ -91,3 +91,42 @@ class TestCachePing:
         )
         assert hasattr(client, "_cache_ping")
         assert hasattr(client, "_send_keepalive")
+
+
+class TestDelayedCompression:
+    """Tests for budget-driven delayed compression."""
+
+    def test_micro_compact_age_is_10(self):
+        """MICRO_COMPACT_AGE_TURNS should be 10."""
+        from codeflow.agent.context import MICRO_COMPACT_AGE_TURNS
+        assert MICRO_COMPACT_AGE_TURNS == 10
+
+    def test_compress_threshold_default_is_092(self):
+        """Default compress_threshold should be 0.92 not 0.85."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager()
+        assert cm.compress_threshold == 0.92
+
+    def test_should_compact_below_threshold(self):
+        """_should_compact returns False when ratio < 0.8."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager(max_tokens=100000)
+        assert cm._should_compact(ratio=0.50) is False
+
+    def test_should_compact_above_threshold(self):
+        """_should_compact returns True when ratio >= 0.8."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager(max_tokens=100000)
+        assert cm._should_compact(ratio=0.85) is True
+
+    def test_should_compact_exact_threshold(self):
+        """_should_compact returns True at exactly 0.8."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager(max_tokens=100000)
+        assert cm._should_compact(ratio=0.80) is True
+
+    def test_should_compact_zero_max_tokens(self):
+        """_should_compact handles division by zero gracefully."""
+        from codeflow.agent.context import ContextManager
+        cm = ContextManager(max_tokens=0)
+        assert cm._should_compact() is False

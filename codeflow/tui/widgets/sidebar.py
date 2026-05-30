@@ -88,7 +88,7 @@ class SidebarState:
     project_doc_count: int = 0
     has_summary: bool = False
     warn_threshold: float = 0.80
-    compress_threshold: float = 0.85
+    compress_threshold: float = 0.92
     should_warn: bool = False
     should_compress: bool = False
     overflow_message: str | None = None

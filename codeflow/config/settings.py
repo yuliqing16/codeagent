@@ -430,7 +430,7 @@ class AgentSettings(BaseModel):
     auto_compress: bool = True
     require_tool_confirm: bool = False
     # Context compression settings (OpenCode/Claude Code style)
-    compress_threshold: float = 0.85  # Trigger compression at 85%
+    compress_threshold: float = 0.92  # Trigger compression at 92%
     warn_threshold: float = 0.80  # Warn user at 80%
     prune_protect_tokens: int = 40000  # Protect last 40k tokens of tool outputs
     prune_minimum_tokens: int = 20000  # Only prune if >20k tokens prunable
