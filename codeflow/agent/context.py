@@ -478,16 +478,14 @@ class ContextManager:
       2. Project docs (AGENTS.md / CLAUDE.md – stable within a session)
       3. System overlays (skill injections – sorted by tag for stability)
       4. Environment variables (date may change at midnight)
+      5. Volatile content (facts + plan + files + mode) — merged here
+         when non-empty, to keep exactly 1 system message
 
     - **[GROWING]** Conversation history (grows every turn)
 
-    - **[VOLATILE]** A system message at the END of the array containing:
-      5. Session facts (may grow with each tool call)
-      6. Loaded files (sorted by path for deterministic ordering)
-      7. Active plan state
-      8. Mode overlay / collaboration-mode prompts
-      Placed at the end so changes only invalidate this one message,
-      while the stable prefix and all old conversation remain cached.
+    Volatile message is OMITTED when empty so consecutive requests have
+    identical message structure.  This is critical for DeepSeek's
+    exact-match cache (not prefix-matching like Anthropic).
 
     Compression strategy (three layers, following Claude Code):
     - **micro_compact** (silent, every turn): Tool outputs older than
@@ -874,17 +872,14 @@ class ContextManager:
            - Project docs (stable within a session)
            - System overlays (sorted by tag, change infrequently)
            - Environment variables (date may change at midnight)
+           - Volatile content (facts + plan + files + mode) — merged here
+             when non-empty, to keep exactly 1 system message
 
         2. **[GROWING]** Conversation history (grows every turn)
 
-        3. **[VOLATILE]** – a ``system`` message at the END containing:
-           - Session facts (may grow with each tool call)
-           - Loaded files (sorted by path)
-           - Active plan state
-           - Mode overlay / collaboration-mode prompts
-           Placed at the end so changes only invalidate this one small
-           message, while the stable prefix and all old conversation
-           remain fully cached.
+        The volatile message is OMITTED when empty so that consecutive
+        requests have identical message structure (1 system + user +
+        conversation).  This is critical for DeepSeek's exact-match cache.
 
         Before assembling, we run micro-compact to silently shrink old
         tool outputs.  prune_tool_outputs is also guarded by a message-count
@@ -1019,13 +1014,24 @@ class ContextManager:
             )
         )
 
-        # [VOLATILE] facts + plan + files + mode — placed at the END so
-        # changes only invalidate this one message, not the entire prefix.
-        # Always emitted (even when empty) for structural consistency.
-        messages.append({
-            "role": "system",
-            "content": volatile_content,
-        })
+        # [VOLATILE] facts + plan + files + mode — only emitted when
+        # non-empty.  DeepSeek's cache uses full-prompt exact matching
+        # (not prefix matching), so every extra message changes the
+        # messages array and breaks the cache.  By omitting the volatile
+        # message when empty, consecutive requests have identical message
+        # structure (1 system + user + conversation), maximizing cache hits.
+        #
+        # When volatile HAS content (facts/plan/files), merge it into the
+        # stable prefix so we still have only 1 system message.  This
+        # changes the system message content (breaking exact-match cache
+        # for that request), but the NEXT request's system message will
+        # be stable again if volatile content hasn't changed.
+        if volatile_content:
+            # Merge volatile into stable prefix for single system message
+            merged_parts.append(volatile_content)
+            # Rebuild the system message with merged content
+            if messages and messages[0]["role"] == "system":
+                messages[0]["content"] = "\n\n".join(merged_parts)
 
         rendered_tokens = sum(
             len(self.system_layer._encoder.encode(json.dumps(m)))

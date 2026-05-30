@@ -197,29 +197,22 @@ class TestCacheWarmup:
 
 
 class TestPrefixStructure:
-    """Tests for prefix layout (volatile at end for cache stability)."""
+    """Tests for DeepSeek-friendly prefix layout (1 system message)."""
 
-    def test_two_system_messages_stable_and_volatile(self):
-        """Layout is [system(stable), conversation..., system(volatile)]."""
+    def test_single_system_message_no_volatile(self):
+        """When volatile is empty, only 1 system message (no extra msg)."""
         from codeflow.agent.context import ContextManager, Message
 
         cm = ContextManager(max_tokens=100000)
         pending = [Message(role="user", content="test question")]
 
-        messages = cm.build_messages(
-            pending_messages=pending,
-            extra_system_prompts=["[MODE: Build]"],
-        )
+        messages = cm.build_messages(pending_messages=pending)
         roles = [m["role"] for m in messages]
         system_count = roles.count("system")
-        assert system_count == 2, f"Expected 2 system messages, got {system_count}: {roles}"
-        # First message is stable prefix
-        assert messages[0]["role"] == "system"
-        # Last message is volatile
-        assert messages[-1]["role"] == "system"
+        assert system_count == 1, f"Expected 1 system message, got {system_count}: {roles}"
 
-    def test_mode_overlay_in_volatile_at_end(self):
-        """Mode overlay appears in the volatile message at the END."""
+    def test_mode_overlay_merged_into_stable(self):
+        """Mode overlay is merged into stable prefix (1 system message)."""
         from codeflow.agent.context import ContextManager, Message
 
         cm = ContextManager(max_tokens=100000)
@@ -229,27 +222,23 @@ class TestPrefixStructure:
             pending_messages=pending,
             extra_system_prompts=["[MODE: Build]"],
         )
-        volatile_msg = messages[-1]
-        assert "[MODE: Build]" in volatile_msg["content"]
+        system_msgs = [m for m in messages if m["role"] == "system"]
+        assert len(system_msgs) == 1
+        assert "[MODE: Build]" in system_msgs[0]["content"]
 
-    def test_stable_prefix_first_volatile_last(self):
-        """Stable prefix is first, volatile is last."""
+    def test_stable_prefix_first(self):
+        """Stable prefix is the first message."""
         from codeflow.agent.context import ContextManager, Message
 
         cm = ContextManager(max_tokens=100000)
         pending = [Message(role="user", content="hello")]
 
         messages = cm.build_messages(pending_messages=pending)
-        # First is stable prefix (system)
         assert messages[0]["role"] == "system"
         assert "minimal terminal coding harness" in messages[0]["content"]
-        # Last is volatile (system, possibly empty)
-        assert messages[-1]["role"] == "system"
-        # User message is somewhere in the middle
-        roles = [m["role"] for m in messages]
-        user_idx = roles.index("user")
-        assert user_idx > 0, "User message should come after stable prefix"
-        assert user_idx < len(messages) - 1, "User message should come before volatile"
+        # No second system message when volatile is empty
+        system_count = sum(1 for m in messages if m["role"] == "system")
+        assert system_count == 1
 
 
 class TestIncrementalPlanUpdate:
