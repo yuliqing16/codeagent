@@ -252,7 +252,7 @@ class SessionStats:
         # Model usage
         if self.model_usage:
             lines.append("│                                                               │")
-            lines.append("│  模型使用情况          请求    输入Token   输出Token   缓存命中  warmupToken│")
+            lines.append("│  模型使用情况          请求    输入Token   输出Token   缓存命中  │")
             lines.append("│  ─────────────────────────────────────────────────────────────│")
 
             for usage in self.model_usage.values():
@@ -260,9 +260,8 @@ class SessionStats:
                 inp = f"{usage.input_tokens:,}"
                 out = f"{usage.output_tokens:,}"
                 cached = f"{usage.cached_input_tokens:,}"
-                warmup = f"{usage.warmup_input_tokens:,}"
                 name = usage.model_name[:18]  # Limit model name length
-                model_line = f"{name:<18}  {req:>4}  {inp:>10}  {out:>9}  {cached:>9}  {warmup:>9}"
+                model_line = f"{name:<18}  {req:>4}  {inp:>10}  {out:>9}  {cached:>9}"
                 lines.append(self._pad_line(model_line))
 
         lines.append("│                                                               │")
