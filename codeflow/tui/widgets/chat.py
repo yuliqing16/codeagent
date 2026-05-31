@@ -96,32 +96,34 @@ class MessageWidget(Static):
     DEFAULT_CSS = """
     MessageWidget {
         height: auto;
-        margin: 0;
+        margin: 0 0 1 0;
         padding: 0 1;
         background: transparent;
         border: none;
     }
 
-    MessageWidget.assistant-message {
-        background: #0d1117;
-        border-left: thick #2f3f56;
+    MessageWidget.user-message {
+        background: transparent;
+        border-left: thick #4da6ff;
     }
 
-    MessageWidget.user-message {
-        background: #111827;
-        border-left: thick #34537a;
+    MessageWidget.assistant-message {
+        background: #0d1117;
+        border: round #2d5f8a;
+        margin: 0 1;
     }
 
     MessageWidget.system-message,
     MessageWidget.tool-message {
-        background: #101722;
-        border-left: thick #3d4b61;
+        color: #7d8a99;
+        text-align: center;
     }
 
     MessageWidget .message-header {
-        color: #90a0b7;
+        color: #6b7d91;
         text-style: bold;
         margin-bottom: 0;
+        background: transparent;
     }
 
     MessageWidget .thinking {
@@ -152,16 +154,6 @@ class MessageWidget(Static):
         self.add_class(f"{role}-message")
 
     def compose(self):
-        role_labels = {
-            "user": "You",
-            "assistant": "Assistant",
-            "system": "System",
-            "tool": "Tool",
-        }
-        label = role_labels.get(self.role, self.role.capitalize())
-
-        header = Text(label, style="bold")
-        yield Static(header, classes="message-header")
         if self.role in {"system", "tool"}:
             yield Static(self.content or "", classes="message-body", markup=False)
             return
@@ -430,16 +422,18 @@ class StreamingMessageWidget(Static):
     DEFAULT_CSS = """
     StreamingMessageWidget {
         height: auto;
-        margin: 0;
+        margin: 0 0 1 0;
         padding: 0 1;
         background: #0d1117;
-        border-left: thick #34537a;
+        border: round #2d5f8a;
+        margin: 0 1;
     }
 
     StreamingMessageWidget .message-header {
         color: #dce6f5;
         text-style: bold;
         margin-bottom: 0;
+        background: transparent;
     }
 
     StreamingMessageWidget .thinking {

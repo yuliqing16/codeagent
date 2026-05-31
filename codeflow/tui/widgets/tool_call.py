@@ -12,22 +12,41 @@ class ToolCallWidget(Static):
     DEFAULT_CSS = """
     ToolCallWidget {
         height: auto;
-        margin: 0 0 0 0;
+        margin: 0 0 1 0;
         padding: 0 1;
-        background: transparent;
-        border: none;
+        background: #0f172380;
+        border: solid #2d5f8a;
     }
-    
+
     ToolCallWidget.running {
         color: #d6a84f;
+        border-left: thick #d6a84f;
     }
-    
+
     ToolCallWidget.success {
         color: #8fbf8f;
+        border-left: thick #8fbf8f;
     }
-    
+
     ToolCallWidget.error {
         color: #d9534f;
+        border-left: thick #d9534f;
+    }
+
+    ToolCallWidget .summary {
+        color: #b0bfcf;
+        height: auto;
+        margin: 0;
+        padding: 0;
+    }
+
+    ToolCallWidget .detail {
+        background: #0f1723;
+        border: none;
+        color: #d6deeb;
+        height: auto;
+        margin: 1 0 0 0;
+        padding: 0 1;
     }
     """
     
