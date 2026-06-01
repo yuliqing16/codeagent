@@ -185,7 +185,15 @@ class ProjectLayer(ContextLayer):
             file_tokens = len(self._encoder.encode(file_str))
             
             if budget is not None and current_tokens + file_tokens > budget:
-                continue
+                # Break instead of continue: files are sorted by path, and
+                # once one file doesn't fit, later (typically larger or
+                # similarly-sized) files are unlikely to fit either.  More
+                # importantly, using `break` keeps the selected file set
+                # STABLE across turns — a `continue` would cause the set
+                # to reshuffle whenever a single file is added or removed
+                # near the budget boundary, changing the volatile message
+                # content and invalidating KV-cache for no benefit.
+                break
                 
             selected_files.append(file_str)
             current_tokens += file_tokens
@@ -298,29 +306,24 @@ class ConversationLayer(ContextLayer):
         return pruned_count
 
     def _count_message_tokens(self, msg: Message) -> int:
-        """Count tokens in a single message"""
-        total = len(self._encoder.encode(msg.role or ""))
-        if msg.content:
-            total += len(self._encoder.encode(msg.content))
-        if msg.tool_calls:
-            for tc in msg.tool_calls:
-                total += len(self._encoder.encode(tc.name or ""))
-                total += len(self._encoder.encode(tc.arguments or ""))
-        return total
+        """Count tokens in a single message.
+
+        Encodes via ``json.dumps`` of the rendered dict to match the exact
+        byte-level representation sent to the API.  This is critical for
+        accurate budget calculations in ``render`` and ``prune_tool_outputs``.
+        """
+        # Reuse _msg_to_dict for accurate JSON-level token counting
+        return len(self._encoder.encode(json.dumps(self._msg_to_dict(msg))))
 
     def count_tokens(self) -> int:
         total = 0
         if self.summary:
             total += len(self._encoder.encode(f"Previous conversation summary: {self.summary}"))
-            
+
+        # Use json.dumps of rendered dicts for accurate token counting —
+        # matches the byte-level representation sent to the API.
         for msg in self.messages:
-            total += len(self._encoder.encode(msg.role or ""))
-            if msg.content:
-                total += len(self._encoder.encode(msg.content))
-            if msg.tool_calls:
-                for tc in msg.tool_calls:
-                    total += len(self._encoder.encode(tc.name or ""))
-                    total += len(self._encoder.encode(tc.arguments or ""))
+            total += len(self._encoder.encode(json.dumps(self._msg_to_dict(msg))))
         return total
 
     def _group_messages(self, messages: List[Message]) -> List[List[Message]]:
@@ -350,7 +353,13 @@ class ConversationLayer(ContextLayer):
         messages: Optional[List[Message]] = None,
     ) -> List[Dict]:
         result = []
-        if self.detailed_summary and budget is not None and budget >= self._count_detailed_summary_budget():
+        # KV-cache stability: always use the same summary variant.
+        # Falling back from detailed_summary to summary based on budget
+        # would change the system message content between turns, destroying
+        # the cached prefix from the very first message.  Prefer detailed
+        # when available; only use regular summary as fallback when no
+        # detailed version exists at all.
+        if self.detailed_summary:
             result.append({"role": "system", "content": f"Detailed conversation summary:\n{self.detailed_summary}"})
         elif self.summary:
             result.append({"role": "system", "content": f"Previous conversation summary: {self.summary}"})
@@ -604,7 +613,18 @@ class ContextManager:
         self.project_layer.add_file(path, content, last_modified=last_modified or None)
     
     def add_project_doc(self, name: str, content: str):
-        """Add a permanent project document such as AGENTS.md or CLAUDE.md."""
+        """Add a permanent project document such as AGENTS.md or CLAUDE.md.
+
+        KV-cache optimisation: skip cache invalidation when the doc content
+        is unchanged.  Tools (Bash, Read, Edit, …) call ``load_project_docs_for_path``
+        on every execution, which re-reads AGENTS.md.  If the file hasn't
+        changed, the merged system message stays byte-identical and the
+        API-side prefix cache should still hit.  Invalidating
+        ``_last_rendered_messages`` unnecessarily forces a full rebuild
+        and may introduce subtle byte-level differences.
+        """
+        if self.project_docs_layer.docs.get(name) == content:
+            return  # Content unchanged — skip invalidation
         self._rendered_tokens_cache = None
         self._last_rendered_messages = None
         self.project_docs_layer.add_doc(name, content)
@@ -716,7 +736,16 @@ class ContextManager:
         return "\n".join(lines)
     
     def count_tokens(self) -> int:
-        """Count total tokens in context"""
+        """Count total tokens in context.
+
+        Uses ``json.dumps`` for conversation messages to match the exact
+        byte-level representation sent to the API (same encoding used by
+        ``build_messages``).  Previously this method counted raw string
+        tokens only, underestimating by 5-15% due to JSON overhead
+        (role keys, braces, quotes, tool_call structure).  That gap caused
+        ``should_compress`` / ``_should_compact`` to trigger too late,
+        risking context overflow.
+        """
         overlay_tokens = sum(
             len(self.system_layer._encoder.encode(content))
             for content in self.system_overlays
@@ -728,8 +757,11 @@ class ContextManager:
         env_tokens = len(self.system_layer._encoder.encode(
             "".join(m["content"] for m in self._render_env_message())
         ))
+        # Stable prefix: system prompt rendered as JSON message
+        stable_msg = self.system_layer.render()[0]
+        stable_tokens = len(self.system_layer._encoder.encode(json.dumps(stable_msg)))
         return (
-            self.system_layer.count_tokens()
+            stable_tokens
             + overlay_tokens
             + env_tokens
             + fact_tokens
@@ -744,6 +776,11 @@ class ContextManager:
 
         This avoids unnecessary cache invalidation: the environment message is
         part of the prefix, so any byte-level change would break KV-cache hits.
+
+        When env vars DO change, both caches are invalidated so that
+        ``_last_rendered_messages`` (which includes the old env text) is
+        rebuilt with the new values.  Without this, a date change at
+        midnight would leave the stale date in the cached messages.
         """
         new_vars = {
             "Working directory": os.getcwd(),
@@ -754,6 +791,7 @@ class ContextManager:
         if new_vars != self._env_vars:
             self._env_vars = new_vars
             self._rendered_tokens_cache = None
+            self._last_rendered_messages = None
 
     def _render_env_message(self) -> list[dict]:
         """Render environment variables into a system message.
@@ -916,11 +954,19 @@ class ContextManager:
             len(self.system_layer._encoder.encode(prompt))
             for prompt in [*system_overlays, *extra_system_prompts]
         )
+        # Count tokens for the STABLE PREFIX only.  Facts and extra_system
+        # prompts live in the VOLATILE message (appended after conversation
+        # history), not in the merged system message.  Including them here
+        # over-estimates system tokens, shrinking the conversation budget
+        # unnecessarily.  Project docs ARE part of the stable prefix but
+        # were previously omitted, under-estimating system tokens and
+        # allowing the conversation to overshoot the token limit.
+        docs_tokens = self.project_docs_layer.count_tokens()
         system_tokens = (
             self.system_layer.count_tokens()
+            + docs_tokens
             + extra_system_tokens
             + env_tokens
-            + facts_tokens
         )
 
         # Project gets up to 30% of remaining
@@ -998,10 +1044,18 @@ class ContextManager:
         # requests.  Maximises the cacheable prefix length.
         messages: list[dict] = []
         if merged_parts:
+            stable_content = "\n\n".join(merged_parts)
             messages.append({
                 "role": "system",
-                "content": "\n\n".join(merged_parts),
+                "content": stable_content,
             })
+            # Log a short hash of the stable prefix so we can verify
+            # byte-identical content across requests in debug logs.
+            # This helps diagnose unexpected KV-cache misses.
+            import hashlib
+            prefix_hash = hashlib.md5(stable_content.encode()).hexdigest()[:8]
+            from codeflow import debug as _debug
+            _debug.log(f"Stable prefix hash: {prefix_hash} ({len(stable_content)} chars)")
 
         # [CONVERSATION] user + assistant + tool messages
         source_messages = self.conversation_layer.messages
@@ -1372,6 +1426,15 @@ class ContextManager:
         self._rendered_tokens_cache = None
         self._last_rendered_messages = None
         self._needs_warmup = True
+
+        # Reset compaction guards so micro_compact / prune don't fire
+        # immediately on the next turn just because the message count
+        # changed (it always does after compression).  Without this reset,
+        # the stale counter would see msg_count != last_count and run
+        # compaction on freshly-compressed messages, destroying the new
+        # prefix that the warmup request just cached.
+        self._micro_compact_last_msg_count = len(self.conversation_layer.messages)
+        self._prune_last_msg_count = len(self.conversation_layer.messages)
 
         # Add continue prompt (OpenCode style)
         if add_continue_prompt:

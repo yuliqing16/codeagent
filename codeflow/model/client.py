@@ -663,7 +663,7 @@ class OpenAIClient:
         except (asyncio.TimeoutError, Exception):
             pass
 
-    async def _send_keepalive(self, messages: list[dict], model: str) -> None:
+    async def _send_keepalive(self, messages: list[dict], model: str, tools=None) -> None:
         endpoint, raw_model, _ = self._resolve_endpoint_and_model(model)
         base_url = self._normalize_base_url(endpoint.base_url)
         payload = {
@@ -672,6 +672,11 @@ class OpenAIClient:
             "max_tokens": 1,
             "temperature": 0,
         }
+        # Include tools in the keepalive payload so the prefix-cache sees
+        # the same token sequence as the real request.  Most providers
+        # incorporate tool definitions in the cached prefix.
+        if tools:
+            payload["tools"] = tools
         if endpoint.protocol == "responses":
             url = f"{base_url}/v1/responses"
         else:
@@ -683,15 +688,17 @@ class OpenAIClient:
             resp = await cli.post(url, json=payload, headers=headers)
             resp.raise_for_status()
 
-    async def _warm_cache(self, messages: list[dict], model: str) -> bool:
+    async def _warm_cache(self, messages: list[dict], model: str, tools=None) -> bool:
         """Send a warmup request to rebuild prefix cache after context changes.
 
         Uses the provided messages (prefix + first few turns) with max_tokens=1.
+        When ``tools`` is provided, it is included in the warmup payload so
+        that the tool-definition portion of the prefix is also warmed.
         Returns True on success, False on failure (warmup failures are non-fatal).
         """
         try:
             await asyncio.wait_for(
-                self._send_keepalive(messages, model),
+                self._send_keepalive(messages, model, tools=tools),
                 timeout=10.0,
             )
             return True

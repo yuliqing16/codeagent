@@ -4,6 +4,8 @@ import copy
 import json
 import time
 import uuid
+import asyncio
+import hashlib
 from typing import AsyncIterator, Optional, Callable
 from codeflow.agent.context import ContextManager
 from codeflow.model.client import OpenAIClient, StreamChunk
@@ -73,6 +75,7 @@ class Agent:
         self._cancelled = False
         self._tool_turns_since_todo = 0
         self.subagent_system: SubAgentSystem | None = None
+        self._cache_keepalive_task: Optional[asyncio.Task] = None
         
         # Update available skills in context
         skill_list = []
@@ -95,6 +98,64 @@ class Agent:
         """Reset cancellation state for new request"""
         self._cancelled = False
 
+    # ------------------------------------------------------------------
+    # Cache keep-alive
+    # ------------------------------------------------------------------
+
+    _CACHE_KEEPALIVE_INTERVAL = 30  # seconds between pings
+
+    def _start_cache_keepalive(self) -> None:
+        """Start a background task that periodically pings the API
+        to prevent the provider's prefix-cache from expiring.
+
+        DeepSeek's prefix-cache has a TTL (typically 60-300 s).  When
+        the user pauses to think or type, the gap between requests can
+        exceed this TTL, causing the next request to cold-start.
+        The keep-alive sends a minimal request (system message + tools,
+        max_tokens=1) every ``_CACHE_KEEPALIVE_INTERVAL`` seconds so the
+        cached prefix stays warm.
+        """
+        if self._cache_keepalive_task is not None:
+            return  # Already running
+        self._cache_keepalive_task = asyncio.create_task(
+            self._cache_keepalive_loop()
+        )
+
+    def _stop_cache_keepalive(self) -> None:
+        """Cancel the background keep-alive task."""
+        task = self._cache_keepalive_task
+        self._cache_keepalive_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _cache_keepalive_loop(self) -> None:
+        """Background loop sending periodic cache pings."""
+        try:
+            while True:
+                await asyncio.sleep(self._CACHE_KEEPALIVE_INTERVAL)
+                try:
+                    # Build the current system message and send a minimal
+                    # keep-alive request.  Include tool specs so the
+                    # tool-definition portion of the prefix is also kept warm.
+                    messages = self.context.build_messages()
+                    tool_specs = self.tools.to_openai_specs()
+                    if not tool_specs:
+                        tool_specs = None
+                    # Only send the stable prefix (first 1-3 messages)
+                    # to minimise latency and cost.
+                    warmup_msgs = messages[:3] if len(messages) >= 3 else messages
+                    await self.model_client._warm_cache(
+                        warmup_msgs,
+                        self.model_client.current_model,
+                        tools=tool_specs,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass  # Keep-alive failure is non-fatal
+        except asyncio.CancelledError:
+            pass  # Normal shutdown
+
     def set_collaboration_mode(self, mode: CollaborationMode) -> None:
         """Set the active collaboration mode."""
         if self.collaboration_mode is mode:
@@ -115,6 +176,7 @@ class Agent:
     ) -> AsyncIterator[StreamChunk]:
         """Process a user message with optional per-request overlays."""
         self._cancelled = False
+        self._stop_cache_keepalive()
 
         if collaboration_mode is not None:
             self.set_collaboration_mode(collaboration_mode)
@@ -169,13 +231,18 @@ class Agent:
             self._inject_plan_state()
             messages = self.context.build_messages(extra_system_prompts=extra_system_prompts)
 
-            # Warmup: if context was compressed/pruned, rebuild prefix cache
+            # Warmup: if context was compressed/pruned, rebuild prefix cache.
+            # Include tool specs in the warmup request — most API providers
+            # (DeepSeek, Anthropic, OpenAI) incorporate tool definitions into
+            # the cached prefix.  Without them, the warmup request has a
+            # different token sequence and the prefix-cache does not hit.
             if self.context._needs_warmup:
                 warmup_msgs = messages[:3] if len(messages) >= 3 else messages
                 try:
                     from codeflow.stats import get_stats
                     success = await self.model_client._warm_cache(
-                        warmup_msgs, self.model_client.current_model
+                        warmup_msgs, self.model_client.current_model,
+                        tools=tool_specs,
                     )
                     if success:
                         warmup_tokens = sum(
@@ -348,6 +415,11 @@ class Agent:
                         len(self.context.system_layer._encoder.encode(full_content))
                     )
                 break
+
+        # Start cache keep-alive after processing completes.
+        # Sends periodic pings to prevent the provider's prefix-cache
+        # from expiring while the user is thinking/typing.
+        self._start_cache_keepalive()
     
     async def _execute_tool(
         self,

@@ -160,6 +160,14 @@ class DebugLogger:
         cls._write(f"{json.dumps(usage, ensure_ascii=False, indent=2)}\n")
         cls._write("-" * 40 + "\n\n")
 
+    @classmethod
+    def log_info(cls, message: str) -> None:
+        """Log a general info message (useful for cache diagnostics)."""
+        if not cls._enabled:
+            return
+        timestamp = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        cls._write(f"[{timestamp}] ℹ️  {message}\n")
+
 
 # Convenience functions
 def enable_debug(work_dir: str = ".") -> None:
@@ -215,3 +223,8 @@ def log_model_usage(usage: dict) -> None:
 def log_separator() -> None:
     """Log separator"""
     DebugLogger.log_separator()
+
+
+def log(message: str) -> None:
+    """Log a general info message"""
+    DebugLogger.log_info(message)
