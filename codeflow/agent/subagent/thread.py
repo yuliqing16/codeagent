@@ -48,6 +48,7 @@ class SubAgentThread:
         self._turns_used = 0
         self._files_read: list[str] = []
         self._files_changed: list[str] = []
+        self._result: SubAgentResult | None = None
 
     def cancel(self) -> None:
         self._cancelled = True
@@ -77,28 +78,31 @@ class SubAgentThread:
         self._emit_event("started", {"max_turns": self.config.max_turns})
 
         try:
-            return await asyncio.wait_for(
+            self._result = await asyncio.wait_for(
                 self._run_internal(input_text),
                 timeout=self.config.timeout,
             )
+            return self._result
         except asyncio.TimeoutError:
             self.status = AgentStatus.TIMED_OUT
             self._emit_event("timeout", {"timeout": self.config.timeout})
             self._mark_terminal()
-            return SubAgentResult(
+            self._result = SubAgentResult(
                 task_id=self.task_id, content="", success=False, error="Timeout",
                 tool_calls_count=self._tool_calls_count, turns_used=self._turns_used,
                 files_read=list(self._files_read), files_changed=list(self._files_changed),
             )
+            return self._result
         except Exception as e:
             self.status = AgentStatus.ERRORED
             self._emit_event("error", {"error": str(e)})
             self._mark_terminal()
-            return SubAgentResult(
+            self._result = SubAgentResult(
                 task_id=self.task_id, content="", success=False, error=str(e),
                 tool_calls_count=self._tool_calls_count, turns_used=self._turns_used,
                 files_read=list(self._files_read), files_changed=list(self._files_changed),
             )
+            return self._result
 
     async def _run_internal(self, input_text: str) -> SubAgentResult:
         self.context.add_message("user", input_text)
@@ -181,13 +185,19 @@ class SubAgentThread:
                 files_read=list(self._files_read), files_changed=list(self._files_changed),
             )
 
-        self.status = AgentStatus.ERRORED
+        # Max turns reached — still return whatever the subagent produced
+        # so the caller gets useful partial results instead of nothing.
+        self.status = AgentStatus.COMPLETED
+        summary = self.build_bridge_summary()
+        self._emit_event("max_turns", {"max_turns": self.config.max_turns})
         self._mark_terminal()
-        return SubAgentResult(
-            task_id=self.task_id, content="", success=False, error="Max turns reached",
+        self._result = SubAgentResult(
+            task_id=self.task_id, content=summary, success=True,
+            error=f"Max turns ({self.config.max_turns}) reached",
             tool_calls_count=self._tool_calls_count, turns_used=self._turns_used,
             files_read=list(self._files_read), files_changed=list(self._files_changed),
         )
+        return self._result
 
     def _get_tools(self):
         if self.config.tools is None:

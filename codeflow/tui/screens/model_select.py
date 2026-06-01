@@ -1,6 +1,5 @@
 """Model and endpoint management screens"""
 
-import asyncio
 import json
 
 from codeflow.config.settings import ModelEndpointSettings
@@ -208,9 +207,9 @@ class EndpointManagerScreen(ModalScreen):
     }
 
     #endpoint-dialog {
-        width: 82;
+        width: 86;
         height: 34;
-        border: thick $accent;
+        border: heavy $accent;
         padding: 1 2;
         background: $surface;
     }
@@ -220,32 +219,36 @@ class EndpointManagerScreen(ModalScreen):
     }
 
     #endpoint-list-pane {
-        width: 14;
+        width: 16;
     }
 
     #endpoint-list {
         height: 1fr;
-        margin-bottom: 1;
     }
 
-    #endpoint-list ListItem {
+    #endpoint-list > ListItem {
         padding: 0 1;
         height: 1;
     }
 
-    #endpoint-list ListItem:hover {
-        background: $primary 20%;
+    #endpoint-list > ListItem:hover {
+        background: $boost;
     }
 
-    #endpoint-list ListItem.-active {
-        background: $primary 30%;
+    #endpoint-list > ListItem.-active {
+        background: $primary 20%;
+        text-style: bold;
     }
 
     .list-buttons {
-        height: 3;
+        height: 1;
+        margin-top: 1;
     }
 
-    .list-buttons Button {
+    .list-buttons > Button {
+        min-width: 4;
+        padding: 0 1;
+        height: 1;
         margin-right: 1;
     }
 
@@ -288,7 +291,7 @@ class EndpointManagerScreen(ModalScreen):
     #models-section {
         height: 1fr;
         margin-top: 1;
-        border: round $panel;
+        border: tall $panel;
         padding: 0 1;
     }
 
@@ -301,6 +304,9 @@ class EndpointManagerScreen(ModalScreen):
     }
 
     #models-discover-btn, #models-refresh-btn {
+        min-width: 4;
+        padding: 0 1;
+        height: 1;
         margin-left: 1;
     }
 
@@ -315,17 +321,21 @@ class EndpointManagerScreen(ModalScreen):
     }
 
     .bottom-buttons {
-        height: 3;
+        height: 1;
         margin-top: 1;
     }
 
-    .bottom-buttons Button {
+    .bottom-buttons > Button {
+        min-width: 4;
+        padding: 0 2;
+        height: 1;
         margin-right: 1;
     }
 
     Static.title {
         text-align: center;
         text-style: bold;
+        color: $text;
         margin-bottom: 1;
     }
     """
@@ -351,8 +361,8 @@ class EndpointManagerScreen(ModalScreen):
                 with Vertical(id="endpoint-list-pane"):
                     yield ListView(id="endpoint-list")
                     with Horizontal(classes="list-buttons"):
-                        yield Button("+New", id="new-endpoint")
-                        yield Button("Delete", variant="error", id="delete-endpoint")
+                        yield Button("+New", id="new-endpoint", compact=True)
+                        yield Button("Delete", variant="error", id="delete-endpoint", compact=True)
                 with Vertical(id="endpoint-form"):
                     with Horizontal(classes="form-row"):
                         yield Static("ID", classes="form-label")
@@ -389,15 +399,14 @@ class EndpointManagerScreen(ModalScreen):
                     with Vertical(id="models-section"):
                         with Horizontal(id="models-header"):
                             yield Static("Models", classes="form-label")
-                            yield Button("Discover", variant="primary", id="models-discover-btn")
-                            yield Button("Refresh", variant="default", id="models-refresh-btn")
+                            yield Button("Discover", variant="primary", id="models-discover-btn", compact=True)
+                            yield Button("Refresh", variant="default", id="models-refresh-btn", compact=True)
                         yield Static("Loading models...", id="models-loading")
                         with VerticalScroll(id="models-checkboxes"):
                             pass
             with Horizontal(classes="bottom-buttons"):
-                yield Button("Save", variant="success", id="save-endpoint")
-                yield Button("Activate", variant="primary", id="set-current-endpoint")
-                yield Button("Close", id="close-endpoints")
+                yield Button("Save", variant="success", id="save-endpoint", compact=True)
+                yield Button("Close", id="close-endpoints", compact=True)
 
     def on_mount(self):
         ensure_endpoint_list = getattr(self.settings.model, "ensure_endpoint_list", None)
@@ -744,27 +753,6 @@ class EndpointManagerScreen(ModalScreen):
             if endpoint is not None:
                 self.notify(f"Saved endpoint: {endpoint.id}")
             return
-        if button_id == "set-current-endpoint":
-            endpoint = self._save_form()
-            if endpoint is None:
-                return
-            self.settings.model.current_endpoint = endpoint.id
-            # If there are selected models, pick the first as default
-            if endpoint.selected_models:
-                first_model = endpoint.selected_models[0]
-                self.settings.model.set_current_model(
-                    self.settings.model.model_reference(endpoint.id, first_model)
-                )
-            elif endpoint.default_model:
-                self.settings.model.set_current_model(
-                    self.settings.model.model_reference(endpoint.id, endpoint.default_model)
-                )
-            else:
-                self.settings.model.sync_active_endpoint()
-            if self.on_saved is not None:
-                self.on_saved()
-            self._populate_endpoint_list()
-            self.notify(f"Current endpoint: {endpoint.id}")
         if button_id in ("models-discover-btn", "models-refresh-btn"):
             self.run_worker(self._discover_models(), exclusive=True)
 

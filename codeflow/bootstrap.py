@@ -290,6 +290,7 @@ def build_runtime(
         on_collaboration_mode_change=on_collaboration_mode_change,
         default_tool_timeout_ms=_tool_timeout_ms(settings),
         verification_status=verification_status,
+        agent_roles=settings.agents if settings.agents else None,
     )
 
     tools.register(AgentTool(None))  # will be re-assigned below
@@ -303,6 +304,7 @@ def build_runtime(
     role_loader = AgentRoleLoader(
         global_agents_dir=global_agents if global_agents.exists() else None,
         project_agents_dir=project_agents if project_agents.exists() else None,
+        agent_roles=settings.agents if settings.agents else None,
     )
 
     agent.subagent_system = SubAgentSystem(

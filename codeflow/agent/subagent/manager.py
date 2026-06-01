@@ -46,6 +46,7 @@ class SubAgentSystem:
         self._create_subagent_context = create_subagent_context or (lambda: ContextManager())
         self._create_subagent_tool_registry = create_subagent_tool_registry or (lambda _: ToolRegistry())
         self._parent_messages = parent_messages or []
+        self._results: dict[str, SubAgentResult] = {}
 
     async def spawn(self, message: str, agent_type: str = "general-purpose", **overrides) -> SubAgentTaskHandle:
         task_id = await self._registry.reserve(None, agent_type)
@@ -85,27 +86,48 @@ class SubAgentSystem:
 
     async def _run_and_watch(self, task_id: str, thread: SubAgentThread, message: str) -> None:
         try:
-            _ = await thread.run(message)
+            result = await thread.run(message)
+            self._results[task_id] = result
         except Exception as exc:
             debug.log_error(exc, f"SubAgentThread {task_id} run failed")
+            self._results[task_id] = SubAgentResult(
+                task_id=task_id, content="", success=False, error=str(exc),
+            )
         finally:
             await self._registry.unregister(task_id)
             self._channel.cleanup(task_id)
 
     async def wait_completion(self, task_id: str, timeout: float = 300) -> SubAgentResult:
         thread = self._registry._slots.get(task_id)
-        if thread is None:
-            return SubAgentResult(task_id=task_id, content="", success=True)
-        await thread.wait_until_terminal()
+        if thread is not None:
+            await thread.wait_until_terminal()
+            # Prefer the real SubAgentResult captured by thread.run() which
+            # contains the actual error message and content.
+            if thread._result is not None:
+                return thread._result
+            return SubAgentResult(
+                task_id=task_id,
+                content=thread.build_bridge_summary(),
+                success=thread.status == AgentStatus.COMPLETED,
+                error=str(thread.status) if thread.status != AgentStatus.COMPLETED else None,
+                tool_calls_count=thread._tool_calls_count,
+                turns_used=thread._turns_used,
+                files_read=list(thread._files_read),
+                files_changed=list(thread._files_changed),
+            )
+
+        # Thread already unregistered — wait briefly for the stored result
+        # to appear in _results (written by _run_and_watch before unregister).
+        deadline = asyncio.get_event_loop().time() + timeout
+        while asyncio.get_event_loop().time() < deadline:
+            stored = self._results.pop(task_id, None)
+            if stored is not None:
+                return stored
+            await asyncio.sleep(0.05)
+
         return SubAgentResult(
-            task_id=task_id,
-            content=thread.build_bridge_summary(),
-            success=thread.status == AgentStatus.COMPLETED,
-            error=str(thread.status) if thread.status != AgentStatus.COMPLETED else None,
-            tool_calls_count=thread._tool_calls_count,
-            turns_used=thread._turns_used,
-            files_read=list(thread._files_read),
-            files_changed=list(thread._files_changed),
+            task_id=task_id, content="", success=False,
+            error="Agent unregistered before completion",
         )
 
     async def send_message(self, task_id: str, content: str, trigger_turn: bool = False) -> None:

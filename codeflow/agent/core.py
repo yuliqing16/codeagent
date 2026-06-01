@@ -53,6 +53,7 @@ class Agent:
         on_collaboration_mode_change: Optional[Callable[[CollaborationMode], None]] = None,
         default_tool_timeout_ms: Optional[int] = 300_000,
         verification_status=None,
+        agent_roles=None,
     ):
         self.model_client = model_client
         self.context = context or ContextManager()
@@ -68,6 +69,7 @@ class Agent:
         self._auto_compress = auto_compress
         self.on_context_compressed = on_context_compressed
         self.on_user_question = on_user_question
+        self._agent_roles = agent_roles
         self.on_collaboration_mode_change = on_collaboration_mode_change
         self.default_tool_timeout_ms = default_tool_timeout_ms
         self.verification_status = verification_status
@@ -611,6 +613,7 @@ class Agent:
         role_loader = AgentRoleLoader(
             global_agents_dir=global_agents if global_agents and global_agents.exists() else None,
             project_agents_dir=project_agents if project_agents and project_agents.exists() else None,
+            agent_roles=self._agent_roles,
         )
 
         self.subagent_system = SubAgentSystem(
@@ -645,7 +648,7 @@ class Agent:
                 timeout=role.timeout,
             )
             result = await system.wait_completion(handle.task_id, timeout=role.timeout)
-            content = result.content if result.success else f"SubAgent failed: {result.error or 'unknown error'}"
+            content = self._format_subagent_result(result)
         else:
             request_mode = collaboration_mode or self.collaboration_mode
             mode_allowed_tools = get_mode_allowed_tools(request_mode, self.tools.list_names())
@@ -671,11 +674,11 @@ class Agent:
                 agent_type="general-purpose",
                 instructions=system_prompt,
                 tools=subagent_tools,
-                max_turns=3,
+                max_turns=10,
                 timeout=300,
             )
             result = await system.wait_completion(handle.task_id, timeout=300)
-            content = result.content if result.success else f"SubAgent failed: {result.error or 'unknown error'}"
+            content = self._format_subagent_result(result)
 
         self.context.add_message("user", input_text)
         self.context.add_message("assistant", content)
@@ -685,6 +688,17 @@ class Agent:
             self.context.record_response_length(len(encoder.encode(content)))
 
         return content
+
+    @staticmethod
+    def _format_subagent_result(result: "SubAgentResult") -> str:
+        """Format a SubAgentResult for display, including partial results on max-turns."""
+        if result.success and result.content:
+            if result.error:
+                return f"{result.content}\n\n(Warning: {result.error})"
+            return result.content
+        if result.content:
+            return f"{result.content}\n\n(Error: {result.error or 'unknown error'})"
+        return f"SubAgent failed: {result.error or 'unknown error'}"
     
     async def run_task(
         self,

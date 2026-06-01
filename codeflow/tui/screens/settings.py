@@ -10,6 +10,8 @@ from textual.widgets import (
     Checkbox,
     Input,
     Label,
+    ListItem,
+    ListView,
     Select,
     Static,
     TextArea,
@@ -61,7 +63,7 @@ class SettingField:
 
 # ── Introspection helpers ──────────────────────────────────────────────
 
-IGNORED_KEYS = {"model"}  # Model settings handled separately via /endpoints
+IGNORED_KEYS = {"model", "agents"}  # Model and agents handled separately via /endpoints
 
 TYPE_LABEL_MAP = {
     "model_client": "Model (use /endpoints)",
@@ -153,6 +155,7 @@ SECTION_LABELS: dict[str, str] = {
     "subagent": "SubAgent",
     "retry": "Retry",
     "shell": "Shell Tool",
+    "agents": "Agent Roles",
 }
 
 
@@ -190,7 +193,7 @@ class SettingScreen(ModalScreen):
     }
 
     #settings-dialog {
-        width: 88;
+        width: 100;
         height: 38;
         border: thick $accent;
         padding: 0 2 1 2;
@@ -267,15 +270,15 @@ class SettingScreen(ModalScreen):
     }
 
     #settings-footer {
-        height: 3;
-        align: center middle;
+        height: 1;
         margin-top: 1;
-        border-top: solid $panel;
-        padding-top: 1;
     }
 
     #settings-footer Button {
-        margin: 0 1;
+        min-width: 4;
+        padding: 0 2;
+        height: 1;
+        margin-right: 1;
     }
 
     .section-header {
@@ -303,15 +306,15 @@ class SettingScreen(ModalScreen):
             with Horizontal(id="settings-body"):
                 with Vertical(id="settings-nav"):
                     yield Static("Sections", classes="section-header")
-                    from textual.widgets import ListView, ListItem
-
                     yield ListView(id="section-list")
                 with VerticalScroll(id="settings-content"):
                     yield Static("Select a section from the left", id="settings-fields")
             with Horizontal(id="settings-footer"):
-                yield Button("Save", variant="success", id="save-settings")
-                yield Button("Reset Defaults", variant="warning", id="reset-section")
-                yield Button("Close", variant="default", id="close-settings")
+                yield Button("Save", variant="success", id="save-settings", compact=True)
+                yield Button("Reset", variant="warning", id="reset-section", compact=True)
+                yield Button("+ Agent", variant="primary", id="add-agent", compact=True)
+                yield Button("- Agent", variant="error", id="remove-agent", compact=True)
+                yield Button("Close", variant="default", id="close-settings", compact=True)
 
     def on_mount(self):
         self._collect_and_populate()
@@ -321,8 +324,8 @@ class SettingScreen(ModalScreen):
     def _collect_and_populate(self):
         """Build field list and populate the nav."""
         self._fields = []
-        # Collect all non-model fields
-        # Use the settings model dump to get sections
+        self._section_keys: list[str] = []
+        # Collect all non-model, non-agents fields
         sections: dict[str, BaseModel] = {}
         for key in ("agent", "tools", "ui", "subagent", "retry"):
             obj = getattr(self._settings, key, None)
@@ -333,19 +336,23 @@ class SettingScreen(ModalScreen):
             self._fields.extend(_collect_fields(section_model, (section_name,)))
 
         # Populate section nav
-        section_list = self.query_one("#section-list")
-        from textual.widgets import ListView
+        section_list = self.query_one("#section-list", ListView)
 
         seen_sections: set[str] = set()
         for f in self._fields:
             sec = f.section_name
             if sec and sec not in seen_sections:
                 seen_sections.add(sec)
+                self._section_keys.append(sec)
                 section_list.mount(ListItem(Label(_section_title(sec))))
 
-        if seen_sections:
+        # Add agents section
+        self._section_keys.append("agents")
+        section_list.mount(ListItem(Label(_section_title("agents"))))
+
+        if self._section_keys:
             section_list.index = 0
-            self._load_section(list(seen_sections)[0])
+            self._load_section(self._section_keys[0])
 
     # ── Section loading ────────────────────────────────────────────
 
@@ -355,6 +362,10 @@ class SettingScreen(ModalScreen):
         container = self.query_one("#settings-fields")
         container.remove_children()
 
+        if section_name == "agents":
+            self._load_agents_section(container)
+            return
+
         section_fields = [f for f in self._fields if f.section_name == section_name]
         if not section_fields:
             container.mount(Static("No settings in this section."))
@@ -363,55 +374,118 @@ class SettingScreen(ModalScreen):
         for field in section_fields:
             current_value = _get_nested(self._settings, field.path)
             field_type = field.field_type
-
-            # Determine origin hint for composite fields
             origin = getattr(field_type, "__origin__", None)
 
             if field_type is bool:
                 cb = Checkbox(field.label, value=bool(current_value), id=field.widget_id)
                 container.mount(cb)
+                if field.description:
+                    container.mount(
+                        Static(field.description, classes="field-description")
+                    )
             elif origin is list or field_type is list:
-                # Render list fields as a multiline text area
                 list_val = current_value or []
                 text_val = "\n".join(str(item) for item in list_val)
-                with Vertical(classes="field-row"):
-                    yield Label(field.label, classes="field-label")
-                    text_area = TextArea(
-                        text_val,
-                        id=field.widget_id,
-                        classes="field-input",
-                        language=None,
+                row = Vertical(classes="field-row")
+                container.mount(row)
+                row.mount(Label(field.label, classes="field-label"))
+                text_area = TextArea(
+                    text_val,
+                    id=field.widget_id,
+                    classes="field-input",
+                    language=None,
+                )
+                text_area.styles.height = min(3 + len(list_val), 8)
+                row.mount(text_area)
+                if field.description:
+                    row.mount(
+                        Static(field.description, classes="field-description")
                     )
-                    # Reduce height for list fields
-                    text_area.styles.height = min(3 + len(list_val), 8)
-                    container.mount(text_area)
-                    if field.description:
-                        container.mount(
-                            Static(field.description, classes="field-description")
-                        )
-                continue
             else:
-                # Input for string, int, float
                 input_type = "text"
                 if field_type is int:
                     input_type = "number"
                 elif field_type is float:
                     input_type = "number"
 
-                with Horizontal(classes="field-row"):
-                    yield Label(field.label, classes="field-label")
-                    inp = Input(
-                        value=str(current_value) if current_value is not None else "",
-                        id=field.widget_id,
-                        classes="field-input",
-                        type=input_type,
-                    )
-                    inp.styles.width = "1fr"
-                    container.mount(inp)
+                row = Horizontal(classes="field-row")
+                container.mount(row)
+                row.mount(Label(field.label, classes="field-label"))
+                inp = Input(
+                    value=str(current_value) if current_value is not None else "",
+                    id=field.widget_id,
+                    classes="field-input",
+                    type=input_type,
+                )
+                inp.styles.width = "1fr"
+                row.mount(inp)
                 if field.description:
                     container.mount(
                         Static(field.description, classes="field-description")
                     )
+
+        self._modified = False
+
+    def _load_agents_section(self, container):
+        """Display agent roles editor."""
+        from codeflow.config.settings import AgentRoleEntry
+
+        agents = getattr(self._settings, "agents", None) or []
+        if not agents:
+            container.mount(Static("No agent roles configured. Click 'Add Agent' to add one."))
+            return
+
+        for idx, agent in enumerate(agents):
+            agent_id = f"agent-{idx}"
+            # Agent header
+            container.mount(Static(f"--- Agent #{idx + 1} ---", classes="section-header"))
+
+            # Name
+            row = Horizontal(classes="field-row")
+            container.mount(row)
+            row.mount(Label("Name", classes="field-label"))
+            row.mount(Input(value=agent.name, id=f"{agent_id}-name", classes="field-input"))
+
+            # Description
+            row = Horizontal(classes="field-row")
+            container.mount(row)
+            row.mount(Label("Description", classes="field-label"))
+            row.mount(Input(value=agent.description, id=f"{agent_id}-desc", classes="field-input"))
+
+            # Tools (comma-separated)
+            tools_str = ", ".join(agent.tools) if agent.tools else ""
+            row = Horizontal(classes="field-row")
+            container.mount(row)
+            row.mount(Label("Tools", classes="field-label"))
+            row.mount(Input(value=tools_str, id=f"{agent_id}-tools", classes="field-input"))
+
+            # Max turns
+            row = Horizontal(classes="field-row")
+            container.mount(row)
+            row.mount(Label("Max Turns", classes="field-label"))
+            row.mount(Input(value=str(agent.max_turns), id=f"{agent_id}-max-turns", classes="field-input", type="number"))
+
+            # Timeout
+            row = Horizontal(classes="field-row")
+            container.mount(row)
+            row.mount(Label("Timeout", classes="field-label"))
+            row.mount(Input(value=str(agent.timeout), id=f"{agent_id}-timeout", classes="field-input", type="number"))
+
+            # Allow writes
+            container.mount(Checkbox("Allow Writes", value=agent.allow_writes, id=f"{agent_id}-writes"))
+
+            # Instructions (textarea)
+            row = Vertical(classes="field-row")
+            container.mount(row)
+            row.mount(Label("Instructions", classes="field-label"))
+            ta = TextArea(
+                agent.instructions,
+                id=f"{agent_id}-instructions",
+                classes="field-input",
+                language=None,
+            )
+            ta.styles.height = min(3 + len(agent.instructions.split("\n")) if agent.instructions else 3, 8)
+            row.mount(ta)
 
         self._modified = False
 
@@ -462,15 +536,9 @@ class SettingScreen(ModalScreen):
     def on_list_view_selected(self, event):
         """Navigate to the selected section."""
         idx = event.list_view.index
-        if idx is None:
+        if idx is None or idx >= len(self._section_keys):
             return
-        item = event.list_view.children[idx]
-        if not hasattr(item, "label"):
-            return
-        section_label = str(item.label)
-        # Map back to section key
-        rev_map = {v: k for k, v in SECTION_LABELS.items()}
-        section_key = rev_map.get(section_label, section_label.lower().replace(" ", "_"))
+        section_key = self._section_keys[idx]
         self._load_section(section_key)
 
     def on_button_pressed(self, event: Button.Pressed):
@@ -488,13 +556,25 @@ class SettingScreen(ModalScreen):
             self._save_changes()
         elif button_id == "reset-section":
             self._reset_section()
+        elif button_id == "add-agent":
+            self._add_agent()
+        elif button_id == "remove-agent":
+            self._remove_agent()
 
     def _save_changes(self):
         """Read all widget values and push them to the settings object, then save."""
         try:
+            # Save regular fields
             for field in self._fields:
-                value = self._read_widget_value(field)
-                _set_nested(self._settings, field.path, value)
+                try:
+                    value = self._read_widget_value(field)
+                    _set_nested(self._settings, field.path, value)
+                except Exception:
+                    pass  # Skip fields that can't be read
+
+            # Save agent roles if we're on the agents section
+            if self._current_section == "agents":
+                self._save_agents()
 
             save_settings(self._settings)
             self.notify("Settings saved successfully.", severity="information")
@@ -509,6 +589,68 @@ class SettingScreen(ModalScreen):
             self.dismiss(True)
         except Exception as exc:
             self.notify(f"Failed to save settings: {exc}", severity="error")
+
+    def _save_agents(self):
+        """Read agent role widgets and update settings.agents."""
+        from codeflow.config.settings import AgentRoleEntry
+
+        agents = getattr(self._settings, "agents", None) or []
+        for idx in range(len(agents)):
+            agent_id = f"agent-{idx}"
+            try:
+                name_widget = self.query_one(f"#{agent_id}-name", Input)
+                agents[idx].name = name_widget.value.strip()
+
+                desc_widget = self.query_one(f"#{agent_id}-desc", Input)
+                agents[idx].description = desc_widget.value.strip()
+
+                tools_widget = self.query_one(f"#{agent_id}-tools", Input)
+                tools_str = tools_widget.value.strip()
+                agents[idx].tools = [t.strip() for t in tools_str.split(",") if t.strip()] if tools_str else None
+
+                turns_widget = self.query_one(f"#{agent_id}-max-turns", Input)
+                try:
+                    agents[idx].max_turns = int(turns_widget.value) if turns_widget.value else 10
+                except ValueError:
+                    agents[idx].max_turns = 10
+
+                timeout_widget = self.query_one(f"#{agent_id}-timeout", Input)
+                try:
+                    agents[idx].timeout = float(timeout_widget.value) if timeout_widget.value else 300.0
+                except ValueError:
+                    agents[idx].timeout = 300.0
+
+                writes_widget = self.query_one(f"#{agent_id}-writes", Checkbox)
+                agents[idx].allow_writes = writes_widget.value
+
+                instr_widget = self.query_one(f"#{agent_id}-instructions", TextArea)
+                agents[idx].instructions = instr_widget.text.strip()
+            except Exception:
+                pass
+
+        self._settings.agents = agents
+
+    def _add_agent(self):
+        """Add a new agent role."""
+        from codeflow.config.settings import AgentRoleEntry
+
+        if not hasattr(self._settings, "agents") or self._settings.agents is None:
+            self._settings.agents = []
+        self._settings.agents.append(AgentRoleEntry(name="new-agent", description="New agent role"))
+        self._load_section("agents")
+        self._modified = True
+        self.notify("Added new agent role. Edit fields and Save.", severity="information")
+
+    def _remove_agent(self):
+        """Remove the last agent role."""
+        agents = getattr(self._settings, "agents", None)
+        if not agents:
+            self.notify("No agent roles to remove.", severity="warning")
+            return
+        removed = agents.pop()
+        self._load_section("agents")
+        self._modified = True
+        self.notify(f"Removed agent '{removed.name}'. Save to persist.", severity="warning")
 
     def _reset_section(self):
         """Reset the current section to defaults."""

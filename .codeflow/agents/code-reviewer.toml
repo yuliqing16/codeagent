@@ -13,7 +13,7 @@ Report findings as a structured list with severity levels. Be concise and action
 [agent]
 tools = ["Read", "Grep", "Glob", "Diff", "LS"]
 allow_writes = false
-max_turns = 5
+max_turns = 15
 timeout = 120
 
 [display]

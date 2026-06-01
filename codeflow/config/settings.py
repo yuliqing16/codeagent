@@ -475,6 +475,21 @@ class SubAgentSettings(BaseModel):
     max_threads: int = 6
     max_depth: int = 1
     default_timeout: int = 300
+    default_max_turns: int = 10
+
+
+class AgentRoleEntry(BaseModel):
+    """A single agent role configuration (replaces agents/*.toml files)."""
+    name: str
+    description: str = ""
+    instructions: str = ""
+    model: str | None = None
+    tools: list[str] | None = None
+    allow_writes: bool = False
+    max_turns: int = 10
+    timeout: float = 300.0
+    fork_turns: int | None = None
+    nickname: str | None = None
 
 
 class Settings(BaseModel):
@@ -484,6 +499,7 @@ class Settings(BaseModel):
     ui: UISettings = Field(default_factory=UISettings)
     subagent: SubAgentSettings = Field(default_factory=SubAgentSettings)
     retry: RetrySettings = Field(default_factory=RetrySettings)
+    agents: list[AgentRoleEntry] = Field(default_factory=list)
 
     def get_max_context_tokens(self) -> int:
         """Get max context tokens for current model
@@ -553,6 +569,7 @@ subagent:
   max_threads: 6
   max_depth: 1
   default_timeout: 300
+  default_max_turns: 10
 
 retry:
   max_attempts: 5
@@ -658,14 +675,16 @@ def _load_config_data(path: Path) -> dict:
 
 
 def _default_config_save_path() -> Path:
-    """Prefer writing back to the existing global config file format."""
+    """Prefer writing back to the existing global config file format.
+    Defaults to .toml if no config file exists yet."""
     from codeflow.config.paths import get_global_config_path
 
     candidates = _config_path_candidates(get_global_config_path(), include_legacy=True)
     for path in reversed(candidates):
         if path.exists():
             return path
-    return get_global_config_path()
+    # Default to .toml for new configs
+    return get_global_config_path().with_suffix(".toml")
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -796,10 +815,13 @@ def _toml_scalar_items(table: dict):
         if key == "request_params":
             yield key, value
             continue
+        if value is None:
+            continue
         if isinstance(value, dict):
             continue
-        if isinstance(value, list) and any(isinstance(item, dict) for item in value):
-            continue
+        if isinstance(value, list):
+            if not value or any(isinstance(item, dict) for item in value):
+                continue
         yield key, value
 
 

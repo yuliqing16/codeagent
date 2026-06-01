@@ -1336,6 +1336,17 @@ class SettingsCommand(BaseCommand):
                     lines.append(f"  {section_name.lower()}.{key} = {value}")
             lines.append("")
 
+        lines.append("[Agents]")
+        agents = getattr(settings, "agents", None) or []
+        if not agents:
+            lines.append("  (no agent roles configured)")
+        else:
+            for idx, agent in enumerate(agents):
+                name = getattr(agent, "name", f"agent-{idx}")
+                max_turns = getattr(agent, "max_turns", 10)
+                lines.append(f"  [{idx + 1}] {name} (max_turns={max_turns})")
+        lines.append("")
+
         lines.append("In TUI mode, use /settings to open the interactive editor.")
         lines.append("Usage: /settings key=value  (e.g. /settings agent.max_context_tokens=32000)")
 

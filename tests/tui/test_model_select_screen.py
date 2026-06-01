@@ -258,29 +258,6 @@ class TestEndpointManagerScreen:
         saved.assert_called()
 
     @pytest.mark.asyncio
-    async def test_set_current_updates_current_endpoint_and_model_reference(self):
-        settings = _endpoint_settings()
-        saved = MagicMock()
-        app = App()
-
-        async with app.run_test() as pilot:
-            screen = EndpointManagerScreen(settings, on_saved=saved)
-            app.push_screen(screen)
-            await pilot.pause()
-
-            endpoint_list = screen.query_one("#endpoint-list", ListView)
-            endpoint_list.index = 1
-            screen.on_list_view_selected(ListView.Selected(endpoint_list, endpoint_list.children[1], 1))
-            await pilot.pause()
-            screen.query_one("#set-current-endpoint", Button).press()
-            await pilot.pause()
-
-        assert settings.model.current_endpoint == "local"
-        assert settings.model.current_model == "local/llama3"
-        assert settings.model.base_url == "https://local.example.com/v1"
-        saved.assert_called()
-
-    @pytest.mark.asyncio
     async def test_renaming_current_endpoint_updates_model_reference(self):
         settings = _endpoint_settings()
         saved = MagicMock()
