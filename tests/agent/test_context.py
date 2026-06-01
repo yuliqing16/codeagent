@@ -802,3 +802,145 @@ def test_clear_resets_prune_guard():
     # After clear, the guard should be reset
     ctx.clear()
     assert ctx._prune_last_msg_count == 0
+
+
+# ──────────────────────────────────────────────────────────
+# Migrated from test_kv_cache_optimization.py
+# ──────────────────────────────────────────────────────────
+
+
+def test_cache_ping_methods_exist():
+    """_cache_ping and _send_keepalive are methods on OpenAIClient."""
+    from codeflow.model.client import OpenAIClient
+    client = OpenAIClient(
+        base_url="https://test.example.com/v1",
+        api_key="test-key",
+    )
+    assert hasattr(client, "_cache_ping")
+    assert hasattr(client, "_send_keepalive")
+
+
+def test_warm_cache_method_exists():
+    """_warm_cache is a method on OpenAIClient."""
+    from codeflow.model.client import OpenAIClient
+    client = OpenAIClient(
+        base_url="https://test.example.com/v1",
+        api_key="test-key",
+    )
+    assert hasattr(client, "_warm_cache")
+
+
+def test_warmup_input_tokens_tracked_separately():
+    """warmup_input_tokens is tracked in ModelUsage."""
+    from codeflow.stats import ModelUsage
+    mu = ModelUsage(model_name="test")
+    assert mu.warmup_input_tokens == 0
+    mu.warmup_input_tokens += 15000
+    assert mu.warmup_input_tokens == 15000
+    assert mu.input_tokens == 0
+
+
+def test_record_warmup_call():
+    """record_warmup_call tracks warmup tokens separately."""
+    from codeflow.stats import SessionStats
+    stats = SessionStats()
+    stats.record_warmup_call(model_name="gpt-4", input_tokens=5000)
+    assert "gpt-4" in stats.model_usage
+    assert stats.model_usage["gpt-4"].warmup_input_tokens == 5000
+    assert stats.model_usage["gpt-4"].input_tokens == 0
+    assert stats.model_usage["gpt-4"].request_count == 0
+
+
+def test_record_warmup_call_accumulates():
+    """record_warmup_call accumulates across multiple calls."""
+    from codeflow.stats import SessionStats
+    stats = SessionStats()
+    stats.record_warmup_call(model_name="gpt-4", input_tokens=3000)
+    stats.record_warmup_call(model_name="gpt-4", input_tokens=2000)
+    assert stats.model_usage["gpt-4"].warmup_input_tokens == 5000
+
+
+def test_invalidate_rendered_cache_sets_warmup_flag():
+    """_invalidate_rendered_cache sets _needs_warmup to True."""
+    ctx = ContextManager()
+    assert ctx._needs_warmup is False
+    ctx._invalidate_rendered_cache()
+    assert ctx._needs_warmup is True
+
+
+def test_warmup_flag_cleared_after_clear():
+    """_needs_warmup is reset by _clear_warmup_flag()."""
+    ctx = ContextManager()
+    ctx._needs_warmup = True
+    ctx._clear_warmup_flag()
+    assert ctx._needs_warmup is False
+
+
+def test_clear_resets_warmup_flag():
+    """clear() resets _needs_warmup."""
+    ctx = ContextManager()
+    ctx._needs_warmup = True
+    ctx.clear()
+    assert ctx._needs_warmup is False
+
+
+def test_set_plan_text_noop_when_unchanged():
+    """set_plan_text does not invalidate cache when text is same."""
+    ctx = ContextManager()
+    ctx.set_plan_text("line1\nline2")
+    assert ctx._rendered_tokens_cache is None
+    ctx._rendered_tokens_cache = 42  # simulate a cached value
+    ctx.set_plan_text("line1\nline2")  # same text
+    assert ctx._rendered_tokens_cache == 42  # cache NOT cleared
+
+
+def test_set_plan_text_clears_cache_on_change():
+    """set_plan_text invalidates cache when text changes."""
+    ctx = ContextManager()
+    ctx.set_plan_text("old")
+    ctx._rendered_tokens_cache = 42
+    ctx.set_plan_text("new")
+    assert ctx._rendered_tokens_cache is None
+
+
+def test_reuses_last_rendered_when_no_changes():
+    """When no destructive changes, build_messages reuses last rendered."""
+    ctx = ContextManager(max_tokens=100000)
+    messages1 = ctx.build_messages()
+    messages2 = ctx.build_messages()
+    assert messages1 is messages2
+
+
+def test_full_rebuild_after_invalidation():
+    """After _invalidate_rendered_cache, build_messages does full rebuild."""
+    ctx = ContextManager(max_tokens=100000)
+    messages1 = ctx.build_messages()
+    ctx._invalidate_rendered_cache()
+    messages2 = ctx.build_messages()
+    assert len(messages1) == len(messages2)
+
+
+def test_full_rebuild_with_extra_system_prompts():
+    """With extra_system_prompts, build_messages always rebuilds."""
+    ctx = ContextManager(max_tokens=100000)
+    messages1 = ctx.build_messages(extra_system_prompts=["MODE"])
+    messages2 = ctx.build_messages(extra_system_prompts=["MODE"])
+    assert messages1 is not messages2
+
+
+def test_cache_cleared_by_set_plan_text():
+    """set_plan_text (with change) clears last_rendered_messages cache."""
+    ctx = ContextManager(max_tokens=100000)
+    ctx.build_messages()
+    assert ctx._last_rendered_messages is not None
+    ctx.set_plan_text("new plan")
+    assert ctx._last_rendered_messages is None
+
+
+def test_cache_cleared_by_record_fact():
+    """record_fact clears last_rendered_messages cache."""
+    ctx = ContextManager(max_tokens=100000)
+    ctx.build_messages()
+    assert ctx._last_rendered_messages is not None
+    ctx.record_fact("file", "test.py", "Write changed")
+    assert ctx._last_rendered_messages is None

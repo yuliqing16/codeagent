@@ -1327,7 +1327,8 @@ class SettingsCommand(BaseCommand):
 
         for section_name, section_obj in sections:
             lines.append(f"[{section_name}]")
-            for key, value in section_obj.model_dump().items():
+            for key in type(section_obj).model_fields:
+                value = getattr(section_obj, key)
                 if isinstance(value, BaseModel):
                     for sub_key, sub_value in value.model_dump().items():
                         lines.append(f"  {section_name.lower()}.{key}.{sub_key} = {sub_value}")

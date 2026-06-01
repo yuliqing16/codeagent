@@ -93,8 +93,12 @@ def _collect_fields(
         if full_path[0] in IGNORED_KEYS:
             continue
 
-        # Nested model → recurse
-        if isinstance(value, BaseModel):
+        # Nested model → recurse (use type hint to detect BaseModel subclasses,
+        # because model_dump() serialises them to plain dicts)
+        if isinstance(field_type, type) and issubclass(field_type, BaseModel):
+            nested_model = getattr(model, key)
+            fields.extend(_collect_fields(nested_model, full_path))
+        elif isinstance(value, BaseModel):
             fields.extend(_collect_fields(value, full_path))
         else:
             fields.append(

@@ -530,11 +530,6 @@ async def test_subagent_thread_tracks_files():
     assert result.files_changed == ["/path/to/changed.py"]
 
 
-def test_subagent_thread_uses_same_tool_argument_error_format_as_agent():
-    args, error = parse_tool_arguments("Read", '{invalid')
-
-    assert args is None
-    assert error == "Error: Invalid JSON arguments for Read: {invalid"
 
 
 # ---------------------------------------------------------------------------

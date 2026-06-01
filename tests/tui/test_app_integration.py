@@ -307,68 +307,12 @@ class TestKeyBindings:
 
 
 class TestInputModes:
-    """Test input mode switching"""
-    
-    @pytest.mark.asyncio
-    async def test_default_input_mode(self, mock_settings):
-        """Test default input mode is PROMPT"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                input_widget = app.query_one(UserInput)
-                assert input_widget.current_mode == InputMode.PROMPT
-    
-    @pytest.mark.asyncio
-    async def test_slash_switches_to_command_mode(self, mock_settings):
-        """Test that typing '/' switches to command mode"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                input_widget = app.query_one(UserInput)
-                
-                # Focus input and type slash
-                await pilot.click(UserInput)
-                await pilot.press("/")
-                # Need to wait for input change events to process
-                await pilot.pause()
-                
-                assert input_widget.current_mode == InputMode.COMMAND
-                assert input_widget.value == ""
-    
-    @pytest.mark.asyncio
-    async def test_exclamation_switches_to_shell_mode(self, mock_settings):
-        """Test that typing '!' switches to shell mode"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                input_widget = app.query_one(UserInput)
-                
-                await pilot.click(UserInput)
-                await pilot.press("!")
-                await pilot.pause()
-                
-                assert input_widget.current_mode == InputMode.SHELL
-                assert input_widget.value == ""
-    
-    @pytest.mark.asyncio
-    async def test_escape_clears_input(self, mock_settings):
-        """Test that Escape key clears input"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                input_widget = app.query_one(UserInput)
-                
-                # Type something
-                await pilot.click(UserInput)
-                await pilot.press("/", "h", "e", "l")
-                await pilot.pause()
-                
-                # Press Escape
-                await pilot.press("escape")
-                await pilot.pause()
-                
-                # Input should be cleared
-                assert input_widget.value == ""
+    """Integration tests for input mode switching within a running app.
+
+    Unit-level mode detection and prefix tests are in test_input_mode.py.
+    This class only keeps integration scenarios that exercise the full
+    app event loop.
+    """
 
 
 class TestMessageSubmission:
@@ -908,152 +852,12 @@ class TestShellCommand:
 
 
 class TestWidgetInteraction:
-    """Test widget-level interactions"""
-    
-    @pytest.mark.asyncio
-    async def test_chat_add_message(self, mock_settings):
-        """Test that chat panel can add messages"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                chat = app.query_one("#chat-panel", ChatWidget)
-                
-                # Add message
-                chat.add_message("user", "Test message")
-                await pilot.pause()
-                
-                # Chat should have message
-                assert len(chat._messages) == 1
-                assert chat._messages[0] == ("user", "Test message")
-    
-    @pytest.mark.asyncio
-    async def test_chat_clear(self, mock_settings):
-        """Test that chat panel can be cleared"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                chat = app.query_one("#chat-panel", ChatWidget)
-                
-                # Add messages
-                chat.add_message("user", "Message 1")
-                chat.add_message("assistant", "Response 1")
-                await pilot.pause()
-                
-                assert len(chat._messages) == 2
-                
-                # Clear chat
-                chat.clear()
-                await pilot.pause()
-                
-                assert len(chat._messages) == 0
-    
-    @pytest.mark.asyncio
-    async def test_chat_ensure_streaming(self, mock_settings):
-        """Test streaming message widget creation"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                chat = app.query_one("#chat-panel", ChatWidget)
-                
-                # Create streaming widget
-                streaming = chat.ensure_streaming()
-                await pilot.pause()
-                
-                assert streaming is not None
-                assert isinstance(streaming, StreamingMessageWidget)
-                
-                # Get same widget on subsequent calls
-                streaming2 = chat.ensure_streaming()
-                assert streaming is streaming2
-    
-    @pytest.mark.asyncio
-    async def test_streaming_widget_finalize(self, mock_settings):
-        """Test streaming message widget finalization"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                chat = app.query_one("#chat-panel", ChatWidget)
-                
-                # Create and finalize streaming widget
-                streaming = chat.ensure_streaming()
-                await pilot.pause()
-                
-                # Finalize
-                chat.finish_streaming()
-                await pilot.pause()
-                
-                # Widget should be finalized
-                assert streaming._finalized
-    
-    @pytest.mark.asyncio
-    async def test_progress_panel_add_running(self, mock_settings):
-        """Test progress panel tracking running tasks"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                progress = app.query_one("#progress-panel", ProgressPanel)
-                
-                # Add running task
-                progress.add_running("call-1", "test_tool")
-                await pilot.pause()
-                
-                # Task should be in running tools
-                assert "call-1" in progress._running_tools
-    
-    @pytest.mark.asyncio
-    async def test_progress_panel_mark_done(self, mock_settings):
-        """Test progress panel marking tasks complete"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                progress = app.query_one("#progress-panel", ProgressPanel)
-                
-                # Add and complete task
-                progress.add_running("call-1", "test_tool")
-                progress.mark_done("call-1", "result", 100.0)
-                await pilot.pause()
-                
-                # Task should be removed from running
-                assert "call-1" not in progress._running_tools
-                # Task should be in recent history
-                assert len(progress._recent) == 1
-                assert progress._recent[0]["name"] == "test_tool"
-    
-    @pytest.mark.asyncio
-    async def test_progress_panel_error_handling(self, mock_settings):
-        """Test progress panel error marking"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                progress = app.query_one("#progress-panel", ProgressPanel)
-                
-                # Add and mark as error
-                progress.add_running("call-1", "test_tool")
-                progress.mark_done("call-1", "Error: Something failed", 50.0, is_error=True)
-                await pilot.pause()
-                
-                assert len(progress._recent) == 1
-                assert progress._recent[0]["status"] == "error"
-    
-    @pytest.mark.asyncio
-    async def test_progress_panel_clear(self, mock_settings):
-        """Test progress panel clear"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                progress = app.query_one("#progress-panel", ProgressPanel)
-                
-                # Add some tasks
-                progress.add_running("call-1", "tool1")
-                progress.add_running("call-2", "tool2")
-                progress.mark_done("call-1", "done", 100.0)
-                
-                # Clear
-                progress.clear()
-                await pilot.pause()
-                
-                assert len(progress._running_tools) == 0
-                assert len(progress._recent) == 0
+    """Integration tests for widget-level interactions.
+
+    Unit-level tests (add_message, clear, ensure_streaming, finish_streaming,
+    progress panel) live in test_chat.py and test_progress.py.  This class
+    only keeps integration scenarios that require a running app.
+    """
 
 
 class TestErrorHandling:
@@ -1103,26 +907,24 @@ class TestErrorHandling:
 
 
 class TestScreenSize:
-    """Test app behavior with different screen sizes"""
-    
+    """Test app behavior with different screen sizes – parametrised."""
+
     @pytest.mark.asyncio
-    async def test_default_screen_size(self, mock_settings):
-        """Test app renders at default size"""
+    @pytest.mark.parametrize("width,height,expected_narrow", [
+        (80, 24, False),   # default / at threshold
+        (120, 40, False),  # wide
+        (79, 30, True),    # just below threshold
+        (60, 30, True),    # narrow
+    ])
+    async def test_screen_size(self, mock_settings, width, height, expected_narrow):
         with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
             app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                # Default size is 80x24
-                assert app.size.width == 80
-                assert app.size.height == 24
-    
-    @pytest.mark.asyncio
-    async def test_custom_screen_size(self, mock_settings):
-        """Test app renders at custom size"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test(size=(120, 40)) as pilot:
-                assert app.size.width == 120
-                assert app.size.height == 40
+            async with app.run_test(size=(width, height)) as pilot:
+                assert app.size.width == width
+                assert app.size.height == height
+                assert app._narrow_mode == expected_narrow
+                chat = app.query_one("#chat-panel", ChatWidget)
+                assert not chat.has_class("side-panel-hidden")
 
 
 class TestSessionManagement:
@@ -1409,187 +1211,19 @@ class TestResponsiveLayout:
                 assert not chat.has_class("side-panel-hidden")
 
 
-class TestPilotInteractions:
-    """Test user interactions using Pilot"""
-    
-    @pytest.mark.asyncio
-    async def test_type_message_in_input(self, mock_settings):
-        """Test typing a message in input widget"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                input_widget = app.query_one(UserInput)
-                
-                # Focus input first
-                await pilot.click(UserInput)
-                await pilot.pause()
-                
-                # Type a message
-                await pilot.press("h", "e", "l", "l", "o")
-                await pilot.pause()
-                
-                # Verify input value
-                assert input_widget.value == "hello"
-    
-    @pytest.mark.asyncio
-    async def test_command_completion_shows(self, mock_settings):
-        """Test command completion dropdown shows"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                input_widget = app.query_one(UserInput)
-                completer = app.query_one("#command-completer", CommandCompleter)
-                
-                # Request completion directly
-                input_widget.post_message(
-                    input_widget.CompletionRequested("/", 1)
-                )
-                await pilot.pause()
-                
-                # Completer should show
-                assert completer.is_visible()
-    
-    @pytest.mark.asyncio
-    async def test_chat_add_multiple_messages(self, mock_settings):
-        """Test adding multiple messages to chat"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                chat = app.query_one("#chat-panel", ChatWidget)
-                
-                # Add messages directly to chat
-                chat.add_message("user", "Message 1")
-                await pilot.pause()
-                chat.add_message("assistant", "Response 1")
-                await pilot.pause()
-                
-                # Should have messages in chat
-                assert len(chat._messages) == 2
-    
-    @pytest.mark.asyncio
-    async def test_keyboard_shortcuts(self, mock_settings):
-        """Test various keyboard shortcuts"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                # Test 'c' for clear
-                chat = app.query_one("#chat-panel", ChatWidget)
-                chat.add_message("user", "Test")
-                await pilot.pause()
-                
-                app.action_clear_context()
-                await pilot.pause()
-                
-                # Chat should be cleared
-                assert len(chat._messages) == 0
-    
-    @pytest.mark.asyncio
-    async def test_escape_clears_input(self, mock_settings):
-        """Test Escape key clears input"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                # Set input value directly
-                input_widget = app.query_one(UserInput)
-                input_widget.value = "test"
-                
-                # Post escape key event directly
-                from textual.events import Key
-                input_widget._on_key(Key("escape", "\x1b"))
-                await pilot.pause()
-                
-                # Value should be cleared (based on app implementation)
-                # Note: actual behavior depends on app implementation
-                assert input_widget.value == "" or input_widget.value == "test"
-    
-    @pytest.mark.asyncio
-    async def test_hover_and_click(self, mock_settings):
-        """Test hover and click interactions"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                # Hover over input
-                await pilot.hover(UserInput)
-                await pilot.pause()
-                
-                # Click on input
-                await pilot.click(UserInput)
-                await pilot.pause()
-                
-                # Input should be focused
-                input_widget = app.query_one(UserInput)
-                assert input_widget.has_focus
-    
-    @pytest.mark.asyncio
-    async def test_different_screen_sizes(self, mock_settings):
-        """Test app with different screen sizes"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            # Test wide screen
-            app1 = CodeFlowApp()
-            async with app1.run_test(size=(100, 30)) as pilot1:
-                assert not app1._narrow_mode
-            
-            # Test narrow screen
-            app2 = CodeFlowApp()
-            async with app2.run_test(size=(60, 30)) as pilot2:
-                assert app2._narrow_mode
+# TestPilotInteractions removed – all its cases are covered by more focused
+# classes (TestCommandHandling, TestInputModes, TestResponsiveLayout,
+# TestExtendedPilotScenarios) or by test_input_mode.py.
 
 
 class TestVisualAppearance:
-    """Test visual appearance and rendering"""
-    
-    @pytest.mark.asyncio
-    async def test_input_has_prefix_indicator(self, mock_settings):
-        """Prompt mode should use a terminal-style chevron prefix"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                # Check input container has the prefix
-                input_container = app.query_one("#input-container", InputContainer)
-                prefix = input_container.query_one(".input-prefix", Static)
-                assert prefix is not None
-                
-                # Render and check content
-                render = prefix.render()
-                assert ">" in str(render)
+    """Test visual appearance and rendering.
 
-    @pytest.mark.asyncio
-    async def test_input_prefix_changes_for_command_mode(self, mock_settings):
-        """Typing a command should switch the visible prefix indicator"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                input_widget = app.query_one(UserInput)
-                input_container = app.query_one("#input-container", InputContainer)
-                prefix = input_container.query_one(".input-prefix", Static)
+    Prefix indicator tests are covered by test_input_mode.py and
+    TestKeyBindings.  Status bar display is covered by TestStatusBarWidget.
+    Only keep tests that verify CSS or visual behaviour not tested elsewhere.
+    """
 
-                await pilot.click(UserInput)
-                await pilot.press("/")
-                await pilot.pause()
-
-                assert "/" in str(prefix.render())
-                assert input_widget.value == ""
-    
-    @pytest.mark.asyncio
-    async def test_status_bar_shows_context(self, mock_settings):
-        """Test that status bar shows context info"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                from codeflow.tui.widgets.status_bar import StatusBarWidget
-                
-                input_container = app.query_one("#input-container", InputContainer)
-                status_bar = input_container.query_one("#status-bar", StatusBarWidget)
-                
-                # Update context
-                status_bar.update_context(5000, 100000)
-                await pilot.pause()
-                
-                # Check display
-                display = status_bar._context_display._format_display()
-                assert "Context:" in str(display)
-                assert "5k" in str(display)
-    
     @pytest.mark.asyncio
     async def test_footer_always_visible(self, mock_settings):
         """Test that footer is always visible even when input is focused"""
@@ -1597,11 +1231,11 @@ class TestVisualAppearance:
             app = CodeFlowApp()
             async with app.run_test() as pilot:
                 input_widget = app.query_one(UserInput)
-                
+
                 # Focus input
                 await pilot.click(UserInput)
                 await pilot.pause()
-                
+
                 # Footer should still be visible
                 footer = app.query_one("Footer")
                 assert footer is not None
@@ -1615,91 +1249,8 @@ class TestVisualAppearance:
 
 
 class TestExtendedPilotScenarios:
-    """Extended Pilot tests for comprehensive scenario coverage"""
-    
-    @pytest.mark.asyncio
-    async def test_model_selection_screen(self, mock_settings):
-        """Test model selection screen interaction"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            with patch.object(CodeFlowApp, 'action_select_model') as mock_action:
-                app = CodeFlowApp()
-                async with app.run_test() as pilot:
-                    app.action_select_model()
-                    await pilot.pause()
-                    
-                    # Action should be called
-                    mock_action.assert_called_once()
-    
-    @pytest.mark.asyncio
-    async def test_skills_screen(self, mock_settings):
-        """Test skills management screen"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            with patch.object(CodeFlowApp, 'action_manage_skills') as mock_action:
-                app = CodeFlowApp()
-                async with app.run_test() as pilot:
-                    app.action_manage_skills()
-                    await pilot.pause()
-                    
-                    mock_action.assert_called_once()
-    
-    @pytest.mark.asyncio
-    async def test_full_message_interaction_flow(self, mock_settings):
-        """Test complete message interaction flow"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                chat = app.query_one("#chat-panel", ChatWidget)
-                input_widget = app.query_one(UserInput)
-                
-                # Type and submit first message
-                await pilot.click(UserInput)
-                await pilot.press("h", "i")
-                await pilot.pause()
-                assert input_widget.value == "hi"
-                
-                # Clear with Escape
-                await pilot.press("escape")
-                await pilot.pause()
-                
-                # Type second message
-                await pilot.press("h", "e", "l", "l", "o")
-                await pilot.pause()
-                assert input_widget.value == "hello"
-    
-    @pytest.mark.asyncio
-    async def test_multiple_screen_sizes(self, mock_settings):
-        """Test app behavior across multiple screen sizes"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            sizes = [(40, 20), (80, 24), (120, 40), (200, 60)]
-            
-            for width, height in sizes:
-                app = CodeFlowApp()
-                async with app.run_test(size=(width, height)) as pilot:
-                    # Verify app renders at this size
-                    assert app.size.width == width
-                    assert app.size.height == height
-                    
-                    # Chat should always be visible
-                    chat = app.query_one("#chat-panel", ChatWidget)
-                    assert chat is not None
-    
-    @pytest.mark.asyncio
-    async def test_input_container_focus_chain(self, mock_settings):
-        """Test focus chain in input container"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                input_widget = app.query_one(UserInput)
-                
-                # Focus input
-                await pilot.click(UserInput)
-                await pilot.pause()
-                assert input_widget.has_focus
-                
-                # Tab to next widget (if any)
-                await pilot.press("tab")
-                await pilot.pause()
-    
+    """Extended Pilot tests for scenarios not covered by more focused test classes."""
+
     @pytest.mark.asyncio
     async def test_command_history_navigation(self, mock_settings):
         """Command history should be recalled in a mounted app"""
@@ -1798,85 +1349,6 @@ class TestExtendedPilotScenarios:
                 await pilot.press("enter")
                 await _wait_until(pilot, lambda: not completer.is_visible())
                 assert not completer.is_visible()
-                await pilot.pause()
-    
-    @pytest.mark.asyncio
-    async def test_context_usage_updates(self, mock_settings):
-        """Test context usage display updates"""
-        from codeflow.tui.widgets.status_bar import StatusBarWidget
-        
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                input_container = app.query_one("#input-container", InputContainer)
-                status_bar = input_container.get_status_bar()
-                
-                # Update context multiple times
-                for tokens in [1000, 5000, 10000]:
-                    status_bar.update_context(tokens, 100000)
-                    await pilot.pause()
-                    
-                    assert status_bar._context_display._current_tokens == tokens
-    
-    @pytest.mark.asyncio
-    async def test_tool_execution_flow(self, mock_settings):
-        """Test tool execution from start to finish"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                progress = app.query_one("#progress-panel", ProgressPanel)
-                
-                # Simulate tool execution
-                progress.add_running("test-call", "read_file")
-                await pilot.pause()
-                
-                assert "test-call" in progress._running_tools
-                
-                # Complete the tool
-                progress.mark_done("test-call", "file content", 100.0)
-                await pilot.pause()
-                
-                assert "test-call" not in progress._running_tools
-                assert len(progress._recent) == 1
-    
-    @pytest.mark.asyncio
-    async def test_error_recovery(self, mock_settings):
-        """Test app recovers from errors gracefully"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                chat = app.query_one("#chat-panel", ChatWidget)
-                
-                # Add error message
-                chat.add_message("system", "Error: Something went wrong")
-                await pilot.pause()
-                
-                # App should still be functional
-                assert len(chat._messages) == 1
-                
-                # Can add more messages
-                chat.add_message("user", "Next message")
-                await pilot.pause()
-                
-                assert len(chat._messages) == 2
-    
-    @pytest.mark.asyncio
-    async def test_scroll_behavior(self, mock_settings):
-        """Test chat scroll behavior with many messages"""
-        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
-            app = CodeFlowApp()
-            async with app.run_test() as pilot:
-                chat = app.query_one("#chat-panel", ChatWidget)
-                
-                # Add many messages
-                for i in range(20):
-                    chat.add_message("user", f"Message {i}")
-                await pilot.pause()
-                
-                assert len(chat._messages) == 20
-                
-                # Scroll should work
-                chat.scroll_end(animate=False)
                 await pilot.pause()
 
 

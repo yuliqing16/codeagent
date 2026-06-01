@@ -113,8 +113,17 @@ async def test_bg_manager_stop_terminates_child_process_group():
     try:
         await mgr.stop(task_id)
 
-        with pytest.raises(ProcessLookupError):
-            os.kill(child_pid, 0)
+        # Give the OS a moment to fully reap the child process;
+        # stop() waits for the asyncio Process but the kernel may
+        # still be cleaning up the PID.
+        for _ in range(20):
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            await asyncio.sleep(0.05)
+        else:
+            pytest.fail("Child process still alive after stop()")
     finally:
         try:
             os.kill(child_pid, signal.SIGKILL)

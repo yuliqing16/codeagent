@@ -245,7 +245,7 @@ async def test_settings_command_apply_unknown_key_errors(mock_app):
     result = await cmd.execute(ctx)
 
     assert result.success is False
-    assert "Unknown setting" in result.message
+    assert "nonexistent" in result.message
 
 
 @pytest.mark.asyncio

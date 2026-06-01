@@ -58,7 +58,7 @@ async def test_verify_discovers_pytest_command(tmp_path: Path, monkeypatch):
     tool = VerifyTool(workspace_root=tmp_path)
     result = await tool.execute(timeout=30000)
 
-    assert "Command: python -m pytest tests/ -q" in result
+    assert "Command: python -m pytest tests/ -q" in result or f"Command: {sys.executable} -m pytest tests/ -q" in result
     assert "Verification: passed" in result
     assert calls
     assert calls[0][0] == f"{sys.executable} -m pytest tests/ -q"

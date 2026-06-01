@@ -187,11 +187,10 @@ async def test_responses_complete_uses_responses_endpoint(httpx_mock):
 
 
 @pytest.mark.asyncio
-async def test_responses_stream_parses_text_and_function_call_events(httpx_mock):
-    httpx_mock.add_response(
-        method="POST",
-        url="https://api.test.com/v1/responses",
-        text="\n\n".join([
+@pytest.mark.parametrize("sse_events,expected_args", [
+    # Case 1: delta-based function call arguments
+    (
+        [
             'data: {"type":"response.output_text.delta","delta":"Hi"}',
             (
                 'data: {"type":"response.output_item.added","output_index":0,'
@@ -211,68 +210,12 @@ async def test_responses_stream_parses_text_and_function_call_events(httpx_mock)
                 '{"input_tokens":12,"output_tokens":7}}}'
             ),
             "data: [DONE]",
-        ]),
-        headers={"content-type": "text/event-stream"},
-    )
-
-    client = OpenAIClient(
-        base_url="https://api.test.com/v1",
-        api_key="test-key",
-        endpoints=[
-            ModelEndpointSettings(
-                id="openai",
-                base_url="https://api.test.com/v1",
-                api_key="test-key",
-                protocol="responses",
-            )
         ],
-        current_endpoint="openai",
-    )
-    client.current_model = "openai/gpt-5"
-
-    chunks = [
-        chunk
-        async for chunk in client.stream(
-            messages=[{"role": "user", "content": "Hi"}],
-            tools=[
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "Read",
-                        "description": "Read a file",
-                        "parameters": {"type": "object"},
-                    },
-                }
-            ],
-        )
-    ]
-
-    assert chunks[0].content == "Hi"
-    tool_fragments = [chunk.tool_call for chunk in chunks if chunk.tool_call]
-    assert tool_fragments[0]["id"] == "call_1"
-    assert tool_fragments[0]["name"] == "Read"
-    assert "".join(fragment["arguments"] for fragment in tool_fragments) == '{"file_path": "demo.py"}'
-    assert any(chunk.usage and chunk.usage.input_tokens == 12 for chunk in chunks)
-    sent = httpx_mock.get_requests()[0]
-    body = json.loads(sent.read())
-    assert body["model"] == "gpt-5"
-    assert body["tools"] == [
-        {
-            "type": "function",
-            "name": "Read",
-            "description": "Read a file",
-            "parameters": {"type": "object"},
-        }
-    ]
-    await client.close()
-
-
-@pytest.mark.asyncio
-async def test_responses_stream_uses_done_event_function_arguments(httpx_mock):
-    httpx_mock.add_response(
-        method="POST",
-        url="https://api.test.com/v1/responses",
-        text="\n\n".join([
+        '{"file_path": "demo.py"}',
+    ),
+    # Case 2: output_item.done event provides full arguments
+    (
+        [
             (
                 'data: {"type":"response.output_item.added","output_index":0,'
                 '"item":{"id":"fc_1","type":"function_call","call_id":"call_1",'
@@ -288,55 +231,12 @@ async def test_responses_stream_uses_done_event_function_arguments(httpx_mock):
                 '{"input_tokens":12,"output_tokens":7}}}'
             ),
             "data: [DONE]",
-        ]),
-        headers={"content-type": "text/event-stream"},
-    )
-
-    client = OpenAIClient(
-        base_url="https://api.test.com/v1",
-        api_key="test-key",
-        endpoints=[
-            ModelEndpointSettings(
-                id="openai",
-                base_url="https://api.test.com/v1",
-                api_key="test-key",
-                protocol="responses",
-            )
         ],
-        current_endpoint="openai",
-    )
-    client.current_model = "openai/gpt-5"
-
-    chunks = [
-        chunk
-        async for chunk in client.stream(
-            messages=[{"role": "user", "content": "Hi"}],
-            tools=[
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "Read",
-                        "description": "Read a file",
-                        "parameters": {"type": "object"},
-                    },
-                }
-            ],
-        )
-    ]
-
-    tool_fragments = [chunk.tool_call for chunk in chunks if chunk.tool_call]
-    assert tool_fragments[-1]["id"] == "call_1"
-    assert tool_fragments[-1]["name"] == "Read"
-    assert "".join(fragment["arguments"] for fragment in tool_fragments) == '{"file_path": "demo.py"}'
-    await client.close()
-
-
-@pytest.mark.asyncio
-async def test_responses_stream_uses_function_arguments_done_event(httpx_mock):
-    httpx_mock.add_response(
-        method="POST",
-        url="https://api.test.com/v1/responses",
-        text="\n\n".join([
+        '{"file_path": "demo.py"}',
+    ),
+    # Case 3: function_call_arguments.done event
+    (
+        [
             (
                 'data: {"type":"response.output_item.added","output_index":0,'
                 '"item":{"id":"fc_1","type":"function_call","call_id":"call_1",'
@@ -347,7 +247,16 @@ async def test_responses_stream_uses_function_arguments_done_event(httpx_mock):
                 '"output_index":0,"item_id":"fc_1","arguments":"{\\"file_path\\": \\"demo.py\\"}"}'
             ),
             "data: [DONE]",
-        ]),
+        ],
+        '{"file_path": "demo.py"}',
+    ),
+])
+async def test_responses_stream_parses_function_call_variants(httpx_mock, sse_events, expected_args):
+    """Responses stream should parse function calls from delta, done, and arguments.done events."""
+    httpx_mock.add_response(
+        method="POST",
+        url="https://api.test.com/v1/responses",
+        text="\n\n".join(sse_events),
         headers={"content-type": "text/event-stream"},
     )
 
@@ -384,7 +293,7 @@ async def test_responses_stream_uses_function_arguments_done_event(httpx_mock):
     ]
 
     tool_fragments = [chunk.tool_call for chunk in chunks if chunk.tool_call]
-    assert "".join(fragment["arguments"] for fragment in tool_fragments) == '{"file_path": "demo.py"}'
+    assert "".join(fragment["arguments"] for fragment in tool_fragments) == expected_args
     await client.close()
 
 
