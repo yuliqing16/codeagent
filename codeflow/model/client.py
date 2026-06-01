@@ -678,7 +678,8 @@ class OpenAIClient:
             url = f"{base_url}/v1/chat/completions"
 
         headers = self._auth_headers(endpoint.api_key)
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as cli:
+        from codeflow.config.ssl_config import get_httpx_verify
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), verify=get_httpx_verify()) as cli:
             resp = await cli.post(url, json=payload, headers=headers)
             resp.raise_for_status()
 

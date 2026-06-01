@@ -256,6 +256,10 @@ class Agent:
             if timed_out:
                 if full_content:
                     self.context.add_message("assistant", full_content)
+                yield StreamChunk(
+                    content="\n[Stream timed out — partial response received. You can continue the conversation to pick up where it left off.]",
+                    finish_reason="timeout",
+                )
                 return
 
             if is_tool_turn:
@@ -321,7 +325,7 @@ class Agent:
                         "</system-reminder>"
                     )
                     last_msg = self.context.conversation_layer.messages[-1]
-                    last_msg.content += "\n" + nudge_text
+                    last_msg.content = (last_msg.content or "") + "\n" + nudge_text
 
                 # Auto-prune after tool execution if context is getting full
                 if self._auto_compress and self.context.should_warn_compression():

@@ -149,9 +149,9 @@ Output format:
         # scripts, etc.
         # allowed_extra_paths is still supported for skill integration
         # but is no longer required for basic external path access.
-        if not path.exists():
+        if not resolved.exists():
             return None, f"Error: Working directory not found: {workdir}"
-        if not path.is_dir():
+        if not resolved.is_dir():
             return None, f"Error: Working directory is not a directory: {workdir}"
         return resolved, None
 
