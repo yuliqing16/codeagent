@@ -99,6 +99,11 @@ Output format:
         # Used by the skill system so that skill-local scripts can be
         # executed from their own directory.
         self.allowed_extra_paths: list[Path] = []
+        # When set, Bash commands without an explicit workdir will run
+        # from this directory instead of the process cwd.  Used by the
+        # skill system so that skill-local scripts (e.g. "python one.py")
+        # resolve relative to the skill directory automatically.
+        self.default_workdir: Optional[Path] = None
 
     def _is_blocked(self, command: str) -> bool:
         normalized = re.sub(r"\s+", " ", command.strip().lower())
@@ -164,6 +169,11 @@ Output format:
         **kwargs,
     ) -> str:
         del description
+
+        # Fall back to skill-local workdir so relative script paths
+        # (e.g. "python one.py") resolve inside the skill directory.
+        if workdir is None and self.default_workdir is not None:
+            workdir = str(self.default_workdir)
 
         run_in_background = kwargs.pop("run_in_background", False)
 

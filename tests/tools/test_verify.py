@@ -73,3 +73,34 @@ async def test_verify_allows_running_in_any_existing_workdir(tmp_path: Path):
     result = await tool.execute(command="true", workdir=str(outside))
 
     assert "Verification: passed" in result
+
+
+@pytest.mark.asyncio
+async def test_verify_default_workdir(tmp_path: Path):
+    """default_workdir is used when no explicit workdir is provided."""
+    skill_dir = tmp_path / "skill"
+    skill_dir.mkdir()
+    tool = VerifyTool(workspace_root=tmp_path)
+    tool.default_workdir = skill_dir
+
+    result = await tool.execute(command="pwd", timeout=30000)
+
+    assert "Verification: passed" in result
+    assert str(skill_dir) in result
+
+
+@pytest.mark.asyncio
+async def test_verify_explicit_workdir_overrides_default(tmp_path: Path):
+    """Explicit workdir takes precedence over default_workdir."""
+    skill_dir = tmp_path / "skill"
+    explicit_dir = tmp_path / "explicit"
+    skill_dir.mkdir()
+    explicit_dir.mkdir()
+
+    tool = VerifyTool(workspace_root=tmp_path)
+    tool.default_workdir = skill_dir
+
+    result = await tool.execute(command="pwd", workdir=str(explicit_dir), timeout=30000)
+
+    assert str(explicit_dir) in result
+    assert str(skill_dir) not in result

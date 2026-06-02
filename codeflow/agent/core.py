@@ -748,6 +748,7 @@ class Agent:
         # Ensure the skill's directory is accessible as a workdir for
         # Bash / Verify so that skill-local scripts can be executed.
         self._register_skill_path(skill)
+        skill_dir = skill.path.resolve()
 
         if skill.config.as_subagent:
             system = await self.initialize_subagent_system()
@@ -759,6 +760,15 @@ class Agent:
                 max_turns=skill.config.max_turns,
                 timeout=skill.config.timeout,
             )
+            # Make Bash / Verify inside the subagent run from the skill
+            # directory by default, so relative script references in the
+            # skill prompt (e.g. "python one.py") resolve correctly.
+            thread = system._registry._slots.get(handle.task_id)
+            if thread is not None:
+                for tool_name in ("Bash", "Verify"):
+                    tool = thread.tool_registry.get(tool_name)
+                    if tool is not None and hasattr(tool, "default_workdir"):
+                        tool.default_workdir = skill_dir
             result = await system.wait_completion(handle.task_id, timeout=skill.config.timeout)
             return result.content if result.success else f"Error: {result.error}"
         else:
@@ -770,6 +780,13 @@ class Agent:
                 skill.get_system_prompt(input=input_text),
                 tag=f"skill:{skill_name}",
             )
+            # Set Bash / Verify default workdir so the main agent also
+            # resolves skill-local script paths relative to the skill
+            # directory while this overlay is active.
+            for tool_name in ("Bash", "Verify"):
+                tool = self.tools.get(tool_name)
+                if tool is not None and hasattr(tool, "default_workdir"):
+                    tool.default_workdir = skill_dir
             return "Skill prompt injected into context"
     
     def list_skills(self) -> list[str]:

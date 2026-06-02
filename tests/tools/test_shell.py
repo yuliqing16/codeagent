@@ -142,3 +142,34 @@ async def test_shell_background_without_manager_returns_error():
     tool = ShellExecTool(blocked_commands=[])
     result = await tool.execute(command="echo fail", run_in_background=True)
     assert "error" in result.lower()
+
+
+@pytest.mark.asyncio
+async def test_shell_default_workdir(tmp_path: Path):
+    """When no explicit workdir is given, default_workdir should be used."""
+    skill_dir = tmp_path / "my_skill"
+    skill_dir.mkdir()
+
+    tool = ShellExecTool(timeout_ms=1000, blocked_commands=[], workspace_root=str(tmp_path))
+    # Before setting default_workdir, pwd should be the process cwd
+    result_before = await tool.execute(command="pwd")
+
+    # After setting default_workdir, pwd should be the skill directory
+    tool.default_workdir = skill_dir
+    result_after = await tool.execute(command="pwd")
+    assert str(skill_dir) in result_after
+
+
+@pytest.mark.asyncio
+async def test_shell_explicit_workdir_overrides_default(tmp_path: Path):
+    """Explicit workdir parameter must take precedence over default_workdir."""
+    skill_dir = tmp_path / "skill"
+    explicit_dir = tmp_path / "explicit"
+    skill_dir.mkdir()
+    explicit_dir.mkdir()
+
+    tool = ShellExecTool(timeout_ms=1000, blocked_commands=[], workspace_root=str(tmp_path))
+    tool.default_workdir = skill_dir
+    result = await tool.execute(command="pwd", workdir=str(explicit_dir))
+    assert str(explicit_dir) in result
+    assert str(skill_dir) not in result

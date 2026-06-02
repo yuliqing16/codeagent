@@ -61,6 +61,11 @@ class VerifyTool(BaseTool):
         # Extra directories allowed as workdir in addition to workspace root
         # (mirrors BashTool.allowed_extra_paths for skill support).
         self.allowed_extra_paths: list[Path] = []
+        # When set, Verify commands without an explicit workdir will run
+        # from this directory instead of the workspace root.  Used by the
+        # skill system so that skill-local scripts resolve relative to the
+        # skill directory automatically.
+        self.default_workdir: Optional[Path] = None
 
     async def execute(
         self,
@@ -68,6 +73,10 @@ class VerifyTool(BaseTool):
         workdir: Optional[str] = None,
         timeout: Optional[float] = None,
     ) -> str:
+        # Fall back to skill-local workdir so relative script paths
+        # resolve inside the skill directory.
+        if workdir is None and self.default_workdir is not None:
+            workdir = str(self.default_workdir)
         resolved_workdir, error = self._resolve_workdir(workdir)
         if error:
             return error
