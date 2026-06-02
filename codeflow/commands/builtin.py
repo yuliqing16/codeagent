@@ -2,6 +2,7 @@
 
 import sys
 import platform
+import types
 from datetime import datetime
 from pathlib import Path
 
@@ -1280,6 +1281,13 @@ class SettingsCommand(BaseCommand):
 
                 field_type = field_info.annotation
                 origin = getattr(field_type, "__origin__", None)
+
+                # Unwrap Optional/Union (e.g. int | None -> int)
+                if isinstance(field_type, types.UnionType):
+                    non_none = [t for t in field_type.__args__ if t is not type(None)]
+                    if len(non_none) == 1:
+                        field_type = non_none[0]
+                        origin = getattr(field_type, "__origin__", None)
 
                 # Parse value
                 if field_type is bool:

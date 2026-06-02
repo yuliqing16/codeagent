@@ -70,7 +70,7 @@ def test_setting_field_widget_id():
 
 def test_get_set_nested():
     settings = Settings()
-    assert _get_nested(settings, ("agent", "max_context_tokens")) == 100000
+    assert _get_nested(settings, ("agent", "max_context_tokens")) is None
     _set_nested(settings, ("agent", "max_context_tokens"), 50000)
     assert _get_nested(settings, ("agent", "max_context_tokens")) == 50000
 
@@ -84,7 +84,7 @@ def test_get_default():
     from codeflow.config.settings import AgentSettings
 
     default = _get_default(AgentSettings, "max_context_tokens")
-    assert default == 100000
+    assert default is None
 
     default_bool = _get_default(AgentSettings, "auto_compress")
     assert default_bool is True

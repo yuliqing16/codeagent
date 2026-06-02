@@ -182,7 +182,7 @@ MODEL_CONTEXT_LIMITS = {
 }
 
 
-def get_model_context_limit(model_id: str, default: int = 100000) -> int:
+def get_model_context_limit(model_id: str, default: int = 200000) -> int:
     """Get context window limit for a specific model
     
     Args:
@@ -426,7 +426,7 @@ class ModelSettings(BaseModel):
 
 
 class AgentSettings(BaseModel):
-    max_context_tokens: int = 100000
+    max_context_tokens: int | None = None
     auto_compress: bool = True
     require_tool_confirm: bool = False
     # Context compression settings (OpenCode/Claude Code style)
@@ -504,16 +504,19 @@ class Settings(BaseModel):
     def get_max_context_tokens(self) -> int:
         """Get max context tokens for current model
         
-        Returns model-specific limit from MODEL_CONTEXT_LIMITS if available,
-        otherwise falls back to agent.max_context_tokens
+        Priority:
+        1. agent.max_context_tokens (explicit config file setting)
+        2. Model-specific limit from MODEL_CONTEXT_LIMITS
+        3. Default 200000
         """
+        # 1. Config file takes precedence
+        if self.agent.max_context_tokens is not None:
+            return self.agent.max_context_tokens
+        # 2. Try model matching
         if self.model.current_model:
-            model_limit = get_model_context_limit(
-                self.model.current_model, 
-                default=self.agent.max_context_tokens
-            )
-            return model_limit
-        return self.agent.max_context_tokens
+            return get_model_context_limit(self.model.current_model)
+        # 3. Fallback default
+        return 200000
 
 
 DEFAULT_CONFIG = """# CodeFlow Configuration
@@ -541,9 +544,9 @@ model:
   #   max_tokens: 8192
 
 agent:
-  # Fallback max context tokens when model is not in built-in mapping
-  # Most mainstream models have auto-detected limits from MODEL_CONTEXT_LIMITS
-  max_context_tokens: 100000
+  # Max context tokens override. When unset, uses model-specific limit
+  # from built-in mapping, or 200000 as final fallback.
+  # max_context_tokens: 200000
   auto_compress: true
   require_tool_confirm: false
 

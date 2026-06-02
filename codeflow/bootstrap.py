@@ -88,7 +88,7 @@ def _context_max_tokens(settings: Settings) -> int:
         value = get_max_context_tokens()
         if isinstance(value, int):
             return value
-    return int(_number(getattr(settings.agent, "max_context_tokens", None), 100000))
+    return int(_number(getattr(settings.agent, "max_context_tokens", None), 200000))
 
 
 def _configure_context(context: ContextManager, settings: Settings) -> ContextManager:
