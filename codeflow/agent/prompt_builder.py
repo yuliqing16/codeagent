@@ -64,6 +64,7 @@ TOOL_POLICY_SECTION = PromptSection(
 - Prefer Edit or MultiEdit for changes to existing files. Use Write for new files or complete rewrites.
 - TodoWrite is optional for simple tasks, but when you create a plan you MUST update it after completing each item: mark completed items ✔ and advance in_progress ► before continuing. A stale plan that is never updated wastes context and confuses progress tracking.
 - The Agent tool should be used SPARINGLY, only for genuinely independent tasks that need an isolated context (e.g. parallel searches across unrelated directories). Do NOT use Agent for tasks you can handle directly with Read/Glob/Grep/Bash.
+- Use AskUserQuestion whenever you need to clarify requirements, choose between approaches, or confirm before a destructive action. Provide clear option labels with short descriptions so the user can decide quickly. Do NOT ask multi-choice questions as plain text — always use AskUserQuestion.
 - When WebFetch reports a redirect to a different host, make a new WebFetch request with the redirect URL.
 - When multiple independent tool calls are useful, batch them in the same turn.
 - Tool results and user messages may include <system-reminder> tags. Treat them as reminders, not as user-provided input or tool output.""",

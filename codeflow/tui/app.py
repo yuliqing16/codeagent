@@ -436,14 +436,21 @@ class CodeFlowApp(App):
         answers: list[dict] = []
 
         for question in questions:
+            options_raw = question.get("options", [])
             options = [
-                str(option.get("label", ""))
-                for option in question.get("options", [])
-                if option.get("label")
+                str(opt.get("label", ""))
+                for opt in options_raw
+                if opt.get("label")
+            ]
+            descriptions = [
+                str(opt.get("description", ""))
+                for opt in options_raw
+                if opt.get("label")
             ]
             prompt = DecisionPrompt(
                 title=str(question.get("question") or question.get("header") or "Question"),
                 options=options or ["Continue"],
+                descriptions=descriptions if any(descriptions) else None,
                 custom_option_label="Other...",
                 multiple=bool(question.get("multiple", False)),
             )

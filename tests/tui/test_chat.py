@@ -306,6 +306,69 @@ def test_decision_selector_widget_tracks_multiple_selection():
     assert widget.selected_indices == {0, 1}
 
 
+def test_extract_decision_prompt_parses_option_descriptions():
+    """Options in 'label | description' format should populate descriptions."""
+    content = """```decision
+title: 选择框架
+option: React | 前端生态最丰富
+option: Vue | 上手快，中文文档好
+option: Svelte | 编译时框架，体积小
+option_input: 其他...
+```
+"""
+
+    prose, prompt = extract_decision_prompt(content)
+
+    assert prompt.title == "选择框架"
+    assert prompt.options == ["React", "Vue", "Svelte"]
+    assert prompt.descriptions == ["前端生态最丰富", "上手快，中文文档好", "编译时框架，体积小"]
+    assert prompt.get_description(0) == "前端生态最丰富"
+    assert prompt.get_description(1) == "上手快，中文文档好"
+    assert prompt.get_description(2) == "编译时框架，体积小"
+    assert prompt.get_description(99) == ""  # out of range
+
+
+def test_decision_prompt_without_descriptions_has_none():
+    """Options without '|' separator should leave descriptions as None."""
+    content = """```decision
+title: 选择
+option: A
+option: B
+```
+"""
+    _, prompt = extract_decision_prompt(content)
+    assert prompt.descriptions is None
+    assert prompt.get_description(0) == ""
+
+
+def test_decision_selector_widget_select_index_jumps_directly():
+    """select_index should jump directly to the given option."""
+    prompt = DecisionPrompt(title="Pick", options=["A", "B", "C", "D"])
+    widget = DecisionSelectorWidget(prompt)
+
+    assert widget.selected_index == 0
+    widget.select_index(2)
+    assert widget.selected_index == 2
+    assert widget.get_selected_option() == "C"
+
+    # Out of range should be ignored
+    widget.select_index(99)
+    assert widget.selected_index == 2
+
+
+def test_decision_selector_widget_supports_descriptions():
+    """Widget should expose descriptions via the prompt."""
+    prompt = DecisionPrompt(
+        title="Pick",
+        options=["Fast", "Safe"],
+        descriptions=["速度优先", "安全优先"],
+    )
+    widget = DecisionSelectorWidget(prompt)
+
+    assert widget.prompt.get_description(0) == "速度优先"
+    assert widget.prompt.get_description(1) == "安全优先"
+
+
 def test_plan_card_widget_stores_plan_markdown():
     widget = PlanCardWidget("# Title\n1. Step")
 

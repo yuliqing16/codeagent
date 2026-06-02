@@ -15,11 +15,20 @@ DECISION_BLOCK_RE = re.compile(r"```decision\s*\n(.*?)\n```", re.DOTALL)
 
 
 @dataclass(slots=True)
+class DecisionOption:
+    """A single option with label and optional description."""
+
+    label: str
+    description: str = ""
+
+
+@dataclass(slots=True)
 class DecisionPrompt:
     """Structured decision prompt rendered as a selector widget."""
 
     title: str
     options: list[str]
+    descriptions: list[str] | None = None
     custom_option_label: str | None = None
     multiple: bool = False
 
@@ -27,6 +36,12 @@ class DecisionPrompt:
         if self.custom_option_label:
             return [*self.options, self.custom_option_label]
         return list(self.options)
+
+    def get_description(self, index: int) -> str:
+        """Return the description for the option at *index* (empty string if none)."""
+        if self.descriptions and index < len(self.descriptions):
+            return self.descriptions[index]
+        return ""
 
 
 def _normalize_prose(content: str) -> str:
@@ -64,6 +79,7 @@ def extract_decision_prompt(content: str) -> tuple[str, DecisionPrompt | None]:
     block = matches[-1].group(1)
     title = ""
     options: list[str] = []
+    descriptions: list[str] = []
     custom_option_label: str | None = None
 
     for raw_line in block.splitlines():
@@ -75,7 +91,14 @@ def extract_decision_prompt(content: str) -> tuple[str, DecisionPrompt | None]:
         if key == "title":
             title = value
         elif key == "option":
-            options.append(value)
+            # Support "option: label | description" format
+            if " | " in value:
+                label, _, desc = value.partition(" | ")
+                options.append(label.strip())
+                descriptions.append(desc.strip())
+            else:
+                options.append(value)
+                descriptions.append("")
         elif key == "option_input":
             custom_option_label = value
 
@@ -85,6 +108,7 @@ def extract_decision_prompt(content: str) -> tuple[str, DecisionPrompt | None]:
         prompt = DecisionPrompt(
             title=title,
             options=options,
+            descriptions=descriptions if any(descriptions) else None,
             custom_option_label=custom_option_label,
         )
     return _normalize_prose(prose), prompt
@@ -238,13 +262,23 @@ class PlanCardWidget(Static):
 
 
 class DecisionSelectorWidget(Static):
-    """Selectable decision list with optional custom input."""
+    """Selectable decision list with optional custom input.
+
+    Supports:
+    - Up/Down arrow keys to navigate
+    - Left/Right arrow keys as alternative navigation
+    - Number keys (1-9) for direct selection
+    - Space to toggle multi-select
+    - Enter to confirm
+    - Escape to cancel / return to options from custom input
+    - Rich text rendering with visual highlight bar
+    """
 
     DEFAULT_CSS = """
     DecisionSelectorWidget {
         height: auto;
         margin: 0 0 1 0;
-        padding: 0 1;
+        padding: 1 2;
         background: #101823;
         border: round #56647a;
     }
@@ -254,9 +288,14 @@ class DecisionSelectorWidget(Static):
     }
 
     DecisionSelectorWidget .decision-title {
-        color: #d9e8fa;
+        color: #e0ecfa;
         text-style: bold;
-        margin-bottom: 0;
+        margin-bottom: 1;
+    }
+
+    DecisionSelectorWidget .decision-hint {
+        color: #5a6f88;
+        margin-bottom: 1;
     }
 
     DecisionSelectorWidget .decision-options {
@@ -264,9 +303,15 @@ class DecisionSelectorWidget(Static):
         margin-bottom: 0;
     }
 
+    DecisionSelectorWidget .decision-description {
+        color: #6b839e;
+        margin: 0 0 1 4;
+    }
+
     DecisionSelectorWidget Input {
         border: round #56647a;
         background: #0f1720;
+        margin-top: 1;
     }
     """
 
@@ -285,18 +330,35 @@ class DecisionSelectorWidget(Static):
         self.selected_index = 0
         self.selected_indices: set[int] = set()
         self._options_widget: Static | None = None
+        self._desc_widget: Static | None = None
         self._custom_input: Input | None = None
 
     def compose(self):
         yield Static(self.prompt.title, classes="decision-title")
+        if self.prompt.multiple:
+            yield Static(
+                "↑↓ navigate  space toggle  enter confirm",
+                classes="decision-hint",
+            )
+        else:
+            yield Static(
+                "↑↓ navigate  enter confirm  1-9 select",
+                classes="decision-hint",
+            )
         self._options_widget = Static("", classes="decision-options")
         yield self._options_widget
+        self._desc_widget = Static("", classes="decision-description")
+        yield self._desc_widget
         self._custom_input = Input(placeholder="Enter custom option...")
         self._custom_input.display = False
         yield self._custom_input
 
     def on_mount(self):
         self._refresh_options()
+
+    # ------------------------------------------------------------------
+    # Option helpers
+    # ------------------------------------------------------------------
 
     def all_options(self) -> list[str]:
         return self.prompt.all_options()
@@ -318,21 +380,64 @@ class DecisionSelectorWidget(Static):
         self.selected_index = (self.selected_index - 1) % len(self.all_options())
         self._refresh_options()
 
+    def select_index(self, index: int):
+        """Jump directly to *index* (0-based)."""
+        if 0 <= index < len(self.all_options()):
+            self.selected_index = index
+            self._refresh_options()
+
+    # ------------------------------------------------------------------
+    # Rendering
+    # ------------------------------------------------------------------
+
     def _refresh_options(self):
         if self._options_widget is None:
             return
-        if self.prompt.multiple:
-            lines = ["Up/Down to move, Space to select, Enter to confirm"]
-        else:
-            lines = ["Up/Down to select, Enter to confirm"]
-        for index, option in enumerate(self.all_options()):
-            prefix = "›" if index == self.selected_index else " "
+
+        text = Text()
+        options = self.all_options()
+        for index, option in enumerate(options):
+            is_selected = index == self.selected_index
+
+            # Indicator glyph
             if self.prompt.multiple:
-                marker = "x" if index in self.selected_indices else " "
-                lines.append(f"{prefix} [{marker}] {option}")
+                checked = index in self.selected_indices
+                indicator = "[bold cyan]▣[/]" if checked else "[dim]□[/]"
             else:
-                lines.append(f"{prefix} {option}")
-        self._options_widget.update("\n".join(lines))
+                indicator = "[bold cyan]●[/]" if is_selected else "[dim]○[/]"
+
+            # Number shortcut label (1-9, 0 for 10+)
+            num_label = str((index + 1) % 10)
+
+            if is_selected:
+                # Highlighted line
+                line = Text.from_markup(
+                    f"  {indicator}  [bold white on #1f3050] {option} [/]"
+                )
+            else:
+                line = Text.from_markup(
+                    f"  {indicator}  [dim]{num_label}[/] {option}"
+                )
+
+            text.append_text(line)
+            if index < len(options) - 1:
+                text.append("\n")
+
+        self._options_widget.update(text)
+
+        # Update description panel for selected option
+        if self._desc_widget is not None:
+            desc = self.prompt.get_description(self.selected_index)
+            if desc:
+                self._desc_widget.update(f"  {desc}")
+                self._desc_widget.display = True
+            else:
+                self._desc_widget.update("")
+                self._desc_widget.display = False
+
+    # ------------------------------------------------------------------
+    # Multi-select helpers
+    # ------------------------------------------------------------------
 
     def _toggle_selected(self):
         if self.is_custom_option_selected():
@@ -360,6 +465,10 @@ class DecisionSelectorWidget(Static):
         if answers:
             self.post_message(self.Submitted(answers))
 
+    # ------------------------------------------------------------------
+    # Custom input
+    # ------------------------------------------------------------------
+
     def _show_custom_input(self):
         if self._custom_input is None:
             return
@@ -367,18 +476,46 @@ class DecisionSelectorWidget(Static):
         self._custom_input.value = ""
         self._custom_input.focus()
 
+    # ------------------------------------------------------------------
+    # Key handling
+    # ------------------------------------------------------------------
+
     def on_key(self, event: Key):
-        if self._custom_input is not None and self._custom_input.display and self._custom_input.has_focus:
+        # When custom input is focused, only Escape returns to options
+        if (
+            self._custom_input is not None
+            and self._custom_input.display
+            and self._custom_input.has_focus
+        ):
+            if event.key == "escape":
+                self._custom_input.display = False
+                self.focus()
+                event.prevent_default()
             return
 
-        if event.key == "up":
+        if event.key in ("up", "left"):
             self.select_previous()
             event.prevent_default()
             return
 
-        if event.key == "down":
+        if event.key in ("down", "right"):
             self.select_next()
             event.prevent_default()
+            return
+
+        # Number key shortcuts (1-9 → index 0-8)
+        if event.character and event.character.isdigit():
+            idx = int(event.character) - 1
+            if idx < 0:
+                idx = 9  # '0' maps to 10th item (index 9)
+            if idx < len(self.all_options()):
+                self.select_index(idx)
+                if not self.prompt.multiple:
+                    if self.is_custom_option_selected():
+                        self._show_custom_input()
+                    else:
+                        self.post_message(self.Submitted(self.get_selected_option()))
+                event.prevent_default()
             return
 
         if event.key == "space" and self.prompt.multiple:
