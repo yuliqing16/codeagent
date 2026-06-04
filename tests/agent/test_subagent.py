@@ -12,11 +12,13 @@ from codeflow.agent.subagent.types import (
     SubAgentEvent,
 )
 from codeflow.agent.subagent.thread import SubAgentThread
+from codeflow.agent.subagent.manager import SubAgentSystem
 from codeflow.agent.subagent.role import BUILTIN_ROLES, AgentRoleLoader
 from codeflow.agent.context import ContextManager
 from codeflow.model.client import StreamChunk
 from codeflow.tools.registry import ToolRegistry
 from codeflow.agent.tool_execution import parse_tool_arguments
+from codeflow.tools.base import BaseTool
 
 
 # ---------------------------------------------------------------------------
@@ -136,8 +138,6 @@ async def test_subagent_thread_cancel():
 @pytest.mark.asyncio
 async def test_subagent_thread_with_tool_call():
     """SubAgentThread executes tool calls and returns the final result."""
-    from codeflow.tools.base import BaseTool
-
     class MockTool(BaseTool):
         name = "test_tool"
         description = "A test tool"
@@ -198,8 +198,6 @@ async def test_subagent_thread_with_tool_call():
 @pytest.mark.asyncio
 async def test_subagent_thread_serializes_mutating_tool_calls_from_same_model_turn():
     """SubAgentThread preserves model order for stateful (mutating) tool calls."""
-    from codeflow.tools.base import BaseTool
-
     class OrderedWriteTool(BaseTool):
         name = "ordered_write"
         description = "Mutating test tool"
@@ -445,8 +443,6 @@ async def test_subagent_thread_emits_streaming_events():
 @pytest.mark.asyncio
 async def test_subagent_thread_rejects_tool_not_in_allowed_tools():
     """SubAgentThread rejects tool calls for tools not in the allowed set."""
-    from codeflow.tools.base import BaseTool
-
     class AllowedTool(BaseTool):
         name = "allowed_tool"
         description = "Allowed tool"
@@ -555,6 +551,27 @@ def test_role_loader_resolves_builtin():
     assert "Grep" in config.tools
 
 
+def test_role_loader_returns_fresh_builtin_config():
+    loader = AgentRoleLoader()
+    first = loader.resolve("general-purpose", model_client=None)
+    second = loader.resolve("general-purpose", model_client=None)
+
+    assert first is not second
+    first.max_turns = 1
+    first.tools = ["Read"]
+    assert second.max_turns == 10
+    assert second.tools is None
+    assert BUILTIN_ROLES["general-purpose"].max_turns == 10
+    assert BUILTIN_ROLES["general-purpose"].tools is None
+
+
+def test_role_loader_rejects_unknown_agent_type():
+    loader = AgentRoleLoader()
+
+    with pytest.raises(ValueError, match="Unknown subagent type"):
+        loader.resolve("typo-agent", model_client=None)
+
+
 def test_role_loader_list_names():
     loader = AgentRoleLoader()
     names = loader.list_names()
@@ -573,3 +590,321 @@ async def test_subagent_shares_run_tool_helper_with_agent():
     """SubAgentThread delegates tool execution to the shared helper used by Agent."""
     from codeflow.agent import tool_execution
     assert hasattr(tool_execution, "run_tool"), "expected shared run_tool helper"
+
+
+# ---------------------------------------------------------------------------
+# SubAgentSystem integration invariants
+# ---------------------------------------------------------------------------
+
+
+class WriteProbeTool(BaseTool):
+    name = "Write"
+    description = "Probe write tool"
+    mutates_files = True
+    parameters = {
+        "type": "object",
+        "properties": {"file_path": {"type": "string"}},
+        "required": ["file_path"],
+    }
+
+    async def execute(self, file_path: str) -> str:
+        return f"wrote {file_path}"
+
+
+class BashProbeTool(BaseTool):
+    name = "Bash"
+    description = "Probe process tool"
+    runs_process = True
+    parameters = {
+        "type": "object",
+        "properties": {"command": {"type": "string"}},
+        "required": ["command"],
+    }
+
+    async def execute(self, command: str) -> str:
+        return f"ran {command}"
+
+
+class ReadProbeTool(BaseTool):
+    name = "Read"
+    description = "Probe read tool"
+    read_only = True
+    parameters = {"type": "object", "properties": {}}
+
+    async def execute(self) -> str:
+        return "read"
+
+
+@pytest.mark.asyncio
+async def test_subagent_system_filters_write_and_process_tools_without_write_access():
+    seen_tools: list[list[str] | None] = []
+
+    class Client:
+        current_model = "test-model"
+
+        async def stream(self, messages, tools=None, model=None):
+            seen_tools.append(
+                [tool["function"]["name"] for tool in tools] if tools else None
+            )
+            yield StreamChunk(content="done", finish_reason="stop")
+
+    def make_tools(_context):
+        registry = ToolRegistry()
+        registry.register(ReadProbeTool())
+        registry.register(WriteProbeTool())
+        registry.register(BashProbeTool())
+        return registry
+
+    system = SubAgentSystem(
+        model_client=Client(),
+        role_loader=AgentRoleLoader(),
+        create_subagent_context=lambda: ContextManager(),
+        create_subagent_tool_registry=make_tools,
+    )
+
+    handle = await system.spawn(
+        "inspect only",
+        agent_type="general-purpose",
+        allow_writes=False,
+    )
+    result = await system.wait_completion(handle.task_id, timeout=1)
+
+    assert result.success
+    assert seen_tools == [["Read"]]
+
+
+@pytest.mark.asyncio
+async def test_subagent_system_does_not_mutate_builtin_role_with_overrides():
+    class Client:
+        current_model = "test-model"
+
+        async def stream(self, messages, tools=None, model=None):
+            yield StreamChunk(content="done", finish_reason="stop")
+
+    system = SubAgentSystem(
+        model_client=Client(),
+        role_loader=AgentRoleLoader(),
+        create_subagent_context=lambda: ContextManager(),
+        create_subagent_tool_registry=lambda _context: ToolRegistry(),
+    )
+
+    handle = await system.spawn(
+        "override",
+        agent_type="general-purpose",
+        max_turns=2,
+        timeout=7,
+        tools=["Read"],
+    )
+    await system.wait_completion(handle.task_id, timeout=1)
+
+    resolved = AgentRoleLoader().resolve("general-purpose", model_client=None)
+    assert resolved.max_turns == 10
+    assert resolved.timeout == 300.0
+    assert resolved.tools is None
+
+
+@pytest.mark.asyncio
+async def test_subagent_thread_passes_configured_model_to_client():
+    seen_models: list[str | None] = []
+
+    class Client:
+        current_model = "parent-model"
+
+        async def stream(self, messages, tools=None, model=None):
+            seen_models.append(model)
+            yield StreamChunk(content="done", finish_reason="stop")
+
+    config = AgentRoleConfig(
+        name="custom",
+        description="test",
+        instructions="Helper",
+        model="child-model",
+        max_turns=1,
+    )
+    thread = SubAgentThread(
+        task_id="model-test",
+        model_client=Client(),
+        tool_registry=ToolRegistry(),
+        config=config,
+        context=ContextManager(),
+    )
+
+    result = await thread.run("Use custom model")
+
+    assert result.success
+    assert seen_models == ["child-model"]
+
+
+@pytest.mark.asyncio
+async def test_subagent_system_forks_current_parent_messages():
+    seen_user_messages: list[list[str]] = []
+
+    class Client:
+        current_model = "test-model"
+
+        async def stream(self, messages, tools=None, model=None):
+            seen_user_messages.append([
+                m["content"] for m in messages if m.get("role") == "user"
+            ])
+            yield StreamChunk(content="done", finish_reason="stop")
+
+    parent_messages = []
+
+    system = SubAgentSystem(
+        model_client=Client(),
+        role_loader=AgentRoleLoader(
+            agent_roles=[
+                type(
+                    "Role",
+                    (),
+                    {
+                        "name": "forker",
+                        "description": "",
+                        "instructions": "Fork role",
+                        "model": None,
+                        "tools": None,
+                        "allow_writes": False,
+                        "max_turns": 1,
+                        "timeout": 300.0,
+                        "fork_turns": 0,
+                        "nickname": None,
+                    },
+                )()
+            ]
+        ),
+        create_subagent_context=lambda: ContextManager(),
+        create_subagent_tool_registry=lambda _context: ToolRegistry(),
+        parent_messages=lambda: list(parent_messages),
+    )
+    parent_messages.append(
+        type("Msg", (), {"role": "user", "content": "parent after create", "tool_calls": None, "reasoning_content": None})()
+    )
+
+    handle = await system.spawn("child prompt", agent_type="forker")
+    result = await system.wait_completion(handle.task_id, timeout=1)
+
+    assert result.success
+    assert seen_user_messages == [["parent after create", "child prompt"]]
+
+
+@pytest.mark.asyncio
+async def test_subagent_system_preserves_parent_system_prompt():
+    seen_system_messages: list[str] = []
+
+    class Client:
+        current_model = "test-model"
+
+        async def stream(self, messages, tools=None, model=None):
+            seen_system_messages.append(messages[0]["content"])
+            yield StreamChunk(content="done", finish_reason="stop")
+
+    def make_context():
+        context = ContextManager()
+        context.system_layer.set_prompt("Parent system prompt")
+        return context
+
+    system = SubAgentSystem(
+        model_client=Client(),
+        role_loader=AgentRoleLoader(),
+        create_subagent_context=make_context,
+        create_subagent_tool_registry=lambda _context: ToolRegistry(),
+    )
+
+    handle = await system.spawn(
+        "child prompt",
+        agent_type="general-purpose",
+        instructions="Role instructions",
+        allow_writes=False,
+    )
+    result = await system.wait_completion(handle.task_id, timeout=1)
+
+    assert result.success
+    assert "Parent system prompt" in seen_system_messages[0]
+    assert "Role instructions" in seen_system_messages[0]
+
+
+@pytest.mark.asyncio
+async def test_subagent_system_wait_completion_honors_wait_timeout():
+    class Client:
+        current_model = "test-model"
+
+        async def stream(self, messages, tools=None, model=None):
+            await asyncio.sleep(0.2)
+            yield StreamChunk(content="done", finish_reason="stop")
+
+    system = SubAgentSystem(
+        model_client=Client(),
+        role_loader=AgentRoleLoader(),
+        create_subagent_context=lambda: ContextManager(),
+        create_subagent_tool_registry=lambda _context: ToolRegistry(),
+    )
+
+    handle = await system.spawn("slow", timeout=10)
+    result = await system.wait_completion(handle.task_id, timeout=0.01)
+
+    assert not result.success
+    assert "Timed out waiting" in (result.error or "")
+    await system.cancel_all()
+
+
+@pytest.mark.asyncio
+async def test_subagent_thread_emits_cancelled_event():
+    class Client:
+        current_model = "test-model"
+
+        async def stream(self, messages, tools=None, model=None):
+            await asyncio.sleep(0)
+            yield StreamChunk(content="done", finish_reason="stop")
+
+    events: list[SubAgentEvent] = []
+    thread = SubAgentThread(
+        task_id="cancel-event",
+        model_client=Client(),
+        tool_registry=ToolRegistry(),
+        config=AgentRoleConfig(
+            name="general-purpose",
+            description="test",
+            instructions="Helper",
+        ),
+        context=ContextManager(),
+        on_event=events.append,
+    )
+    thread.cancel()
+
+    result = await thread.run("Cancel")
+
+    assert not result.success
+    assert "cancelled" in [event.event_type for event in events]
+
+
+@pytest.mark.asyncio
+async def test_subagent_thread_emits_completed_after_max_turns():
+    class Client:
+        current_model = "test-model"
+
+        async def stream(self, messages, tools=None, model=None):
+            yield StreamChunk(
+                tool_call={"id": "call-1", "name": "missing", "arguments": "{}"},
+                finish_reason="tool_calls",
+            )
+
+    events: list[SubAgentEvent] = []
+    thread = SubAgentThread(
+        task_id="max-turn-event",
+        model_client=Client(),
+        tool_registry=ToolRegistry(),
+        config=AgentRoleConfig(
+            name="general-purpose",
+            description="test",
+            instructions="Helper",
+            max_turns=1,
+        ),
+        context=ContextManager(),
+        on_event=events.append,
+    )
+
+    result = await thread.run("Hit max turns")
+
+    assert result.success
+    assert result.error == "Max turns (1) reached"
+    assert "completed" in [event.event_type for event in events]

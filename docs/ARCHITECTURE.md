@@ -83,7 +83,7 @@ Builds the base system prompt from named sections such as identity, simple safet
 `SessionManager` for persisting and restoring conversation sessions. Saves to `~/.codeflow/history/`, including tool-call metadata, summary state, and file metadata needed for semantic session restore.
 
 ### agent/subagent.py
-`SubAgent` class for executing specialized subtasks in parallel. Supports concurrent execution with configurable limits. SubAgents launched through the `Agent` tool default to read-only and verification tools unless write access is explicitly requested. Each SubAgent gets an isolated `ContextManager` seeded with stable project docs and system overlays; deeper `AGENTS.md` or `CLAUDE.md` files discovered by SubAgent tool use are loaded into the child context, not the parent conversation.
+`SubAgent` class for executing specialized subtasks in parallel. Supports concurrent execution with configurable limits. SubAgents launched through the `Agent` tool default to read-only tools unless write/process access is explicitly requested. Each SubAgent gets an isolated `ContextManager` seeded with stable project docs and system overlays; deeper `AGENTS.md` or `CLAUDE.md` files discovered by SubAgent tool use are loaded into the child context, not the parent conversation.
 
 ### agent/tool_execution.py
 Shared tool-call helper used by Agent and SubAgent. It aggregates streamed tool-call chunks, parses JSON arguments, applies allow-list checks, enforces tool/default timeouts, and emits consistent start/end callbacks.
@@ -154,7 +154,7 @@ Eval data flow:
 
 For SubAgents:
 1. Parent Agent delegates via the `Agent` tool, skill `as_subagent`, or Markdown command `subagent: true`
-2. SubAgent runs its own LLM loop with restricted tools and isolated context; write tools are excluded unless explicitly allowed
+2. SubAgent runs its own LLM loop with restricted tools and isolated context; file-mutating and process-running tools are excluded unless explicitly allowed
 3. Safe read-only SubAgent calls from the same parent turn can run concurrently; write-enabled or otherwise unsafe calls stay serialized by the shared tool execution policy
 4. Results return to the parent as a bridge summary/tool result rather than importing the child conversation history wholesale
 

@@ -12,7 +12,7 @@ SUBAGENT_TOOL_SCHEMAS = [
                 "Available agent types:\n"
                 "- explore: Codebase search and exploration (read-only)\n"
                 "- plan: Architecture and implementation planning (read-only)\n"
-                "- general-purpose: All tools including writes (use sparingly)\n"
+                "- general-purpose: General coding tools; writes/process tools require allow_writes=true\n"
                 "- Custom agents defined in .codeflow/agents/*.toml"
             ),
             "parameters": {
@@ -33,6 +33,10 @@ SUBAGENT_TOOL_SCHEMAS = [
                     "fork_turns": {
                         "type": "integer",
                         "description": "Parent conversation turns to fork (null=isolated, 0=all). Default: isolated.",
+                    },
+                    "allow_writes": {
+                        "type": "boolean",
+                        "description": "Allow file-mutating or process-running tools. Defaults to false.",
                     },
                 },
                 "required": ["message"],

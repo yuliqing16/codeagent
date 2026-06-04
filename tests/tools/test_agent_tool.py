@@ -14,7 +14,7 @@ from codeflow.agent.subagent.manager import SubAgentSystem
 from codeflow.agent.subagent.role import AgentRoleLoader
 from codeflow.bootstrap import build_runtime
 from codeflow.model.client import StreamChunk
-from codeflow.tools.agent_tool import AgentTool
+from codeflow.tools.agent_tool import AgentTool, SpawnAgentTool, WaitAgentsTool
 
 
 # ---------------------------------------------------------------------------
@@ -141,6 +141,24 @@ async def test_agent_tool_passes_explicit_tools_and_allow_writes():
 
 
 @pytest.mark.asyncio
+async def test_agent_tool_explicitly_disables_writes_by_default():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_handle = MagicMock()
+    mock_handle.task_id = "t-readonly"
+    mock_system.spawn = AsyncMock(return_value=mock_handle)
+    mock_system.wait_completion = AsyncMock(return_value=SubAgentResult(
+        task_id="t-readonly", content="done", success=True,
+    ))
+
+    tool = AgentTool(mock_system)
+    await tool.execute(description="inspect", prompt="inspect", model="child-model")
+
+    spawn_kwargs = mock_system.spawn.await_args.kwargs
+    assert spawn_kwargs.get("allow_writes") is False
+    assert spawn_kwargs.get("model") == "child-model"
+
+
+@pytest.mark.asyncio
 async def test_agent_tool_explore_type():
     mock_system = MagicMock(spec=SubAgentSystem)
     mock_handle = MagicMock()
@@ -247,6 +265,30 @@ async def test_agent_tool_loads_nested_project_docs_into_subagent_context_only(t
     )
 
 
+def test_subagent_tool_registry_excludes_parent_skill_tool_and_isolates_todo(tmp_path):
+    settings = MagicMock()
+    settings.model.base_url = "https://api.test.com/v1"
+    settings.model.api_key = "test-key"
+    settings.model.current_model = "gpt-4"
+    settings.tools.shell.timeout = 5
+    settings.tools.shell.blocked_commands = []
+
+    runtime = build_runtime(settings=settings, cwd=str(tmp_path))
+    parent_todo = runtime.agent.tools.get("TodoWrite")
+    assert parent_todo is not None
+    parent_todo._todos.append(MagicMock(id="1", content="parent", status="pending"))
+
+    sub_context = runtime.agent._create_subagent_context()
+    sub_registry = runtime.agent._create_subagent_tool_registry(sub_context)
+    child_todo = sub_registry.get("TodoWrite")
+
+    assert sub_registry.get("Skill") is None
+    assert child_todo is not None
+    assert child_todo is not parent_todo
+    assert child_todo._todos == []
+    assert child_todo._todos is not parent_todo._todos
+
+
 def test_agent_tool_is_parallel_safe_when_read_only():
     mock_system = MagicMock(spec=SubAgentSystem)
     tool = AgentTool(mock_system)
@@ -258,3 +300,60 @@ def test_agent_tool_is_parallel_safe_when_read_only():
     # With allow_writes it should NOT be parallel safe
     assert tool.is_parallel_safe({"allow_writes": True}) is False
     assert tool.is_parallel_safe({"allow_writes": False}) is True
+
+
+@pytest.mark.asyncio
+async def test_spawn_agent_tool_starts_background_subagent_with_read_only_default():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_handle = MagicMock()
+    mock_handle.task_id = "bg-1"
+    mock_handle.path = "bg-1"
+    mock_handle.status.value = "running"
+    mock_system.spawn = AsyncMock(return_value=mock_handle)
+
+    tool = SpawnAgentTool(mock_system)
+    result = await tool.execute(message="inspect", model="child-model")
+
+    assert "bg-1" in result
+    spawn_kwargs = mock_system.spawn.await_args.kwargs
+    assert spawn_kwargs["agent_type"] == "general-purpose"
+    assert spawn_kwargs["model"] == "child-model"
+    assert spawn_kwargs["allow_writes"] is False
+    assert tool.is_parallel_safe({"allow_writes": True}) is False
+    assert tool.is_parallel_safe({"allow_writes": False}) is True
+
+
+@pytest.mark.asyncio
+async def test_wait_agents_tool_returns_subagent_results():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_system.wait_completion = AsyncMock(return_value=SubAgentResult(
+        task_id="bg-1",
+        content="done",
+        success=True,
+    ))
+
+    tool = WaitAgentsTool(mock_system)
+    result = await tool.execute(targets=["bg-1"], timeout=1)
+
+    assert "bg-1" in result
+    assert "done" in result
+    mock_system.wait_completion.assert_awaited_once_with("bg-1", timeout=1)
+
+
+def test_runtime_registers_codex_style_subagent_tools(tmp_path):
+    settings = MagicMock()
+    settings.model.base_url = "https://api.test.com/v1"
+    settings.model.api_key = "test-key"
+    settings.model.current_model = "gpt-4"
+    settings.tools.shell.timeout = 5
+    settings.tools.shell.blocked_commands = []
+
+    runtime = build_runtime(settings=settings, cwd=str(tmp_path))
+
+    assert runtime.tools.get("Agent") is not None
+    assert runtime.tools.get("spawn_agent") is not None
+    assert runtime.tools.get("wait_agents") is not None
+    assert runtime.tools.get("send_message") is not None
+    assert runtime.tools.get("followup_task") is not None
+    assert runtime.tools.get("close_agent") is not None
+    assert runtime.tools.get("list_agents") is not None

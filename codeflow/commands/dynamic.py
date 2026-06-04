@@ -133,6 +133,7 @@ class MarkdownCommand(BaseCommand):
         mode: str = "",
         model: str = "",
         as_subagent: bool = False,
+        allow_writes: bool = False,
         source: str = "project",
     ):
         self.name = name
@@ -147,6 +148,7 @@ class MarkdownCommand(BaseCommand):
         self.mode = mode
         self.model = model
         self.as_subagent = as_subagent
+        self.allow_writes = allow_writes
         self.source = source
 
     async def execute(self, ctx: CommandContext) -> CommandResult:
@@ -164,6 +166,8 @@ class MarkdownCommand(BaseCommand):
             payload["model"] = self.model
         if self.as_subagent:
             payload["subagent"] = True
+            if self.allow_writes:
+                payload["allow_writes"] = True
         return CommandResult(
             success=True,
             actions=[CommandAction(type="start_agent_turn", payload=payload)],
@@ -238,5 +242,6 @@ class DynamicCommandLoader:
             mode=str(meta.get("mode") or ""),
             model=str(meta.get("model") or ""),
             as_subagent=bool(meta.get("subagent") or meta.get("as_subagent") or False),
+            allow_writes=bool(meta.get("allow-writes") or meta.get("allow_writes") or False),
             source=source,
         )

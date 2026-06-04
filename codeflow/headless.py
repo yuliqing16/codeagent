@@ -193,14 +193,16 @@ class HeadlessRunner:
             if isinstance(allowed_tools_payload, list):
                 allowed_tools = {str(tool) for tool in allowed_tools_payload}
             model = str(payload.get("model", "")).strip() or None
-            result = await self._run_agent_message(
-                prompt,
-                collaboration_mode=mode,
-                allowed_tools=allowed_tools,
-                model=model,
-                as_subagent=bool(payload.get("subagent")),
-                subagent_type=str(payload.get("subagent_type", "")).strip() or None,
-            )
+            run_kwargs = {
+                "collaboration_mode": mode,
+                "allowed_tools": allowed_tools,
+                "model": model,
+                "as_subagent": bool(payload.get("subagent")),
+                "subagent_type": str(payload.get("subagent_type", "")).strip() or None,
+            }
+            if "allow_writes" in payload:
+                run_kwargs["allow_writes"] = bool(payload.get("allow_writes"))
+            result = await self._run_agent_message(prompt, **run_kwargs)
             if not result.success:
                 raise RuntimeError(result.error)
             return result.content
@@ -231,6 +233,7 @@ class HeadlessRunner:
         model: str | None = None,
         as_subagent: bool = False,
         subagent_type: str | None = None,
+        allow_writes: bool | None = None,
     ) -> HeadlessResult:
         """Run a message through the agent and return the final response."""
         # Validate configuration
@@ -263,11 +266,18 @@ class HeadlessRunner:
         
         try:
             if as_subagent:
+                subagent_kwargs = {
+                    "collaboration_mode": collaboration_mode,
+                    "allowed_tools": allowed_tools,
+                    "subagent_type": subagent_type,
+                }
+                if allow_writes is not None:
+                    subagent_kwargs["allow_writes"] = allow_writes
+                if model is not None:
+                    subagent_kwargs["model"] = model
                 full_content = await self.agent.run_command_subagent(
                     message,
-                    collaboration_mode=collaboration_mode,
-                    allowed_tools=allowed_tools,
-                    subagent_type=subagent_type,
+                    **subagent_kwargs,
                 )
                 if full_content:
                     print(full_content, end="", flush=True)

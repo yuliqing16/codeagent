@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Callable, Optional
+from typing import Awaitable, Callable, Optional
 from codeflow.agent.subagent.types import (
     AgentStatus,
     AgentRoleConfig,
     SubAgentResult,
     SubAgentEvent,
+    InterAgentMessage,
 )
 from codeflow.agent.subagent.lifecycle import is_terminal
 from codeflow.agent.context import ContextManager, ToolCall
@@ -33,6 +34,7 @@ class SubAgentThread:
         config: AgentRoleConfig,
         context: ContextManager,
         on_event: Optional[Callable[[SubAgentEvent], None]] = None,
+        message_provider: Optional[Callable[[], Awaitable[list[InterAgentMessage]]]] = None,
     ) -> None:
         self.task_id = task_id
         self.model_client = model_client
@@ -40,6 +42,7 @@ class SubAgentThread:
         self.config = config
         self.context = context
         self.on_event = on_event
+        self._message_provider = message_provider
         self.status = AgentStatus.INITIALIZING
         self._cancelled = False
         self._terminal = asyncio.Event()
@@ -52,6 +55,12 @@ class SubAgentThread:
 
     def cancel(self) -> None:
         self._cancelled = True
+
+    def add_parent_message(self, content: str) -> None:
+        content = (content or "").strip()
+        if not content:
+            return
+        self.context.add_message("user", f"Message from parent:\n{content}")
 
     def _emit_event(self, event_type: str, data: dict | None = None) -> None:
         if self.on_event is None:
@@ -72,6 +81,17 @@ class SubAgentThread:
 
     def _mark_terminal(self) -> None:
         self._terminal.set()
+
+    async def _drain_parent_messages(self) -> None:
+        if self._message_provider is None:
+            return
+        try:
+            messages = await self._message_provider()
+        except Exception as exc:
+            debug.log_error(exc, "SubAgentThread message drain failed")
+            return
+        for message in messages:
+            self.add_parent_message(message.content)
 
     async def run(self, input_text: str) -> SubAgentResult:
         self.status = AgentStatus.RUNNING
@@ -110,6 +130,7 @@ class SubAgentThread:
         for turn in range(self.config.max_turns):
             if self._cancelled:
                 self.status = AgentStatus.CANCELLED
+                self._emit_event("cancelled", {})
                 self._mark_terminal()
                 return SubAgentResult(
                     task_id=self.task_id, content="", success=False, error="Cancelled",
@@ -119,6 +140,7 @@ class SubAgentThread:
 
             self._turns_used = turn + 1
             self._emit_event("turn", {"turn": turn + 1})
+            await self._drain_parent_messages()
 
             if self.context.should_compress():
                 try:
@@ -133,7 +155,11 @@ class SubAgentThread:
             full_content = ""
             is_tool_turn = False
 
-            async for chunk in self.model_client.stream(messages, tools=tools):
+            async for chunk in self.model_client.stream(
+                messages,
+                tools=tools,
+                model=self.config.model,
+            ):
                 if self._cancelled:
                     break
                 if chunk.content:
@@ -149,6 +175,7 @@ class SubAgentThread:
 
             if self._cancelled:
                 self.status = AgentStatus.CANCELLED
+                self._emit_event("cancelled", {})
                 self._mark_terminal()
                 return SubAgentResult(
                     task_id=self.task_id, content=full_content, success=False, error="Cancelled",
@@ -177,7 +204,10 @@ class SubAgentThread:
                 self.context.add_message("assistant", full_content)
 
             self.status = AgentStatus.COMPLETED
-            self._emit_event("completed", {"content_length": len(full_content)})
+            self._emit_event("completed", {
+                "content_length": len(full_content),
+                "result_preview": full_content[:200],
+            })
             self._mark_terminal()
             return SubAgentResult(
                 task_id=self.task_id, content=full_content, success=True,
@@ -190,6 +220,10 @@ class SubAgentThread:
         self.status = AgentStatus.COMPLETED
         summary = self.build_bridge_summary()
         self._emit_event("max_turns", {"max_turns": self.config.max_turns})
+        self._emit_event("completed", {
+            "content_length": len(summary),
+            "result_preview": summary[:200],
+        })
         self._mark_terminal()
         self._result = SubAgentResult(
             task_id=self.task_id, content=summary, success=True,
@@ -215,6 +249,7 @@ class SubAgentThread:
             args, _ = parse_tool_arguments(name, tc.get("arguments"))
             self._emit_event("tool_start", {
                 "name": name,
+                "call_id": tc.get("id", ""),
                 "target": self._extract_target(args) if isinstance(args, dict) else "",
             })
             result = await run_tool(
@@ -222,7 +257,12 @@ class SubAgentThread:
                 allowed_tools=allowed_tools, default_timeout_ms=300_000,
             )
             is_err = result.lower().startswith("error")
-            self._emit_event("tool_end", {"name": name, "is_error": is_err, "result_length": len(result)})
+            self._emit_event("tool_end", {
+                "name": name,
+                "call_id": tc.get("id", ""),
+                "is_error": is_err,
+                "result_length": len(result),
+            })
             return result
 
         return await run_tool_batch(tool_calls=tool_calls, tool_registry=self.tool_registry, execute_tool=do)

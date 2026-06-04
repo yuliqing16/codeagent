@@ -42,6 +42,9 @@ class AgentRegistry:
         self._slots[task_id] = thread
 
     async def unregister(self, task_id: str) -> None:
+        if task_id not in self._slots and task_id not in self._completed:
+            return
+        had_slot = task_id in self._slots
         self._completed.get(task_id, asyncio.Event()).set()
 
         for child_id in self._tree.children_of(task_id):
@@ -51,10 +54,11 @@ class AgentRegistry:
         self._completed.pop(task_id, None)
         self._tree.remove_node(task_id)
 
-        try:
-            self._semaphore.release()
-        except ValueError:
-            pass
+        if had_slot:
+            try:
+                self._semaphore.release()
+            except ValueError:
+                pass
 
     async def cancel_subtree(self, task_id: str) -> None:
         for child_id in list(self._tree.children_of(task_id)):

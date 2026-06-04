@@ -814,6 +814,7 @@ class CodeFlowApp(App):
         model: str | None = None,
         as_subagent: bool = False,
         subagent_type: str | None = None,
+        allow_writes: bool | None = None,
     ):
         chat = self.query_one("#chat-panel", ChatWidget)
         input_container = self.query_one("#input-container", InputContainer)
@@ -894,11 +895,18 @@ class CodeFlowApp(App):
             status_bar.start("thinking", "Thinking...")
 
             if as_subagent:
+                subagent_kwargs = {
+                    "collaboration_mode": request_mode,
+                    "allowed_tools": allowed_tools,
+                    "subagent_type": subagent_type,
+                }
+                if allow_writes is not None:
+                    subagent_kwargs["allow_writes"] = allow_writes
+                if model is not None:
+                    subagent_kwargs["model"] = model
                 response_content_buffer = await self.agent.run_command_subagent(
                     user_text,
-                    collaboration_mode=request_mode,
-                    allowed_tools=allowed_tools,
-                    subagent_type=subagent_type,
+                    **subagent_kwargs,
                 )
                 self._streaming_started = True
                 status_bar.update_status("streaming")
@@ -987,6 +995,7 @@ class CodeFlowApp(App):
         model: str | None = None,
         as_subagent: bool = False,
         subagent_type: str | None = None,
+        allow_writes: bool | None = None,
     ):
         try:
             await self._submit_prompt_message(
@@ -996,6 +1005,7 @@ class CodeFlowApp(App):
                 model=model,
                 as_subagent=as_subagent,
                 subagent_type=subagent_type,
+                allow_writes=allow_writes,
             )
         finally:
             self._is_running = False
@@ -1008,6 +1018,7 @@ class CodeFlowApp(App):
         model: str | None = None,
         as_subagent: bool = False,
         subagent_type: str | None = None,
+        allow_writes: bool | None = None,
     ):
         """Schedule a prompt request without blocking Textual event handling."""
         if self._is_running:
@@ -1025,6 +1036,7 @@ class CodeFlowApp(App):
                 model=model,
                 as_subagent=as_subagent,
                 subagent_type=subagent_type,
+                allow_writes=allow_writes,
             )
         )
         self._current_request_task = task
@@ -1129,6 +1141,11 @@ class CodeFlowApp(App):
             if isinstance(allowed_tools_payload, list):
                 allowed_tools = {str(tool) for tool in allowed_tools_payload}
             model = str(payload.get("model", "")).strip() or None
+            allow_writes = (
+                bool(payload.get("allow_writes"))
+                if "allow_writes" in payload
+                else None
+            )
             self._start_prompt_request(
                 prompt,
                 collaboration_mode=request_mode,
@@ -1136,6 +1153,7 @@ class CodeFlowApp(App):
                 model=model,
                 as_subagent=bool(payload.get("subagent")),
                 subagent_type=str(payload.get("subagent_type", "")) or None,
+                allow_writes=allow_writes,
             )
             return
 

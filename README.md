@@ -183,7 +183,7 @@ TUI、REPL 和 headless 共用同一套命令注册表和执行服务。命令�
 - `/copy` / `/export [path.md]`：复制最近回复或导出当前会话
 - `/compact`、`/ps`、`/stop <task_id>`：分别是 `/compress`、`/monitor list`、`/monitor stop` 的快捷别名
 
-自定义命令可放在 `./.codeflow/commands/*.md` 或 `~/.codeflow/commands/*.md`。Markdown frontmatter 可声明 `description`、`aliases`、`category`、`argument-hint`、`allowed-tools`、`mode`、`model`、`subagent`；`subagent: true` 会把渲染后的命令放进隔离 SubAgent 执行，只把摘要结果写回父会话。正文支持 `$ARGUMENTS`、`$1`、`@file` 和 ``!`shell` `` 模板。详见 [Commands](docs/COMMANDS.md)。
+自定义命令可放在 `./.codeflow/commands/*.md` 或 `~/.codeflow/commands/*.md`。Markdown frontmatter 可声明 `description`、`aliases`、`category`、`argument-hint`、`allowed-tools`、`mode`、`model`、`subagent`、`allow-writes`；`subagent: true` 会把渲染后的命令放进隔离 SubAgent 执行，只把摘要结果写回父会话。默认只暴露只读工具；需要写文件或运行进程类工具时必须显式设置 `allow-writes: true`。正文支持 `$ARGUMENTS`、`$1`、`@file` 和 ``!`shell` `` 模板。详见 [Commands](docs/COMMANDS.md)。
 
 ## Headless 模式
 
@@ -287,7 +287,8 @@ tools:
 
 # SubAgent 配置
 subagent:
-  max_concurrent: 3                    # 最大并行 SubAgent 数
+  max_threads: 6                       # 最大并行 SubAgent 数
+  max_depth: 1                         # 最大 SubAgent 嵌套深度
   default_timeout: 300                 # 默认超时时间（秒）
 
 # UI 配置
@@ -396,7 +397,7 @@ Skills 会从以下目录自动发现（优先级从高到低）：
 | `Format` | 对 Python 文件做内置轻量格式化；更强格式化仍建议通过项目原生命令运行 |
 | `WebFetch` / `WebSearch` | 获取网页内容或搜索 Web |
 | `TodoWrite` | 更新任务计划，并在 TUI 中渲染 `Updated Plan` 卡片 |
-| `Agent` | 启动 SubAgent；默认只暴露只读/验证类工具，显式 `allow_writes=true` 才允许写入 |
+| `Agent` | 启动 SubAgent；默认只暴露只读工具，显式 `allow_writes=true` 才允许写文件或运行进程 |
 
 ### 安全机制
 

@@ -77,8 +77,8 @@ class AgentRoleLoader:
         agent_type: str,
         model_client=None,
     ) -> AgentRoleConfig:
+        agent_type = (agent_type or "general-purpose").strip() or "general-purpose"
         base = BUILTIN_ROLES.get(agent_type)
-        base = base or BUILTIN_ROLES.get("general-purpose", list(BUILTIN_ROLES.values())[0])
 
         # Check config-based agent roles (from settings.agents)
         if agent_type in self._agent_roles:
@@ -94,6 +94,11 @@ class AgentRoleLoader:
             parsed = self._parse_toml(toml_path)
             if parsed is not None:
                 base = parsed
+
+        if base is None:
+            raise ValueError(f"Unknown subagent type: {agent_type}")
+
+        base = self._clone_config(base)
 
         if model_client is not None and base.model is not None:
             if not self._model_exists(base.model, model_client):
@@ -121,6 +126,21 @@ class AgentRoleLoader:
             for file in search_dir.glob("*.toml"):
                 names.add(file.stem)
         return sorted(names)
+
+    @staticmethod
+    def _clone_config(config: AgentRoleConfig) -> AgentRoleConfig:
+        return AgentRoleConfig(
+            name=config.name,
+            description=config.description,
+            instructions=config.instructions,
+            model=config.model,
+            tools=list(config.tools) if config.tools is not None else None,
+            allow_writes=config.allow_writes,
+            max_turns=config.max_turns,
+            timeout=config.timeout,
+            fork_turns=config.fork_turns,
+            nickname=config.nickname,
+        )
 
     @staticmethod
     def _entry_to_config(entry: AgentRoleEntry) -> AgentRoleConfig:

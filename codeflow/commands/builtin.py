@@ -444,7 +444,10 @@ class AgentCommand(BaseCommand):
             if subagent_system is None:
                 return CommandResult(success=True, message=f"Agent `{agent_type}` — type /agent {agent_type} <prompt> to invoke")
 
-            role = subagent_system.role_loader.resolve(agent_type, model_client=subagent_system.model_client)
+            try:
+                role = subagent_system.role_loader.resolve(agent_type, model_client=subagent_system.model_client)
+            except ValueError as exc:
+                return CommandResult(success=False, message=str(exc))
             content = (
                 f"Agent `{role.name}`: {role.description}\n"
                 f"  Tools: {', '.join(role.tools) if role.tools else 'all'}\n"

@@ -301,14 +301,16 @@ class ReplRunner:
                 if isinstance(allowed_tools_payload, list):
                     allowed_tools = {str(tool) for tool in allowed_tools_payload}
                 model = str(payload.get("model", "")).strip() or None
-                await self._process_message(
-                    prompt,
-                    collaboration_mode=mode,
-                    allowed_tools=allowed_tools,
-                    model=model,
-                    as_subagent=bool(payload.get("subagent")),
-                    subagent_type=str(payload.get("subagent_type", "")).strip() or None,
-                )
+                process_kwargs = {
+                    "collaboration_mode": mode,
+                    "allowed_tools": allowed_tools,
+                    "model": model,
+                    "as_subagent": bool(payload.get("subagent")),
+                    "subagent_type": str(payload.get("subagent_type", "")).strip() or None,
+                }
+                if "allow_writes" in payload:
+                    process_kwargs["allow_writes"] = bool(payload.get("allow_writes"))
+                await self._process_message(prompt, **process_kwargs)
         elif action.type == "set_mode":
             mode_value = str(payload.get("mode", ""))
             try:
@@ -392,6 +394,7 @@ class ReplRunner:
         model: Optional[str] = None,
         as_subagent: bool = False,
         subagent_type: Optional[str] = None,
+        allow_writes: Optional[bool] = None,
     ):
         """Process a user message through the agent."""
         # Validate configuration
@@ -420,11 +423,18 @@ class ReplRunner:
 
         try:
             if as_subagent:
+                subagent_kwargs = {
+                    "collaboration_mode": collaboration_mode,
+                    "allowed_tools": allowed_tools,
+                    "subagent_type": subagent_type,
+                }
+                if allow_writes is not None:
+                    subagent_kwargs["allow_writes"] = allow_writes
+                if model is not None:
+                    subagent_kwargs["model"] = model
                 full_content = await self.agent.run_command_subagent(
                     text,
-                    collaboration_mode=collaboration_mode,
-                    allowed_tools=allowed_tools,
-                    subagent_type=subagent_type,
+                    **subagent_kwargs,
                 )
                 if full_content:
                     print(f"\r{' ' * 30}\r", end="", flush=True)

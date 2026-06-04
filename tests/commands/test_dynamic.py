@@ -117,6 +117,27 @@ async def test_markdown_command_can_request_subagent_execution(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_markdown_command_can_request_write_enabled_subagent(tmp_path: Path):
+    command = MarkdownCommand(
+        name="fix",
+        description="Fix in subagent",
+        prompt_template="Fix $ARGUMENTS",
+        cwd=tmp_path,
+        as_subagent=True,
+        allow_writes=True,
+    )
+    app = MagicMock()
+
+    result = await command.execute(
+        command.build_context(app=app, args=["bug"], raw_input="/fix bug")
+    )
+
+    assert result.success is True
+    assert result.actions[0].payload["subagent"] is True
+    assert result.actions[0].payload["allow_writes"] is True
+
+
+@pytest.mark.asyncio
 async def test_dynamic_command_can_be_executed_through_registry(tmp_path: Path):
     registry = CommandRegistry()
     registry.register(

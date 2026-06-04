@@ -91,6 +91,7 @@ class AgentSlashCommand(BaseCommand):
                             "prompt": input_text,
                             "subagent": True,
                             "subagent_type": self.name,
+                            "allow_writes": bool(self.agent_role.allow_writes),
                         },
                     )
                 ],

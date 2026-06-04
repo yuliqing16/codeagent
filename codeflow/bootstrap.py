@@ -34,7 +34,15 @@ from codeflow.tools.todo import TodoWriteTool
 from codeflow.tools.verify import VerificationStatus, VerifyTool
 from codeflow.tools.web import WebFetchTool, WebSearchTool
 from codeflow.tools.monitor import BackgroundTaskManager, MonitorTool
-from codeflow.tools.agent_tool import AgentTool
+from codeflow.tools.agent_tool import (
+    AgentTool,
+    CloseAgentTool,
+    FollowupTaskTool,
+    ListAgentsTool,
+    SendMessageTool,
+    SpawnAgentTool,
+    WaitAgentsTool,
+)
 from codeflow.tools.question import AskUserQuestionTool
 from codeflow.tools.plan_mode import EnterPlanModeTool, ExitPlanModeTool
 
@@ -294,6 +302,12 @@ def build_runtime(
 
     subagent_system = agent.create_subagent_system()
     tools.register(AgentTool(subagent_system))
+    tools.register(SpawnAgentTool(subagent_system))
+    tools.register(WaitAgentsTool(subagent_system))
+    tools.register(SendMessageTool(subagent_system))
+    tools.register(FollowupTaskTool(subagent_system))
+    tools.register(CloseAgentTool(subagent_system))
+    tools.register(ListAgentsTool(subagent_system))
     tools.register(AskUserQuestionTool(on_user_question=on_user_question))
     tools.register(EnterPlanModeTool(agent))
     tools.register(ExitPlanModeTool(agent))

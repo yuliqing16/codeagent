@@ -574,15 +574,39 @@ class Agent:
         AskUserQuestion, or plan-mode toggle tools (those need the parent
         TUI interaction layer).
         """
-        _SUBAGENT_EXCLUDED_TOOLS = {"Agent", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode"}
+        _SUBAGENT_EXCLUDED_TOOLS = {
+            "Agent",
+            "spawn_agent",
+            "wait_agents",
+            "send_message",
+            "followup_task",
+            "close_agent",
+            "list_agents",
+            "AskUserQuestion",
+            "EnterPlanMode",
+            "ExitPlanMode",
+            "Skill",
+            "activate_skill",
+            "Monitor",
+        }
         registry = ToolRegistry()
+        sub_read_tracker: set[str] = set()
+        sub_read_mtimes: dict[str, float] = {}
         for name in self.tools.list_names():
             if name in _SUBAGENT_EXCLUDED_TOOLS:
                 continue
             tool = self.tools.get(name)
             if tool is None:
                 continue
-            cloned_tool = copy.copy(tool)
+            if name == "TodoWrite":
+                from codeflow.tools.todo import TodoWriteTool
+                cloned_tool = TodoWriteTool()
+            else:
+                cloned_tool = copy.copy(tool)
+            if hasattr(cloned_tool, "read_tracker"):
+                cloned_tool.read_tracker = sub_read_tracker
+            if hasattr(cloned_tool, "read_mtimes"):
+                cloned_tool.read_mtimes = sub_read_mtimes
             if hasattr(cloned_tool, "project_context_loader"):
                 workspace_root = getattr(cloned_tool, "workspace_root", None)
 
@@ -627,7 +651,7 @@ class Agent:
             on_event=self.on_subagent_event,
             create_subagent_context=self._create_subagent_context,
             create_subagent_tool_registry=self._create_subagent_tool_registry,
-            parent_messages=list(self.context.conversation_layer.messages),
+            parent_messages=lambda: list(self.context.conversation_layer.messages),
         )
         return self.subagent_system
 
@@ -641,17 +665,23 @@ class Agent:
         collaboration_mode: Optional[CollaborationMode] = None,
         model: Optional[str] = None,
         subagent_type: Optional[str] = None,
+        allow_writes: Optional[bool] = None,
     ) -> str:
-        del model
         system = await self.initialize_subagent_system()
 
         if subagent_type is not None:
-            role = system.role_loader.resolve(subagent_type, model_client=self.model_client)
+            try:
+                role = system.role_loader.resolve(subagent_type, model_client=self.model_client)
+            except ValueError as exc:
+                return f"SubAgent failed: {exc}"
+            effective_allow_writes = role.allow_writes if allow_writes is None else bool(allow_writes)
             handle = await system.spawn(
                 input_text,
                 agent_type=subagent_type,
                 instructions=role.instructions,
+                model=model or role.model,
                 tools=role.tools,
+                allow_writes=effective_allow_writes,
                 max_turns=role.max_turns,
                 timeout=role.timeout,
             )
@@ -681,7 +711,9 @@ class Agent:
                 input_text,
                 agent_type="general-purpose",
                 instructions=system_prompt,
+                model=model,
                 tools=subagent_tools,
+                allow_writes=bool(allow_writes),
                 max_turns=10,
                 timeout=300,
             )
@@ -760,11 +792,14 @@ class Agent:
 
         if skill.config.as_subagent:
             system = await self.initialize_subagent_system()
+            skill_tools = skill.config.allowed_tools if skill.config.allowed_tools else None
+            skill_allow_writes = self._tool_list_requests_write_access(skill_tools)
             handle = await system.spawn(
                 input_text,
                 agent_type="general-purpose",
                 instructions=skill.get_system_prompt(input=input_text),
-                tools=skill.config.allowed_tools if skill.config.allowed_tools else None,
+                tools=skill_tools,
+                allow_writes=skill_allow_writes,
                 max_turns=skill.config.max_turns,
                 timeout=skill.config.timeout,
             )
@@ -800,3 +835,14 @@ class Agent:
     def list_skills(self) -> list[str]:
         """List available skills"""
         return self.skills.list_names()
+
+    def _tool_list_requests_write_access(self, tool_names: Optional[list[str]]) -> bool:
+        if not tool_names:
+            return True
+        for name in tool_names:
+            tool = self.tools.get(name)
+            if tool is None:
+                continue
+            if getattr(tool, "mutates_files", False) or getattr(tool, "runs_process", False):
+                return True
+        return False

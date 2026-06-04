@@ -29,7 +29,7 @@ CodeFlow is a modular Python application built with Textual for the TUI. It foll
 - **commands**: Slash command system
   - Shared command metadata and execution live in `codeflow/commands/base.py`, `registry.py`, and `service.py`; TUI, REPL, and headless entrypoints should use `CommandService` rather than hand-rolling command behavior.
   - Built-ins are registered through `build_builtin_command_registry(cwd=..., agent=...)`, including aliases such as `/models`, `/endpoint`, `/compact`, `/ps`, and `/stop`.
-  - Markdown commands load from `./.codeflow/commands/*.md` and `~/.codeflow/commands/*.md`; frontmatter can define `description`, `aliases`, `category`, `argument-hint`, `allowed-tools`, `mode`, `model`, and `subagent`.
+  - Markdown commands load from `./.codeflow/commands/*.md` and `~/.codeflow/commands/*.md`; frontmatter can define `description`, `aliases`, `category`, `argument-hint`, `allowed-tools`, `mode`, `model`, `subagent`, and `allow-writes`.
   - Loaded skills are also exposed as direct slash commands when their names do not conflict with built-ins.
 
 Current TUI layout is chat-first:
@@ -61,7 +61,7 @@ Runtime consistency notes:
 - `Bash` 工具是单次 shell 调用，不提供持久 shell session；支持显式 `workdir`，后台任务通过 `Monitor` 读取 stdout/stderr、列出和停止
 - 统一工具执行器会应用默认工具超时；只读工具可同轮并发，文件修改和进程工具按模型请求顺序串行
 - `Verify` 会记录最近一次验证状态，TUI 状态条和侧栏会同步显示；`/verify` 可自动发现常见项目测试命令
-- `Agent` SubAgent 默认只开放只读/验证类工具；只有显式 `allow_writes=true` 时才允许写入类工具
+- `Agent` SubAgent 默认只开放只读工具；只有显式 `allow_writes=true`（Markdown 命令为 `allow-writes: true`）时才允许文件写入或进程执行类工具
 - 会话历史会保存 tool call 元数据、tool message 关联以及上下文摘要状态，恢复时尽量重建等价上下文
 
 Entry point: `codeflow/__main__.py`
