@@ -10,6 +10,7 @@ from codeflow.config.settings import (
     RetrySettings,
     Settings,
     ShellToolSettings,
+    SubAgentSettings,
     ToolSettings,
 )
 
@@ -136,6 +137,24 @@ def test_build_runtime_applies_retry_and_agent_settings(tmp_path: Path):
     assert runtime.agent.context.warn_threshold == 0.6
     assert runtime.agent.context.prune_protect_tokens == 111
     assert runtime.agent.context.prune_minimum_tokens == 222
+
+
+def test_build_runtime_applies_subagent_limits_through_agent_initializer(tmp_path: Path):
+    settings = Settings(
+        model=ModelSettings(
+            base_url="https://api.test.com/v1",
+            api_key="test-key",
+            current_model="unknown-model",
+        ),
+        tools=ToolSettings(shell=ShellToolSettings(timeout=5, blocked_commands=[])),
+        subagent=SubAgentSettings(max_threads=2, max_depth=3),
+    )
+
+    runtime = build_runtime(settings=settings, cwd=str(tmp_path))
+
+    registry = runtime.agent.subagent_system._registry
+    assert registry.max_threads == 2
+    assert registry.max_depth == 3
 
 
 def test_build_runtime_wires_verification_tracker(tmp_path: Path):

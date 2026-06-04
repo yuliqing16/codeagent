@@ -55,17 +55,15 @@ class BaselineTracker:
         self._contents.clear()
 
 
-_DEFAULT_BASELINE = BaselineTracker()
-
-
 def get_file_change_status(path: str | Path, baseline: BaselineTracker | None = None) -> str:
     """Return a simple change status relative to CodeFlow's baseline snapshot."""
+    if baseline is None:
+        return "untracked"
     resolved = Path(path).resolve(strict=False)
     key = str(resolved)
-    tracker = baseline or _DEFAULT_BASELINE
-    if not tracker.has(key):
+    if not baseline.has(key):
         return "untracked"
-    baseline_content = tracker.get(key)
+    baseline_content = baseline.get(key)
     if baseline_content is None:
         return "created" if resolved.exists() else "unchanged"
     if not resolved.exists():
@@ -223,7 +221,7 @@ Usage:
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
-        self.baseline = baseline or _DEFAULT_BASELINE
+        self.baseline = baseline if baseline is not None else BaselineTracker()
         self.allow_workspace_escape = allow_workspace_escape
 
     async def execute(
@@ -375,7 +373,7 @@ Usage:
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
-        self.baseline = baseline or _DEFAULT_BASELINE
+        self.baseline = baseline if baseline is not None else BaselineTracker()
         self.allow_workspace_escape = allow_workspace_escape
 
     async def execute(
@@ -461,7 +459,7 @@ Usage:
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
-        self.baseline = baseline or _DEFAULT_BASELINE
+        self.baseline = baseline if baseline is not None else BaselineTracker()
         self.security_level = security_level
         self.allow_workspace_escape = allow_workspace_escape
         # Extra paths allowed for writes outside workspace (e.g. skill dirs).
@@ -631,7 +629,7 @@ Usage:
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
-        self.baseline = baseline or _DEFAULT_BASELINE
+        self.baseline = baseline if baseline is not None else BaselineTracker()
         self.security_level = security_level
         self.allow_workspace_escape = allow_workspace_escape
         # Extra paths allowed for writes outside workspace (e.g. skill dirs).
@@ -771,7 +769,7 @@ Usage:
         self.read_tracker = read_tracker if read_tracker is not None else set()
         self.read_mtimes = read_mtimes if read_mtimes is not None else {}
         self.project_context_loader = project_context_loader
-        self.baseline = baseline or _DEFAULT_BASELINE
+        self.baseline = baseline if baseline is not None else BaselineTracker()
         self.security_level = security_level
         self.allow_workspace_escape = allow_workspace_escape
         # Extra paths allowed for writes outside workspace (e.g. skill dirs).
@@ -882,7 +880,7 @@ class DiffTool(BaseTool):
 
     def __init__(self, workspace_root: Optional[Path | str] = None, baseline: Optional[BaselineTracker] = None):
         self.workspace_root = _normalize_workspace_root(workspace_root)
-        self.baseline = baseline or _DEFAULT_BASELINE
+        self.baseline = baseline if baseline is not None else BaselineTracker()
 
     async def execute(self, file_path: Optional[str] = None) -> str:
         paths: list[Path] = []
@@ -955,7 +953,7 @@ class RevertTool(BaseTool):
 
     def __init__(self, workspace_root: Optional[Path | str] = None, baseline: Optional[BaselineTracker] = None):
         self.workspace_root = _normalize_workspace_root(workspace_root)
-        self.baseline = baseline or _DEFAULT_BASELINE
+        self.baseline = baseline if baseline is not None else BaselineTracker()
         # Extra paths allowed for writes outside workspace (e.g. skill dirs).
         self.allowed_extra_paths: list[Path] = []
 
@@ -1006,7 +1004,7 @@ class PatchApplyTool(BaseTool):
 
     def __init__(self, workspace_root: Optional[Path | str] = None, baseline: Optional[BaselineTracker] = None):
         self.workspace_root = _normalize_workspace_root(workspace_root)
-        self.baseline = baseline or _DEFAULT_BASELINE
+        self.baseline = baseline if baseline is not None else BaselineTracker()
         # Extra paths allowed for writes outside workspace (e.g. skill dirs).
         self.allowed_extra_paths: list[Path] = []
 
@@ -1087,6 +1085,7 @@ def _apply_hunks(original: str, hunks: list[list[str]]) -> str:
     lines = original.splitlines()
     output: list[str] = []
     source_index = 0
+    trailing_newline = original.endswith("\n")
     hunk_re = re.compile(r"@@ -(?P<old_start>\d+)(?:,\d+)? \+(?P<new_start>\d+)(?:,\d+)? @@")
     for hunk in hunks:
         match = hunk_re.match(hunk[0])
@@ -1097,9 +1096,14 @@ def _apply_hunks(original: str, hunks: list[list[str]]) -> str:
             raise ValueError("Overlapping hunks are not supported")
         output.extend(lines[source_index:old_start])
         source_index = old_start
+        last_output_marker: str | None = None
         for raw in hunk[1:]:
             if not raw:
                 raise ValueError("Malformed empty patch line")
+            if raw == r"\ No newline at end of file":
+                if last_output_marker in {" ", "+"}:
+                    trailing_newline = False
+                continue
             marker = raw[0]
             value = raw[1:]
             if marker == " ":
@@ -1107,15 +1111,21 @@ def _apply_hunks(original: str, hunks: list[list[str]]) -> str:
                     raise ValueError(f"Patch context mismatch: {value}")
                 output.append(lines[source_index])
                 source_index += 1
+                trailing_newline = True
+                last_output_marker = marker
             elif marker == "-":
                 if source_index >= len(lines) or lines[source_index] != value:
                     raise ValueError(f"Patch removal mismatch: {value}")
                 source_index += 1
+                last_output_marker = marker
             elif marker == "+":
                 output.append(value)
-            elif raw == r"\ No newline at end of file":
-                continue
+                trailing_newline = True
+                last_output_marker = marker
             else:
                 raise ValueError(f"Unknown patch marker: {marker}")
-    output.extend(lines[source_index:])
-    return "\n".join(output) + ("\n" if original.endswith("\n") or output else "")
+    tail = lines[source_index:]
+    output.extend(tail)
+    if tail:
+        trailing_newline = original.endswith("\n")
+    return "\n".join(output) + ("\n" if output and trailing_newline else "")

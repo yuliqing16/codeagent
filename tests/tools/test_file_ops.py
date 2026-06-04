@@ -524,13 +524,14 @@ async def test_write_strict_mode_detects_external_modification(tmp_path: Path):
 
 @_pytest.mark.asyncio
 async def test_diff_shows_workspace_changes(tmp_path: Path):
-    from codeflow.tools.file_ops import DiffTool, FileReadTool, EditTool
+    from codeflow.tools.file_ops import BaselineTracker, DiffTool, FileReadTool, EditTool
 
     file_path = tmp_path / "code.py"
     file_path.write_text("x = 1\n")
-    read = FileReadTool(workspace_root=tmp_path)
-    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
-    diff = DiffTool(workspace_root=tmp_path)
+    baseline = BaselineTracker()
+    read = FileReadTool(workspace_root=tmp_path, baseline=baseline)
+    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker, baseline=baseline)
+    diff = DiffTool(workspace_root=tmp_path, baseline=baseline)
 
     await read.execute(file_path=str(file_path))
     await edit.execute(file_path=str(file_path), old_string="x = 1", new_string="x = 2")
@@ -544,13 +545,14 @@ async def test_diff_shows_workspace_changes(tmp_path: Path):
 
 @_pytest.mark.asyncio
 async def test_revert_own_changes_restores_snapshot(tmp_path: Path):
-    from codeflow.tools.file_ops import EditTool, FileReadTool, RevertTool
+    from codeflow.tools.file_ops import BaselineTracker, EditTool, FileReadTool, RevertTool
 
     file_path = tmp_path / "code.py"
     file_path.write_text("x = 1\n")
-    read = FileReadTool(workspace_root=tmp_path)
-    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
-    revert = RevertTool(workspace_root=tmp_path)
+    baseline = BaselineTracker()
+    read = FileReadTool(workspace_root=tmp_path, baseline=baseline)
+    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker, baseline=baseline)
+    revert = RevertTool(workspace_root=tmp_path, baseline=baseline)
 
     await read.execute(file_path=str(file_path))
     await edit.execute(file_path=str(file_path), old_string="x = 1", new_string="x = 2")
@@ -578,6 +580,40 @@ async def test_patch_apply_applies_unified_diff(tmp_path: Path):
 
     assert "Applied patch" in result
     assert file_path.read_text() == "x = 2\n"
+
+
+@_pytest.mark.asyncio
+async def test_patch_apply_respects_no_newline_marker(tmp_path: Path):
+    from codeflow.tools.file_ops import PatchApplyTool
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("x = 1", encoding="utf-8")
+    patch = """--- a/code.py
++++ b/code.py
+@@ -1 +1 @@
+-x = 1
++x = 2
+\\ No newline at end of file
+"""
+    tool = PatchApplyTool(workspace_root=tmp_path)
+
+    result = await tool.execute(patch=patch)
+
+    assert "Applied patch" in result
+    assert file_path.read_text(encoding="utf-8") == "x = 2"
+
+
+def test_file_tools_default_baselines_are_instance_scoped(tmp_path: Path):
+    from codeflow.tools.file_ops import FileReadTool, get_file_change_status
+
+    file_path = tmp_path / "code.py"
+    file_path.write_text("x = 1\n", encoding="utf-8")
+
+    first = FileReadTool(workspace_root=tmp_path)
+    second = FileReadTool(workspace_root=tmp_path)
+
+    assert first.baseline is not second.baseline
+    assert get_file_change_status(file_path) == "untracked"
 
 
 # ──────────────────────────────────────────────────────────

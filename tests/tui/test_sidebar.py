@@ -118,12 +118,13 @@ def test_sidebar_state_includes_verification_status():
 
 
 def test_sidebar_files_mark_changed_files(tmp_path):
-    from codeflow.tools.file_ops import DiffTool, EditTool, FileReadTool
+    from codeflow.tools.file_ops import BaselineTracker, EditTool, FileReadTool
 
     file_path = tmp_path / "changed.py"
     file_path.write_text("x = 1\n")
-    read = FileReadTool(workspace_root=tmp_path)
-    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker)
+    baseline = BaselineTracker()
+    read = FileReadTool(workspace_root=tmp_path, baseline=baseline)
+    edit = EditTool(workspace_root=tmp_path, read_tracker=read.read_tracker, baseline=baseline)
 
     import asyncio
 
@@ -139,6 +140,7 @@ def test_sidebar_files_mark_changed_files(tmp_path):
         skills={},
         stats=SessionStats(),
         collaboration_mode=CollaborationMode.BUILD,
+        baseline=baseline,
     )
 
     assert state.loaded_files[0].status == "changed"

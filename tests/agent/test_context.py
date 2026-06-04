@@ -209,6 +209,39 @@ def test_conversation_layer_keeps_tool_call_pairs_atomic_under_budget():
         )
 
 
+def test_conversation_layer_regroups_tool_results_by_tool_call_id():
+    layer = ConversationLayer()
+    layer.add_message(
+        Message(
+            role="assistant",
+            tool_calls=[ToolCall(id="call-1", name="Read", arguments="{}")],
+        )
+    )
+    layer.add_message(Message(role="user", content="interruption"))
+    layer.add_message(Message(role="tool", tool_call_id="call-1", content="result"))
+
+    rendered = layer.render()
+
+    assert [message["role"] for message in rendered] == ["assistant", "tool", "user"]
+    assert rendered[1]["tool_call_id"] == "call-1"
+
+
+def test_should_compact_is_not_reentrant():
+    ctx = ContextManager(max_tokens=100)
+    calls = 0
+
+    def recursive_count_tokens():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            assert ctx._should_compact() is False
+        return 100
+
+    ctx.count_tokens = recursive_count_tokens
+
+    assert ctx._should_compact() is True
+
+
 def test_count_rendered_tokens_includes_pending_user_message():
     ctx = ContextManager(max_tokens=8000)
 
@@ -218,6 +251,25 @@ def test_count_rendered_tokens_includes_pending_user_message():
     )
 
     assert projected > baseline
+
+
+@pytest.mark.asyncio
+async def test_auto_compress_caps_accumulated_summary_tokens():
+    class MockClient:
+        async def complete(self, messages):
+            return "new summary " * 40
+
+    ctx = ContextManager(max_tokens=2000)
+    ctx.conversation_layer.summary = "old summary " * 1000
+    for i in range(8):
+        ctx.add_message("user", f"message {i}")
+
+    summary = await ctx.auto_compress(MockClient(), add_continue_prompt=False)
+
+    assert summary
+    merged = ctx.conversation_layer.summary
+    assert "new summary" in merged
+    assert len(ctx.conversation_layer._encoder.encode(merged)) <= ctx._summary_token_limit()
 
 
 def test_build_messages_includes_extra_system_prompts():

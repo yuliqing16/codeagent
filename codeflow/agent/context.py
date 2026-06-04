@@ -22,6 +22,7 @@ Design principles (informed by Claude Code and Codex CLI architectures):
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any, Tuple
+import asyncio
 import math
 import time
 import os
@@ -329,17 +330,38 @@ class ConversationLayer(ContextLayer):
     def _group_messages(self, messages: List[Message]) -> List[List[Message]]:
         """Group assistant tool calls with their subsequent tool results."""
         groups: List[List[Message]] = []
+        consumed_tool_indexes: set[int] = set()
         index = 0
 
         while index < len(messages):
+            if index in consumed_tool_indexes:
+                index += 1
+                continue
+
             message = messages[index]
             if message.role == "assistant" and message.tool_calls:
                 group = [message]
-                index += 1
-                while index < len(messages) and messages[index].role == "tool":
-                    group.append(messages[index])
-                    index += 1
+                expected_ids = [tc.id for tc in message.tool_calls if tc.id]
+                expected_set = set(expected_ids)
+                matched_tools: dict[str, Message] = {}
+                lookahead = index + 1
+                while lookahead < len(messages) and len(matched_tools) < len(expected_set):
+                    candidate = messages[lookahead]
+                    if (
+                        candidate.role == "tool"
+                        and candidate.tool_call_id in expected_set
+                        and candidate.tool_call_id not in matched_tools
+                    ):
+                        matched_tools[candidate.tool_call_id] = candidate
+                        consumed_tool_indexes.add(lookahead)
+                    lookahead += 1
+                group.extend(
+                    matched_tools[tool_call_id]
+                    for tool_call_id in expected_ids
+                    if tool_call_id in matched_tools
+                )
                 groups.append(group)
+                index += 1
                 continue
 
             groups.append([message])
@@ -572,6 +594,7 @@ class ContextManager:
         self._output_reserve_min = 2048
         self._output_reserve_max = 8192
         self.last_overflow: Optional[str] = None
+        self._compact_check_depth = 0
     
     def add_message(
         self,
@@ -1254,6 +1277,9 @@ class ContextManager:
         to max_tokens.  Returns True when the ratio exceeds 0.8 (80%).
         """
         if ratio is None:
+            if self._compact_check_depth > 0:
+                return False
+            self._compact_check_depth += 1
             try:
                 # Use cached token count if available to avoid recursion
                 # (build_messages calls micro_compact, which calls _should_compact)
@@ -1264,7 +1290,43 @@ class ContextManager:
                     ratio = self.count_tokens() / self.max_tokens
             except ZeroDivisionError:
                 return False
+            finally:
+                self._compact_check_depth -= 1
         return ratio >= 0.80
+
+    def _summary_token_limit(self) -> int:
+        """Maximum tokens retained for accumulated compression summaries."""
+        return max(256, int(self.max_tokens * 0.10))
+
+    def _count_summary_tokens(self, text: str) -> int:
+        return len(self.conversation_layer._encoder.encode(text))
+
+    def _trim_summary_to_token_limit(self, summary: str, max_tokens: int) -> str:
+        tokens = self.conversation_layer._encoder.encode(summary)
+        if len(tokens) <= max_tokens:
+            return summary
+        return self.conversation_layer._encoder.decode(tokens[-max_tokens:])
+
+    def _merge_summary_with_limit(self, existing: str, summary: str) -> str:
+        summary = summary.strip()
+        if not existing:
+            return self._trim_summary_to_token_limit(summary, self._summary_token_limit())
+
+        limit = self._summary_token_limit()
+        parts = [part.strip() for part in existing.split("\n\n") if part.strip()]
+        parts.append(summary)
+
+        kept: list[str] = []
+        for part in reversed(parts):
+            candidate_parts = [part, *kept]
+            candidate = "\n\n".join(candidate_parts)
+            if self._count_summary_tokens(candidate) <= limit:
+                kept.insert(0, part)
+                continue
+            if not kept:
+                kept = [self._trim_summary_to_token_limit(part, limit)]
+            break
+        return "\n\n".join(kept)
 
     def _build_compression_messages(
         self,
@@ -1365,8 +1427,6 @@ class ContextManager:
         Returns:
             The generated summary string
         """
-        import asyncio
-        
         messages = self.conversation_layer.messages
         if len(messages) <= 2:
             return ""
@@ -1413,10 +1473,10 @@ class ContextManager:
         # the conversation layer, so the stable prefix above it remains
         # byte-identical → fork-compact preserves KV-cache hits.
         existing = self.conversation_layer.summary or ""
-        if existing:
-            self.conversation_layer.summary = f"{existing}\n\n{summary}"
-        else:
-            self.conversation_layer.summary = summary
+        self.conversation_layer.summary = self._merge_summary_with_limit(
+            existing,
+            summary,
+        )
 
         # Prune old messages
         self.conversation_layer.prune_older_messages(len(to_summarize))

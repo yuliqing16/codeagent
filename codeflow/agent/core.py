@@ -54,6 +54,8 @@ class Agent:
         default_tool_timeout_ms: Optional[int] = 300_000,
         verification_status=None,
         agent_roles=None,
+        subagent_max_threads: int = 6,
+        subagent_max_depth: int = 1,
     ):
         self.model_client = model_client
         self.context = context or ContextManager()
@@ -73,6 +75,8 @@ class Agent:
         self.on_collaboration_mode_change = on_collaboration_mode_change
         self.default_tool_timeout_ms = default_tool_timeout_ms
         self.verification_status = verification_status
+        self._subagent_max_threads = subagent_max_threads
+        self._subagent_max_depth = subagent_max_depth
         self.collaboration_mode = CollaborationMode.BUILD
         self._cancelled = False
         self._tool_turns_since_todo = 0
@@ -140,7 +144,7 @@ class Agent:
                     # keep-alive request.  Include tool specs so the
                     # tool-definition portion of the prefix is also kept warm.
                     messages = self.context.build_messages()
-                    tool_specs = self.tools.to_openai_specs()
+                    tool_specs = self.tools.to_openai_tools()
                     if not tool_specs:
                         tool_specs = None
                     # Only send the stable prefix (first 1-3 messages)
@@ -232,6 +236,9 @@ class Agent:
 
             self._inject_plan_state()
             messages = self.context.build_messages(extra_system_prompts=extra_system_prompts)
+            tool_specs = self.tools.to_openai_tools(allowed_names=allowed_tool_names)
+            if not tool_specs:
+                tool_specs = None
 
             # Warmup: if context was compressed/pruned, rebuild prefix cache.
             # Include tool specs in the warmup request — most API providers
@@ -258,10 +265,6 @@ class Agent:
                 except Exception:
                     pass  # Warmup failure is non-fatal
                 self.context._clear_warmup_flag()
-
-            tool_specs = self.tools.to_openai_tools(allowed_names=allowed_tool_names)
-            if not tool_specs:
-                tool_specs = None
             
             # Log model request
             debug.log_model_request(
@@ -599,7 +602,7 @@ class Agent:
             registry.register(cloned_tool)
         return registry
 
-    async def initialize_subagent_system(self) -> SubAgentSystem:
+    def create_subagent_system(self) -> SubAgentSystem:
         if self.subagent_system is not None:
             return self.subagent_system
 
@@ -619,12 +622,17 @@ class Agent:
         self.subagent_system = SubAgentSystem(
             model_client=self.model_client,
             role_loader=role_loader,
+            max_threads=self._subagent_max_threads,
+            max_depth=self._subagent_max_depth,
             on_event=self.on_subagent_event,
             create_subagent_context=self._create_subagent_context,
             create_subagent_tool_registry=self._create_subagent_tool_registry,
             parent_messages=list(self.context.conversation_layer.messages),
         )
         return self.subagent_system
+
+    async def initialize_subagent_system(self) -> SubAgentSystem:
+        return self.create_subagent_system()
 
     async def run_command_subagent(
         self,

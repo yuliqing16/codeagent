@@ -2,7 +2,7 @@ import pytest
 import asyncio
 import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from codeflow.agent.core import Agent
 from codeflow.agent.tool_execution import aggregate_tool_call_chunks, parse_tool_arguments
 from codeflow.collaboration import CollaborationMode
@@ -136,6 +136,63 @@ async def test_agent_records_usage_for_each_tool_turn_model_request(httpx_mock):
         ("test-model", 150, 7, 120),
     ]
     await client.close()
+
+
+@pytest.mark.asyncio
+async def test_process_warmup_includes_current_tool_specs():
+    class MockTool(BaseTool):
+        name = "echo"
+        description = "Echo"
+        parameters = {"type": "object", "properties": {}}
+
+        async def execute(self):
+            return "ok"
+
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    mock_client._warm_cache = AsyncMock(return_value=True)
+
+    async def mock_stream(*args, **kwargs):
+        from codeflow.model.client import StreamChunk
+
+        yield StreamChunk(content="Done", finish_reason="stop")
+
+    mock_client.stream = mock_stream
+
+    agent = Agent(model_client=mock_client)
+    agent.tools.register(MockTool())
+    agent.context._needs_warmup = True
+
+    async for _ in agent.process("Hi"):
+        pass
+
+    mock_client._warm_cache.assert_awaited_once()
+    warmup_tools = mock_client._warm_cache.await_args.kwargs["tools"]
+    assert any(tool["function"]["name"] == "echo" for tool in warmup_tools)
+
+
+@pytest.mark.asyncio
+async def test_cache_keepalive_uses_registry_openai_tools(monkeypatch):
+    mock_client = MagicMock()
+    mock_client.current_model = "test-model"
+    mock_client._warm_cache = AsyncMock(return_value=True)
+
+    agent = Agent(model_client=mock_client)
+
+    sleep_calls = 0
+
+    async def fake_sleep(delay):
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls > 1:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr("codeflow.agent.core.asyncio.sleep", fake_sleep)
+
+    await agent._cache_keepalive_loop()
+
+    mock_client._warm_cache.assert_awaited_once()
+    assert mock_client._warm_cache.await_args.kwargs["tools"]
 
 
 @pytest.mark.asyncio
