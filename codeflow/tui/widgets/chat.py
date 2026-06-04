@@ -9,6 +9,8 @@ from textual.events import Key
 from textual.message import Message
 from textual.widgets import Input, Markdown, Static
 
+from codeflow.tui.widgets.tool_call import ToolCallGroupWidget
+
 
 PLAN_BLOCK_RE = re.compile(r"```plan\s*\n(.*?)\n```", re.DOTALL)
 DECISION_BLOCK_RE = re.compile(r"```decision\s*\n(.*?)\n```", re.DOTALL)
@@ -694,14 +696,17 @@ class ChatWidget(ScrollableContainer):
         self._latest_plan_markdown: str | None = None
         self._plan_widget: PlanCardWidget | None = None
         self._decision_widget: DecisionSelectorWidget | None = None
+        self._active_tool_group: ToolCallGroupWidget | None = None
 
     def compose(self):
         yield from []
 
     def _mount_message_widget(self, role: str, content: str, thinking: str = ""):
+        self._close_active_tool_group()
         self.mount(MessageWidget(role, content, thinking=thinking))
 
     def _mount_assistant_response(self, content: str):
+        self._close_active_tool_group()
         prose, plan = extract_plan_block(content)
         prose, decision_prompt = extract_decision_prompt(prose)
 
@@ -726,6 +731,7 @@ class ChatWidget(ScrollableContainer):
         render_as_tree: bool = False,
     ):
         """Render the latest plan card, replacing any previous plan card."""
+        self._close_active_tool_group()
         self._latest_plan_markdown = plan_markdown
         if self._plan_widget is not None and self._plan_widget.parent is not None:
             self._plan_widget.remove()
@@ -739,6 +745,7 @@ class ChatWidget(ScrollableContainer):
 
     def show_decision_prompt(self, prompt: DecisionPrompt):
         """Render a decision prompt without adding an assistant transcript message."""
+        self._close_active_tool_group()
         self.dismiss_decision_prompt()
         self._decision_widget = DecisionSelectorWidget(prompt)
         self.mount(self._decision_widget)
@@ -754,6 +761,7 @@ class ChatWidget(ScrollableContainer):
         self.scroll_end(animate=False)
 
     def ensure_streaming(self) -> StreamingMessageWidget:
+        self._close_active_tool_group()
         if self._streaming_widget is None:
             self._streaming_widget = StreamingMessageWidget()
             self.mount(self._streaming_widget)
@@ -786,11 +794,17 @@ class ChatWidget(ScrollableContainer):
         self.scroll_end(animate=False)
 
     def add_tool_call(self, widget: "ToolCallWidget"):
-        self.mount(widget)
+        if self._active_tool_group is None:
+            self._active_tool_group = ToolCallGroupWidget()
+            self._active_tool_group.add_tool_call(widget)
+            self.mount(self._active_tool_group)
+        else:
+            self._active_tool_group.add_tool_call(widget)
         self.scroll_end(animate=False)
 
     def add_subagent_card(self, widget: "SubAgentWidget"):
         """Mount a SubAgentWidget into the chat flow."""
+        self._close_active_tool_group()
         self.mount(widget)
         self.scroll_end(animate=False)
 
@@ -803,11 +817,15 @@ class ChatWidget(ScrollableContainer):
                 self._decision_widget.remove()
             self._decision_widget = None
 
+    def _close_active_tool_group(self):
+        self._active_tool_group = None
+
     def clear(self):
         self._messages.clear()
         self._streaming_widget = None
         self._latest_plan_markdown = None
         self._plan_widget = None
         self._decision_widget = None
+        self._active_tool_group = None
         for child in list(self.children):
             child.remove()

@@ -27,6 +27,7 @@ from codeflow.tui.widgets.input import UserInput, InputMode, CommandCompleter, I
 from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.preview import PreviewWidget
 from codeflow.tui.widgets.sidebar import AgentSidebarWidget, SidebarTab
+from codeflow.tui.widgets.tool_call import ToolCallGroupWidget
 from codeflow.tui.screens.model_select import EndpointManagerScreen
 
 
@@ -813,6 +814,31 @@ class TestShellCommand:
                     session = app.session_manager.get_current_session()
                     assert session is not None
                     assert session.files[0].path == tmp.name
+
+    @pytest.mark.asyncio
+    async def test_consecutive_tool_calls_render_single_collapsed_group(self, mock_settings):
+        """Back-to-back tool events should share one collapsed chat group."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+
+                app._on_tool_start("Read", {"file_path": "a.py"}, "call-1")
+                app._on_tool_end("Read", "line 1", 5.0, "call-1")
+                app._on_tool_start("Grep", {"pattern": "foo"}, "call-2")
+                app._on_tool_end("Grep", "match", 8.0, "call-2")
+                await pilot.pause()
+
+                groups = list(chat.query(ToolCallGroupWidget))
+                assert len(groups) == 1
+                assert groups[0].expanded is False
+                assert [widget.tool_name for widget in groups[0].tool_calls] == [
+                    "Read",
+                    "Grep",
+                ]
+                assert groups[0].summary_text == (
+                    "▸ Tools 2 · Read, Grep · 13.0ms · 2 lines, 11 chars"
+                )
 
     @pytest.mark.asyncio
     async def test_todo_write_tool_result_renders_plan_card_in_chat(self, mock_settings):

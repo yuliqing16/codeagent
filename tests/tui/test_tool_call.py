@@ -1,5 +1,5 @@
 import pytest
-from codeflow.tui.widgets.tool_call import ToolCallWidget
+from codeflow.tui.widgets.tool_call import ToolCallGroupWidget, ToolCallWidget
 
 
 def test_tool_call_widget_initial_state():
@@ -184,3 +184,49 @@ def test_tool_call_widget_integration():
     app = TestApp()
     # Just verify it can be composed
     assert True
+
+
+def test_tool_call_group_widget_collapses_multiple_tool_calls():
+    group = ToolCallGroupWidget()
+    read = ToolCallWidget(
+        call_id="call-read",
+        tool_name="Read",
+        args={"file_path": "codeflow/tui/app.py"},
+    )
+    grep = ToolCallWidget(
+        call_id="call-grep",
+        tool_name="Grep",
+        args={"pattern": "ToolCallWidget"},
+    )
+
+    group.add_tool_call(read)
+    group.add_tool_call(grep)
+
+    assert group.expanded is False
+    assert group.tool_calls == [read, grep]
+    assert group.summary_text == "▸ Tools 2 · Read, Grep · 2 running"
+
+    read.set_result("line 1\nline 2", 5.0)
+    grep.set_result("match", 8.0)
+
+    assert group.summary_text == "▸ Tools 2 · Read, Grep · 13.0ms · 3 lines, 18 chars"
+
+
+def test_tool_call_group_widget_click_expands_tool_stream():
+    group = ToolCallGroupWidget()
+    tool = ToolCallWidget(call_id="call-1", tool_name="Bash", args={"command": "pytest"})
+    group.add_tool_call(tool)
+    tool.set_result("passed", 100.0)
+
+    class Event:
+        stopped = False
+
+        def stop(self):
+            self.stopped = True
+
+    event = Event()
+    group.on_click(event)
+
+    assert event.stopped is True
+    assert group.expanded is True
+    assert group.summary_text == "▾ Tools 1 · Bash · 100.0ms · 1 line, 6 chars"

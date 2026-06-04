@@ -13,6 +13,7 @@ from codeflow.tui.widgets.chat import (
     extract_decision_prompt,
     extract_plan_block,
 )
+from codeflow.tui.widgets.tool_call import ToolCallGroupWidget, ToolCallWidget
 
 
 def _css_rule(css: str, selector: str) -> str:
@@ -84,6 +85,45 @@ def test_chat_widget_finish_streaming():
     assert len(widget._messages) == 1
     assert widget._messages[0] == ("assistant", "Response content")
     mock_streaming.remove.assert_called_once()
+
+
+def test_chat_widget_groups_consecutive_tool_calls():
+    widget = ChatWidget()
+    widget.mount = MagicMock()
+    widget.scroll_end = MagicMock()
+    read = ToolCallWidget("call-1", "Read", {"file_path": "a.py"})
+    grep = ToolCallWidget("call-2", "Grep", {"pattern": "foo"})
+
+    widget.add_tool_call(read)
+    widget.add_tool_call(grep)
+
+    assert widget.mount.call_count == 1
+    mounted = widget.mount.call_args.args[0]
+    assert isinstance(mounted, ToolCallGroupWidget)
+    assert mounted.tool_calls == [read, grep]
+    assert mounted.summary_text == "▸ Tools 2 · Read, Grep · 2 running"
+
+
+def test_chat_widget_starts_new_tool_group_after_message():
+    widget = ChatWidget()
+    widget.mount = MagicMock()
+    widget.scroll_end = MagicMock()
+
+    first = ToolCallWidget("call-1", "Read", {"file_path": "a.py"})
+    second = ToolCallWidget("call-2", "Grep", {"pattern": "foo"})
+
+    widget.add_tool_call(first)
+    widget.add_message("assistant", "Done.")
+    widget.add_tool_call(second)
+
+    groups = [
+        call.args[0]
+        for call in widget.mount.call_args_list
+        if isinstance(call.args[0], ToolCallGroupWidget)
+    ]
+    assert len(groups) == 2
+    assert groups[0].tool_calls == [first]
+    assert groups[1].tool_calls == [second]
 
 
 def test_chat_widget_finish_streaming_with_thinking():

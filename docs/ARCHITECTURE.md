@@ -138,7 +138,7 @@ Tool execution uses the tool metadata declared on `BaseTool`:
 - `default_timeout_ms` on a tool overrides the runtime default; otherwise `tools.default_timeout_ms` is used.
 - Results are still appended to context in the original tool-call order so provider `tool_call_id` associations remain valid.
 
-The TUI receives `on_tool_start` / `on_tool_end` callbacks for compact one-line events. Completed tool events can be expanded in chat, while the sidebar stores target/result previews for recent tools.
+The TUI receives `on_tool_start` / `on_tool_end` callbacks and groups consecutive tool calls into one collapsible chat event. Expanding the group reveals the compact per-tool rows; completed tool rows can still be expanded for full output, while the sidebar stores target/result previews for recent tools.
 
 Verification data flow:
 1. `VerifyTool` executes a command or discovers one from project files.

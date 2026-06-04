@@ -1,5 +1,6 @@
 """Compact tool call display widget."""
 
+from textual.containers import Vertical
 from textual.widgets import Static
 from textual.events import Click
 from rich.text import Text
@@ -82,6 +83,7 @@ class ToolCallWidget(Static):
         self._summary_text = ""
         self._expanded = False
         self._detail_text = ""
+        self._group: "ToolCallGroupWidget | None" = None
         self.add_class("tool-event")
         
         self._summary_widget: Static | None = None
@@ -127,6 +129,10 @@ class ToolCallWidget(Static):
     @property
     def detail_text(self) -> str:
         return self._detail_text
+
+    def attach_to_group(self, group: "ToolCallGroupWidget"):
+        """Register the containing group so summary updates stay synchronized."""
+        self._group = group
     
     def compose(self):
         self._summary_widget = Static(self._build_summary_line(), classes="summary")
@@ -225,6 +231,8 @@ class ToolCallWidget(Static):
         self.remove_class("error")
         self.add_class(self._status)
         self._refresh_summary()
+        if self._group is not None:
+            self._group.refresh_summary()
 
     def expand(self):
         """Toggle full result visibility for the selected tool call."""
@@ -246,3 +254,208 @@ class ToolCallWidget(Static):
         event.stop()
         if self._status != "running":
             self.expand()
+
+
+class ToolCallGroupWidget(Static):
+    """A collapsible group for consecutive tool call events."""
+
+    DEFAULT_CSS = """
+    ToolCallGroupWidget {
+        height: auto;
+        margin: 0 0 1 0;
+        padding: 0 1;
+        background: #0f172380;
+        border: solid #2d5f8a;
+    }
+
+    ToolCallGroupWidget.running {
+        color: #d6a84f;
+        border-left: thick #d6a84f;
+    }
+
+    ToolCallGroupWidget.success {
+        color: #8fbf8f;
+        border-left: thick #8fbf8f;
+    }
+
+    ToolCallGroupWidget.error {
+        color: #d9534f;
+        border-left: thick #d9534f;
+    }
+
+    ToolCallGroupWidget .tool-group-header {
+        color: #b0bfcf;
+        height: auto;
+        margin: 0;
+        padding: 0;
+    }
+
+    ToolCallGroupWidget .tool-group-body {
+        height: auto;
+        margin: 1 0 0 0;
+        padding: 0;
+    }
+
+    ToolCallWidget.grouped {
+        margin: 0;
+        border: none;
+        background: transparent;
+    }
+    """
+
+    MAX_TOOL_NAMES = 3
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._tool_calls: list[ToolCallWidget] = []
+        self._expanded = False
+        self._summary_text = ""
+        self._header_widget: Static | None = None
+        self._body_widget: Vertical | None = None
+        self.add_class("tool-event")
+        self.add_class("tool-group")
+        self.refresh_summary()
+
+    @property
+    def tool_calls(self) -> list[ToolCallWidget]:
+        return self._tool_calls
+
+    @property
+    def expanded(self) -> bool:
+        return self._expanded
+
+    @property
+    def summary_text(self) -> str:
+        return self._summary_text
+
+    @property
+    def status(self) -> str:
+        if any(widget.status == "running" for widget in self._tool_calls):
+            return "running"
+        if any(widget.status == "error" for widget in self._tool_calls):
+            return "error"
+        return "success" if self._tool_calls else "running"
+
+    def compose(self):
+        self._header_widget = Static(
+            self._build_summary_line(),
+            classes="tool-group-header",
+        )
+        yield self._header_widget
+
+        self._body_widget = Vertical(*self._tool_calls, classes="tool-group-body")
+        self._body_widget.display = self._expanded
+        yield self._body_widget
+        self._sync_status_class()
+
+    def add_tool_call(self, widget: ToolCallWidget):
+        """Append a tool event to this collapsed run."""
+        widget.add_class("grouped")
+        widget.attach_to_group(self)
+        self._tool_calls.append(widget)
+        if (
+            self._body_widget is not None
+            and self.is_mounted
+            and widget.parent is None
+        ):
+            self._body_widget.mount(widget)
+        self.refresh_summary()
+
+    def refresh_summary(self):
+        self._summary_text = self._build_summary_text()
+        self._sync_status_class()
+        if self._header_widget is not None:
+            self._header_widget.update(self._build_summary_line())
+
+    def toggle(self):
+        self._expanded = not self._expanded
+        if self._body_widget is not None:
+            self._body_widget.display = self._expanded
+        self.refresh_summary()
+
+    def expand(self):
+        if not self._expanded:
+            self.toggle()
+
+    def collapse(self):
+        if self._expanded:
+            self.toggle()
+
+    def _build_summary_text(self) -> str:
+        count = len(self._tool_calls)
+        icon = "▾" if self._expanded else "▸"
+        parts = [f"{icon} Tools {count}"]
+
+        names = self._tool_name_summary()
+        if names:
+            parts.append(names)
+
+        running_count = sum(
+            1 for widget in self._tool_calls if widget.status == "running"
+        )
+        if running_count:
+            parts.append(f"{running_count} running")
+            return " · ".join(parts)
+
+        error_count = sum(1 for widget in self._tool_calls if widget.status == "error")
+        if error_count:
+            label = "error" if error_count == 1 else "errors"
+            parts.append(f"{error_count} {label}")
+
+        parts.append(f"{self._elapsed_ms():.1f}ms")
+        parts.append(self._result_summary())
+        return " · ".join(parts)
+
+    def _tool_name_summary(self) -> str:
+        names = [widget.tool_name for widget in self._tool_calls]
+        if not names:
+            return ""
+
+        visible = names[: self.MAX_TOOL_NAMES]
+        suffix = ""
+        if len(names) > self.MAX_TOOL_NAMES:
+            suffix = f" +{len(names) - self.MAX_TOOL_NAMES}"
+        return ", ".join(visible) + suffix
+
+    def _elapsed_ms(self) -> float:
+        return sum(
+            widget.elapsed_ms
+            for widget in self._tool_calls
+            if widget.status != "running"
+        )
+
+    def _result_summary(self) -> str:
+        line_count = 0
+        char_count = 0
+        for widget in self._tool_calls:
+            if widget.status == "running":
+                continue
+            result = widget.result
+            char_count += len(result)
+            if result:
+                line_count += len(result.split("\n"))
+
+        line_label = "line" if line_count == 1 else "lines"
+        char_label = "char" if char_count == 1 else "chars"
+        return f"{line_count} {line_label}, {char_count} {char_label}"
+
+    def _build_summary_line(self) -> Text:
+        styles = {
+            "running": "#d6a84f",
+            "success": "#8fbf8f",
+            "error": "#d9534f",
+        }
+        return Text(
+            self._summary_text,
+            style=Style(color=styles.get(self.status, "#8b9bb0")),
+        )
+
+    def _sync_status_class(self):
+        self.remove_class("running")
+        self.remove_class("success")
+        self.remove_class("error")
+        self.add_class(self.status)
+
+    def on_click(self, event: Click):
+        event.stop()
+        self.toggle()
