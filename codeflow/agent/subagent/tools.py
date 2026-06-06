@@ -22,9 +22,17 @@ SUBAGENT_TOOL_SCHEMAS = [
                         "type": "string",
                         "description": "The task description for the subagent",
                     },
+                    "description": {
+                        "type": "string",
+                        "description": "Optional short label for the subagent task.",
+                    },
                     "agent_type": {
                         "type": "string",
                         "description": "Agent type. Defaults to 'general-purpose'. Available: explore, plan, general-purpose, plus custom agents from .codeflow/agents/*.toml.",
+                    },
+                    "subagent_type": {
+                        "type": "string",
+                        "description": "Alias for agent_type.",
                     },
                     "model": {
                         "type": "string",
@@ -55,14 +63,13 @@ SUBAGENT_TOOL_SCHEMAS = [
                     "targets": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "List of subagent task IDs to wait for",
+                        "description": "List of subagent task IDs to wait for. If omitted or empty, waits for all active or completed subagents.",
                     },
                     "timeout": {
                         "type": "number",
                         "description": "Maximum wait time in seconds. Defaults to the configured SubAgent timeout.",
                     },
                 },
-                "required": ["targets"],
                 "additionalProperties": False,
             },
         },

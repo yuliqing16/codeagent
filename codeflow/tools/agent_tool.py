@@ -120,9 +120,17 @@ class SpawnAgentTool(BaseTool):
                 "type": "string",
                 "description": "The task description for the subagent",
             },
+            "description": {
+                "type": "string",
+                "description": "Optional short label for the subagent task",
+            },
             "agent_type": {
                 "type": "string",
                 "description": "Subagent type, such as general-purpose, explore, plan, or a custom agent",
+            },
+            "subagent_type": {
+                "type": "string",
+                "description": "Alias for agent_type",
             },
             "model": {
                 "type": "string",
@@ -147,11 +155,15 @@ class SpawnAgentTool(BaseTool):
     async def execute(
         self,
         message: str,
+        description: Optional[str] = None,
         agent_type: str = "general-purpose",
+        subagent_type: Optional[str] = None,
         model: Optional[str] = None,
         fork_turns: Optional[int] = None,
         allow_writes: bool = False,
     ) -> str:
+        del description
+        resolved_agent_type = subagent_type or agent_type or "general-purpose"
         overrides = {"allow_writes": bool(allow_writes)}
         if model:
             overrides["model"] = model
@@ -160,7 +172,7 @@ class SpawnAgentTool(BaseTool):
         try:
             handle = await self._system.spawn(
                 message,
-                agent_type=agent_type or "general-purpose",
+                agent_type=resolved_agent_type,
                 **overrides,
             )
         except Exception as exc:
@@ -183,23 +195,28 @@ class WaitAgentsTool(BaseTool):
             "targets": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Subagent task IDs to wait for",
+                "description": "Subagent task IDs to wait for. If omitted or empty, waits for all active or completed subagents.",
             },
             "timeout": {
                 "type": "number",
                 "description": "Maximum wait time per target in seconds. Defaults to the configured SubAgent timeout.",
             },
         },
-        "required": ["targets"],
         "additionalProperties": False,
     }
 
     def __init__(self, subagent_system) -> None:
         self._system = subagent_system
 
-    async def execute(self, targets: list[str], timeout: Optional[float] = None) -> str:
+    async def execute(self, targets: Optional[list[str]] = None, timeout: Optional[float] = None) -> str:
         if not targets:
-            return "Error: targets must not be empty"
+            list_waitable = getattr(self._system, "list_waitable_task_ids", None)
+            if callable(list_waitable):
+                targets = list(list_waitable())
+            else:
+                targets = [handle.task_id for handle in self._system.list_agents()]
+        if not targets:
+            return "Error: no subagents to wait for"
         wait_timeout = timeout if timeout is not None else getattr(self._system, "default_timeout", 1800)
         lines: list[str] = []
         for target in targets:

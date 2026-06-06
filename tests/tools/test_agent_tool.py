@@ -355,6 +355,28 @@ async def test_spawn_agent_tool_starts_background_subagent_with_read_only_defaul
 
 
 @pytest.mark.asyncio
+async def test_spawn_agent_tool_accepts_agent_tool_style_aliases():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_handle = MagicMock()
+    mock_handle.task_id = "bg-2"
+    mock_handle.path = "bg-2"
+    mock_handle.status.value = "running"
+    mock_system.spawn = AsyncMock(return_value=mock_handle)
+
+    tool = SpawnAgentTool(mock_system)
+    result = await tool.execute(
+        description="inspect model layer",
+        message="inspect",
+        subagent_type="explore",
+    )
+
+    assert "bg-2" in result
+    spawn_kwargs = mock_system.spawn.await_args.kwargs
+    assert spawn_kwargs["agent_type"] == "explore"
+    assert spawn_kwargs["allow_writes"] is False
+
+
+@pytest.mark.asyncio
 async def test_wait_agents_tool_returns_subagent_results():
     mock_system = MagicMock(spec=SubAgentSystem)
     mock_system.wait_completion = AsyncMock(return_value=SubAgentResult(
@@ -369,6 +391,28 @@ async def test_wait_agents_tool_returns_subagent_results():
     assert "bg-1" in result
     assert "done" in result
     mock_system.wait_completion.assert_awaited_once_with("bg-1", timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_wait_agents_tool_empty_targets_waits_active_subagents():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_system.list_waitable_task_ids.return_value = ["bg-1", "bg-2"]
+    mock_system.wait_completion = AsyncMock(side_effect=[
+        SubAgentResult(task_id="bg-1", content="first done", success=True),
+        SubAgentResult(task_id="bg-2", content="second done", success=True),
+    ])
+
+    tool = WaitAgentsTool(mock_system)
+    result = await tool.execute(targets=[], timeout=1)
+
+    assert "bg-1" in result
+    assert "first done" in result
+    assert "bg-2" in result
+    assert "second done" in result
+    assert mock_system.wait_completion.await_args_list[0].args == ("bg-1",)
+    assert mock_system.wait_completion.await_args_list[0].kwargs == {"timeout": 1}
+    assert mock_system.wait_completion.await_args_list[1].args == ("bg-2",)
+    assert mock_system.wait_completion.await_args_list[1].kwargs == {"timeout": 1}
 
 
 @pytest.mark.asyncio

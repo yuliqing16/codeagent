@@ -228,6 +228,21 @@ class SubAgentSystem:
     def list_agents(self) -> list[SubAgentTaskHandle]:
         return self._registry.list_active()
 
+    def list_waitable_task_ids(self) -> list[str]:
+        task_ids: list[str] = []
+        seen: set[str] = set()
+        for handle in self.list_agents():
+            if handle.task_id in seen:
+                continue
+            seen.add(handle.task_id)
+            task_ids.append(handle.task_id)
+        for task_id in self._results:
+            if task_id in seen:
+                continue
+            seen.add(task_id)
+            task_ids.append(task_id)
+        return task_ids
+
     async def cancel_all(self) -> None:
         for handle in list(self._registry.list_active()):
             await self._registry.cancel_subtree(handle.task_id)

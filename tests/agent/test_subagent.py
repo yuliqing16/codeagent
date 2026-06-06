@@ -907,6 +907,28 @@ async def test_subagent_system_wait_completion_keeps_completed_result_retrievabl
 
 
 @pytest.mark.asyncio
+async def test_subagent_system_lists_completed_results_as_waitable():
+    class Client:
+        current_model = "test-model"
+
+        async def stream(self, messages, tools=None, model=None):
+            yield StreamChunk(content="done", finish_reason="stop")
+
+    system = SubAgentSystem(
+        model_client=Client(),
+        role_loader=AgentRoleLoader(),
+        create_subagent_context=lambda: ContextManager(),
+        create_subagent_tool_registry=lambda _context: ToolRegistry(),
+    )
+
+    handle = await system.spawn("work")
+    result = await system.wait_completion(handle.task_id, timeout=1)
+
+    assert result.success
+    assert handle.task_id in system.list_waitable_task_ids()
+
+
+@pytest.mark.asyncio
 async def test_subagent_thread_emits_cancelled_event():
     class Client:
         current_model = "test-model"
