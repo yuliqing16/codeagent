@@ -247,10 +247,11 @@ class SubAgentThread:
         async def do(tc):
             name = tc.get("name") or ""
             args, _ = parse_tool_arguments(name, tc.get("arguments"))
+            target = self._extract_target(args) if isinstance(args, dict) else ""
             self._emit_event("tool_start", {
                 "name": name,
                 "call_id": tc.get("id", ""),
-                "target": self._extract_target(args) if isinstance(args, dict) else "",
+                "target": target,
             })
             result = await run_tool(
                 tool_call=tc, tool_registry=self.tool_registry,
@@ -260,6 +261,7 @@ class SubAgentThread:
             self._emit_event("tool_end", {
                 "name": name,
                 "call_id": tc.get("id", ""),
+                "target": target,
                 "is_error": is_err,
                 "result_length": len(result),
             })

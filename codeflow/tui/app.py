@@ -217,6 +217,8 @@ class CodeFlowApp(App):
         self._streaming_started = False
         self._is_running = False
         self._current_request_task: asyncio.Task | None = None
+        self._command_tasks: set[asyncio.Task] = set()
+        self._shell_command_tasks: set[asyncio.Task] = set()
 
     def set_current_model(self, model_id: str):
         """Synchronize selected model across settings, client, and context budget."""
@@ -330,6 +332,10 @@ class CodeFlowApp(App):
         pass
 
     def _on_subagent_event(self, event: SubAgentEvent):
+        """Schedule real-time subagent UI updates on Textual's message loop."""
+        self._schedule_ui_update(self._apply_subagent_event, event)
+
+    def _apply_subagent_event(self, event: SubAgentEvent):
         """Handle real-time subagent events and update TUI."""
         chat = self.query_one("#chat-panel", ChatWidget)
         status_bar = self.query_one("#input-container", InputContainer).get_status_bar()
@@ -366,7 +372,7 @@ class CodeFlowApp(App):
                 name = event.data.get("name", "")
                 target = event.data.get("target", "")
                 call_id = event.data.get("call_id", "")
-                widget.add_tool_event(name, call_id, target=target)
+                widget.add_tool_event(name, call_id, target=target, status="running")
                 target_part = f" {target[:20]}" if target else ""
                 status_bar.on_subagent_progress(
                     f"{event.description[:20]}: {name}{target_part}" if event.description else f"{name}{target_part}",
@@ -381,7 +387,14 @@ class CodeFlowApp(App):
                 name = event.data.get("name", "")
                 is_error = event.data.get("is_error", False)
                 call_id = event.data.get("call_id", "")
-                widget.add_tool_event(name, call_id, is_error=is_error)
+                target = event.data.get("target", "")
+                widget.add_tool_event(
+                    name,
+                    call_id,
+                    target=target,
+                    is_error=is_error,
+                    status="error" if is_error else "success",
+                )
 
             elif event_type == "completed":
                 widget.update_status(
@@ -416,13 +429,15 @@ class CodeFlowApp(App):
         detailed_summary = self.agent.context.conversation_layer.detailed_summary or ""
         self.session_manager.set_summary(summary, detailed_summary)
         self.session_manager.save_session()
-        self._refresh_sidebar()
+        self._schedule_ui_update(self._refresh_sidebar)
 
     def _on_agent_collaboration_mode_change(self, mode: CollaborationMode):
         """Synchronize model-initiated mode changes into the visible TUI state."""
         self.collaboration_mode = mode
-        if not self.is_mounted:
-            return
+        self._schedule_ui_update(self._apply_agent_collaboration_mode_change, mode)
+
+    def _apply_agent_collaboration_mode_change(self, mode: CollaborationMode):
+        """Apply a model-initiated mode change to visible widgets."""
         try:
             input_container = self.query_one("#input-container", InputContainer)
             input_container.set_collaboration_mode(mode)
@@ -432,7 +447,6 @@ class CodeFlowApp(App):
 
     async def _handle_user_question(self, questions: list[dict]) -> list[dict]:
         """Render tool-driven questions and wait for user choices."""
-        chat = self.query_one("#chat-panel", ChatWidget)
         answers: list[dict] = []
 
         for question in questions:
@@ -456,7 +470,7 @@ class CodeFlowApp(App):
             )
             future: asyncio.Future[str | list[str]] = asyncio.get_running_loop().create_future()
             self._pending_user_question_future = future
-            chat.show_decision_prompt(prompt)
+            self._schedule_ui_update(self._show_user_question_prompt, prompt)
             try:
                 answer = await future
             finally:
@@ -468,6 +482,15 @@ class CodeFlowApp(App):
             })
 
         return answers
+
+    def _show_user_question_prompt(self, prompt: DecisionPrompt) -> None:
+        """Show a pending user question from the UI message loop."""
+        try:
+            chat = self.query_one("#chat-panel", ChatWidget)
+            chat.show_decision_prompt(prompt)
+        except Exception:
+            if self._pending_user_question_future is not None and not self._pending_user_question_future.done():
+                self._pending_user_question_future.set_result("Continue")
     
     def compose(self):
         yield Header()
@@ -559,8 +582,19 @@ class CodeFlowApp(App):
         self._stream_buffer += content
         if not content.startswith("\n["):
             self._full_response += content
+
+    def _schedule_ui_update(self, callback, *args) -> None:
+        """Run a UI mutation on Textual's event loop when available."""
+        try:
+            self.call_later(callback, *args)
+        except Exception:
+            return
     
     def _on_tool_start(self, name: str, args: dict, call_id: str):
+        """Schedule tool call start UI work."""
+        self._schedule_ui_update(self._apply_tool_start, name, args, call_id)
+
+    def _apply_tool_start(self, name: str, args: dict, call_id: str):
         """Handle tool call start with status bar"""
         chat = self.query_one("#chat-panel", ChatWidget)
         input_container = self.query_one("#input-container", InputContainer)
@@ -590,6 +624,10 @@ class CodeFlowApp(App):
         self._refresh_sidebar()
     
     def _on_tool_end(self, name: str, result: str, elapsed_ms: float, call_id: str):
+        """Schedule tool call end UI work."""
+        self._schedule_ui_update(self._apply_tool_end, name, result, elapsed_ms, call_id)
+
+    def _apply_tool_end(self, name: str, result: str, elapsed_ms: float, call_id: str):
         """Handle tool call end"""
         is_error = result.lower().startswith("error")
         args: dict = {}
@@ -1192,9 +1230,26 @@ class CodeFlowApp(App):
                 pass
 
     async def on_user_input_command_submitted(self, event: UserInput.CommandSubmitted):
-        """Handle slash command submission"""
-        chat = self.query_one("#chat-panel", ChatWidget)
+        """Handle slash command submission without blocking event handling."""
         command_text = event.text.strip()
+        if not command_text:
+            return
+        task = asyncio.create_task(self._run_command_submission(command_text))
+        self._command_tasks.add(task)
+        task.add_done_callback(self._on_command_submission_done)
+
+    def _on_command_submission_done(self, task: asyncio.Task) -> None:
+        self._command_tasks.discard(task)
+        if task.cancelled():
+            return
+        try:
+            task.exception()
+        except asyncio.CancelledError:
+            return
+
+    async def _run_command_submission(self, command_text: str) -> None:
+        """Execute a slash command and render its result."""
+        chat = self.query_one("#chat-panel", ChatWidget)
         
         try:
             execution = await self.command_service.execute(command_text, self)
@@ -1243,8 +1298,32 @@ class CodeFlowApp(App):
         if self.session_manager.get_current_session() is None:
             self.session_manager.create_session(model=self.model_client.current_model or "", cwd=str(Path.cwd()))
         self.session_manager.add_message("user", f"!{command}", kind="shell")
-        
-        # Execute the shell command
+        self.session_manager.save_session()
+        self._start_shell_command(command)
+        self._focus_input()
+
+    def _start_shell_command(self, command: str) -> None:
+        """Run a shell command without blocking Textual event handling."""
+        task = asyncio.create_task(self._run_shell_command(command))
+        self._shell_command_tasks.add(task)
+        task.add_done_callback(self._on_shell_command_done)
+
+    def _on_shell_command_done(self, task: asyncio.Task) -> None:
+        self._shell_command_tasks.discard(task)
+        if task.cancelled():
+            return
+        try:
+            task.exception()
+        except asyncio.CancelledError:
+            return
+
+    async def _run_shell_command(self, command: str) -> None:
+        """Execute a shell command and render its result."""
+        try:
+            chat = self.query_one("#chat-panel", ChatWidget)
+        except Exception:
+            return
+
         try:
             shell_tool = self.tools.get("Bash")
             if shell_tool:
@@ -1524,6 +1603,18 @@ class CodeFlowApp(App):
         self._start_prompt_request(event.answer)
 
     async def _cleanup(self):
+        tasks = [
+            *(task for task in self._command_tasks if not task.done()),
+            *(task for task in self._shell_command_tasks if not task.done()),
+        ]
+        if self._current_request_task is not None and not self._current_request_task.done():
+            tasks.append(self._current_request_task)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._command_tasks.clear()
+        self._shell_command_tasks.clear()
         bg_tool = self.tools.get("Monitor")
         if bg_tool is not None and hasattr(bg_tool, "_bg_manager"):
             await bg_tool._bg_manager.cleanup()

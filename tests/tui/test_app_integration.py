@@ -13,7 +13,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from textual.widgets import Input, Static
 from textual.geometry import Size
-from codeflow.commands.base import CommandAction
+from codeflow.commands.base import CommandAction, CommandResult
+from codeflow.commands.service import CommandExecution
 from codeflow.collaboration import CollaborationMode
 from codeflow.model.client import StreamChunk
 from codeflow.tui.app import CodeFlowApp
@@ -28,6 +29,7 @@ from codeflow.tui.widgets.progress import ProgressPanel
 from codeflow.tui.widgets.preview import PreviewWidget
 from codeflow.tui.widgets.sidebar import AgentSidebarWidget, SidebarTab
 from codeflow.tui.widgets.tool_call import ToolCallGroupWidget
+from codeflow.agent.subagent.types import SubAgentEvent
 from codeflow.tui.screens.model_select import EndpointManagerScreen
 
 
@@ -551,6 +553,44 @@ class TestCommandHandling:
                 
                 # Should show error or suggestions
                 assert len(chat._messages) > 0
+
+    @pytest.mark.asyncio
+    async def test_command_submission_runs_in_background_task(self, mock_settings):
+        """Slash command execution should return before slow commands finish."""
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class SlowCommandService:
+            async def execute(self, text, app):
+                started.set()
+                await release.wait()
+                return CommandExecution(
+                    handled=True,
+                    result=CommandResult(success=True, message="command done"),
+                    command=None,
+                )
+
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                input_widget = app.query_one(UserInput)
+                app.command_service = SlowCommandService()
+
+                handler_task = asyncio.create_task(
+                    app.on_user_input_command_submitted(
+                        input_widget.CommandSubmitted("/slow")
+                    )
+                )
+                try:
+                    await _wait_until(pilot, started.is_set)
+                    await asyncio.wait_for(asyncio.shield(handler_task), timeout=0.05)
+                    assert chat._messages == []
+                finally:
+                    release.set()
+
+                await _wait_for_messages(chat, 1, pilot)
+                assert chat._messages[-1] == ("system", "command done")
     
     @pytest.mark.asyncio
     async def test_command_completer_show_on_slash(self, mock_settings):
@@ -794,6 +834,43 @@ class TestShellCommand:
                 assert len(app.agent.context.messages) == initial_context_count
 
     @pytest.mark.asyncio
+    async def test_shell_command_runs_in_background_task(self, mock_settings):
+        """Shell command submission should return before Bash finishes."""
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class SlowShellTool:
+            async def execute(self, command):
+                started.set()
+                await release.wait()
+                return "done"
+
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                chat = app.query_one("#chat-panel", ChatWidget)
+                app.tools._tools["Bash"] = SlowShellTool()
+
+                input_widget = app.query_one(UserInput)
+                handler_task = asyncio.create_task(
+                    app.on_user_input_shell_submitted(
+                        input_widget.ShellSubmitted("slow command")
+                    )
+                )
+                try:
+                    await _wait_until(pilot, started.is_set)
+                    await asyncio.wait_for(asyncio.shield(handler_task), timeout=0.05)
+
+                    assert len(chat._messages) == 1
+                    assert chat._messages[0] == ("user", "!slow command")
+                finally:
+                    release.set()
+
+                await handler_task
+                await _wait_for_messages(chat, 2, pilot)
+                assert chat._messages[-1] == ("system", "$ slow command\ndone")
+
+    @pytest.mark.asyncio
     async def test_read_tool_updates_context_and_session_files(self, mock_settings):
         """Successful file reads should populate project context and session history"""
         with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".py") as tmp:
@@ -875,6 +952,63 @@ class TestShellCommand:
                     "    ✔ 实现列表渲染"
                 )
                 assert chat.get_latest_plan_markdown() == result
+
+    def test_subagent_event_callback_schedules_ui_update(self, mock_settings):
+        """SubAgent callbacks should not update Textual widgets inline."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+
+        scheduled = []
+        app.call_later = MagicMock(side_effect=lambda callback, event: scheduled.append((callback, event)))
+        app.query_one = MagicMock(side_effect=AssertionError("UI queried inline"))
+
+        event = SubAgentEvent(
+            task_id="task-1",
+            event_type="started",
+            data={"max_turns": 3},
+            description="Inspect files",
+            subagent_type="general-purpose",
+        )
+
+        app._on_subagent_event(event)
+
+        assert scheduled == [(app._apply_subagent_event, event)]
+        app.query_one.assert_not_called()
+
+    def test_tool_callbacks_schedule_ui_updates(self, mock_settings):
+        """Tool callbacks from agent work should not touch Textual widgets inline."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+
+        scheduled = []
+        app.call_later = MagicMock(
+            side_effect=lambda callback, *args: scheduled.append((callback, args))
+        )
+        app.query_one = MagicMock(side_effect=AssertionError("UI queried inline"))
+
+        app._on_tool_start("Read", {"file_path": "a.py"}, "call-1")
+        app._on_tool_end("Read", "line 1", 5.0, "call-1")
+
+        assert scheduled == [
+            (app._apply_tool_start, ("Read", {"file_path": "a.py"}, "call-1")),
+            (app._apply_tool_end, ("Read", "line 1", 5.0, "call-1")),
+        ]
+        app.query_one.assert_not_called()
+
+    def test_collaboration_mode_callback_schedules_ui_update(self, mock_settings):
+        """Mode-change callbacks should be marshalled through the UI loop."""
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+
+        scheduled = []
+        app.call_later = MagicMock(side_effect=lambda callback, mode: scheduled.append((callback, mode)))
+        app.query_one = MagicMock(side_effect=AssertionError("UI queried inline"))
+
+        app._on_agent_collaboration_mode_change(CollaborationMode.PLAN)
+
+        assert app.collaboration_mode is CollaborationMode.PLAN
+        assert scheduled == [(app._apply_agent_collaboration_mode_change, CollaborationMode.PLAN)]
+        app.query_one.assert_not_called()
 
 
 class TestWidgetInteraction:

@@ -125,6 +125,8 @@ class SubAgentWidget(Static):
         self._files_read: list[str] = []
         self._files_changed: list[str] = []
         self._tool_log: list[str] = []
+        self._tool_log_call_ids: list[str] = []
+        self._tool_event_targets: dict[str, str] = {}
         self._streaming_text: str = ""
         self._streaming_turn: int = -1
         self._streaming_active: bool = False
@@ -184,15 +186,46 @@ class SubAgentWidget(Static):
 
         self._refresh()
 
-    def add_tool_event(self, name: str, call_id: str, target: str = "", is_error: bool = False):
+    def add_tool_event(
+        self,
+        name: str,
+        call_id: str,
+        target: str = "",
+        is_error: bool = False,
+        status: str = "success",
+    ):
         """Record a tool call in the subagent's activity log."""
         self._streaming_active = False
-        icon = "✗" if is_error else "✓"
-        target_part = f" {target}" if target else ""
-        self._tool_log.append(f"  {icon} {name}{target_part}")
+        if target:
+            self._tool_event_targets[call_id] = target
+        target = target or self._tool_event_targets.get(call_id, "")
+        line = self._format_tool_event(name, target, is_error=is_error, status=status)
+        if call_id and call_id in self._tool_log_call_ids:
+            index = self._tool_log_call_ids.index(call_id)
+            self._tool_log[index] = line
+        else:
+            self._tool_log.append(line)
+            self._tool_log_call_ids.append(call_id)
         if len(self._tool_log) > self.MAX_DETAIL_LINES:
             self._tool_log = self._tool_log[-self.MAX_DETAIL_LINES:]
+            self._tool_log_call_ids = self._tool_log_call_ids[-self.MAX_DETAIL_LINES:]
         self._refresh()
+
+    def _format_tool_event(
+        self,
+        name: str,
+        target: str = "",
+        is_error: bool = False,
+        status: str = "success",
+    ) -> str:
+        if is_error or status == "error":
+            icon = "✗"
+        elif status == "running":
+            icon = "●"
+        else:
+            icon = "✓"
+        target_part = f" {target}" if target else ""
+        return f"  {icon} {name}{target_part}"
 
     def add_content(self, content: str):
         """Append streaming content to the subagent's visible output."""

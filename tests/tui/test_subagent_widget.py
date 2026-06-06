@@ -103,6 +103,16 @@ def test_subagent_widget_add_tool_event_resets_streaming():
     assert widget._streaming_text == "streaming after tool"
 
 
+def test_subagent_widget_tool_end_updates_existing_targeted_event():
+    """tool_end should update the start row so the target stays visible."""
+    widget = SubAgentWidget(task_id="t1")
+
+    widget.add_tool_event("Read", "call-1", target="codeflow/tui/app.py", status="running")
+    widget.add_tool_event("Read", "call-1", is_error=False, status="success")
+
+    assert widget._tool_log == ["  ✓ Read codeflow/tui/app.py"]
+
+
 def test_subagent_widget_add_content_after_tool_creates_new_entry():
     """After a tool event, add_content creates a fresh stream entry."""
     widget = SubAgentWidget(task_id="t1")
