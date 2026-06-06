@@ -141,6 +141,11 @@ class ToolCallWidget(Static):
     
     def _format_target(self) -> str:
         """Return the most useful argument as a compact target."""
+        if self._tool_name == "Agent":
+            description = self._args.get("description")
+            if description not in (None, ""):
+                return self._truncate_inline(str(description), self.MAX_TARGET_CHARS)
+
         for key in self.TARGET_ARG_KEYS:
             if key in self._args and self._args[key] not in (None, ""):
                 return self._truncate_inline(str(self._args[key]), self.MAX_TARGET_CHARS)
@@ -180,21 +185,24 @@ class ToolCallWidget(Static):
             "error": "✗",
         }
         icon = icons.get(self._status, "•")
+        tool_name = self._tool_name
+        if self._tool_name == "Agent":
+            tool_name = "Agent (sync subagent)"
         target = self._format_target()
         target_part = f" {target}" if target else ""
 
         if self._status == "running":
-            return f"{icon} {self._tool_name}{target_part} running"
+            return f"{icon} {tool_name}{target_part} running"
 
         elapsed = f"{self._elapsed_ms:.1f}ms"
         if self._status == "error":
             return (
-                f"{icon} {self._tool_name}{target_part} {elapsed} · "
+                f"{icon} {tool_name}{target_part} {elapsed} · "
                 f"{self._error_summary(self._result)}"
             )
 
         return (
-            f"{icon} {self._tool_name}{target_part} {elapsed} · "
+            f"{icon} {tool_name}{target_part} {elapsed} · "
             f"{self._result_summary(self._result)}"
         )
 
@@ -407,7 +415,7 @@ class ToolCallGroupWidget(Static):
         return " · ".join(parts)
 
     def _tool_name_summary(self) -> str:
-        names = [widget.tool_name for widget in self._tool_calls]
+        names = [self._display_tool_name(widget) for widget in self._tool_calls]
         if not names:
             return ""
 
@@ -416,6 +424,11 @@ class ToolCallGroupWidget(Static):
         if len(names) > self.MAX_TOOL_NAMES:
             suffix = f" +{len(names) - self.MAX_TOOL_NAMES}"
         return ", ".join(visible) + suffix
+
+    def _display_tool_name(self, widget: ToolCallWidget) -> str:
+        if widget.tool_name == "Agent":
+            return "Agent (sync subagent)"
+        return widget.tool_name
 
     def _elapsed_ms(self) -> float:
         return sum(

@@ -1003,6 +1003,12 @@ class ContextManager:
         #    This maximises the cacheable prefix length.
         merged_parts: list[str] = []
 
+        # [SEMI-STABLE] Environment – only changes at midnight or dir switch.
+        # Keep it first so models see the actual workspace before any tool
+        # policy or project instructions that mention relative paths.
+        if env_text:
+            merged_parts.append(env_text)
+
         # [STABLE] Main system prompt – byte-identical across requests
         main_prompt = self.system_layer.render()[0]["content"]
         if main_prompt:
@@ -1016,10 +1022,6 @@ class ContextManager:
         # [SEMI-STABLE] System overlays – sorted by tag for determinism
         for overlay in system_overlays:
             merged_parts.append(overlay)
-
-        # [SEMI-STABLE] Environment – only changes at midnight or dir switch
-        if env_text:
-            merged_parts.append(env_text)
 
         # [VOLATILE] Session facts – may grow with each tool call.
         # NOTE: facts are intentionally NOT placed inside the merged stable

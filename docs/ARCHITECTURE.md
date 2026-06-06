@@ -153,9 +153,9 @@ Eval data flow:
 4. `format_eval_report()` summarizes pass/fail counts and per-task status; `--report` writes the same report to disk.
 
 For SubAgents:
-1. Parent Agent delegates via the `Agent` tool, skill `as_subagent`, or Markdown command `subagent: true`
+1. Parent Agent delegates via the synchronous `Agent` tool, skill `as_subagent`, Markdown command `subagent: true`, or background `spawn_agent` / `wait_agents` tools
 2. SubAgent runs its own LLM loop with restricted tools and isolated context; file-mutating and process-running tools are excluded unless explicitly allowed
-3. Safe read-only SubAgent calls from the same parent turn can run concurrently; write-enabled or otherwise unsafe calls stay serialized by the shared tool execution policy
+3. Safe read-only synchronous `Agent` calls from the same parent turn can run concurrently; background SubAgents remain visible as SubAgent cards until collected; write-enabled or otherwise unsafe calls stay serialized by the shared tool execution policy
 4. Results return to the parent as a bridge summary/tool result rather than importing the child conversation history wholesale
 
 For Skills:

@@ -66,5 +66,12 @@ def test_default_prompt_is_pi_style_and_not_permission_heavy():
     assert "Use the Agent tool" not in prompt
 
 
+def test_tool_policy_tells_model_not_to_guess_absolute_workspace_paths():
+    prompt = build_default_system_prompt()
+
+    assert "Do not invent absolute paths" in prompt
+    assert "current working directory" in prompt
+
+
 def test_default_system_prompt_is_builder_output():
     assert DEFAULT_SYSTEM_PROMPT == build_default_system_prompt()

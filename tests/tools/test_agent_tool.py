@@ -100,6 +100,18 @@ def test_agent_tool_openai_spec():
     assert "subagent_type" in spec["function"]["parameters"]["properties"]
 
 
+def test_agent_tool_description_routes_background_parallelism_to_spawn_tools():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    tool = AgentTool(mock_system)
+
+    description = tool.description.lower()
+
+    assert "synchronous" in description
+    assert "spawn_agent" in description
+    assert "wait_agents" in description
+    assert "background" in description
+
+
 @pytest.mark.asyncio
 async def test_agent_tool_defaults_to_general_purpose():
     mock_system = MagicMock(spec=SubAgentSystem)

@@ -501,6 +501,12 @@ class OpenAIClient:
                     if chunk:
                         if chunk.usage is not None:
                             reported_usage = chunk.usage
+                            if self._is_terminal_usage_chunk(chunk):
+                                from codeflow import debug
+                                if debug.is_debug_enabled():
+                                    debug.log_model_usage(
+                                        self._usage_to_debug_dict(chunk.usage)
+                                    )
                         output_tokens_estimate += self._estimate_chunk_output_tokens(chunk)
                         yield chunk
             else:
@@ -585,6 +591,12 @@ class OpenAIClient:
                 for chunk in chunks:
                     if chunk.usage is not None:
                         reported_usage = chunk.usage
+                        if self._is_terminal_usage_chunk(chunk):
+                            from codeflow import debug
+                            if debug.is_debug_enabled():
+                                debug.log_model_usage(
+                                    self._usage_to_debug_dict(chunk.usage)
+                                )
                     output_tokens_estimate += self._estimate_chunk_output_tokens(chunk)
                     yield chunk
             else:
@@ -708,12 +720,8 @@ class OpenAIClient:
     def _parse_chunk(self, data_str: str) -> Optional[StreamChunk]:
         """Parse SSE chunk into StreamChunk"""
         try:
-            data = json.loads(data_str)
+            data = self._loads_sse_json(data_str)
             raw_usage = data.get("usage")
-            if raw_usage:
-                from codeflow import debug
-                if debug.is_debug_enabled():
-                    debug.log_model_usage(raw_usage)
             usage = self._parse_usage(raw_usage)
             # Handle null values from API: use or instead of .get default
             # because .get(key, default) returns None when key exists but value is null
@@ -770,7 +778,7 @@ class OpenAIClient:
         output_index_to_call_key: dict[str, str],
     ) -> list[StreamChunk]:
         try:
-            data = json.loads(data_str)
+            data = self._loads_sse_json(data_str)
         except json.JSONDecodeError:
             if data_str:
                 from codeflow import debug
@@ -975,6 +983,37 @@ class OpenAIClient:
             output_tokens=output_tokens,
             cached_input_tokens=cached_input_tokens,
         )
+
+    @staticmethod
+    def _is_terminal_usage_chunk(chunk: StreamChunk) -> bool:
+        return bool(
+            chunk.usage is not None
+            and not chunk.content
+            and not chunk.reasoning_content
+            and not chunk.tool_call
+            and not chunk.tool_calls
+        )
+
+    @staticmethod
+    def _usage_to_debug_dict(usage: TokenUsage) -> dict[str, int]:
+        data = {
+            "prompt_tokens": usage.input_tokens,
+            "completion_tokens": usage.output_tokens,
+            "total_tokens": usage.input_tokens + usage.output_tokens,
+        }
+        if usage.cached_input_tokens:
+            data["cached_tokens"] = usage.cached_input_tokens
+        return data
+
+    @staticmethod
+    def _loads_sse_json(data_str: str) -> Any:
+        """Load one SSE JSON payload, tolerating a trailing comment line."""
+        decoder = json.JSONDecoder()
+        data, end = decoder.raw_decode(data_str)
+        trailing = data_str[end:].strip()
+        if trailing and not trailing.startswith(":"):
+            raise json.JSONDecodeError("Extra data", data_str, end)
+        return data
 
     @staticmethod
     def _int_value(value: Any) -> int:

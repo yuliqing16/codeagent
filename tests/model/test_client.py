@@ -491,6 +491,19 @@ class TestParseChunk:
         client = OpenAIClient(base_url="https://test.com", api_key="test")
         chunk = client._parse_chunk("not valid json")
         assert chunk is None
+
+    def test_parse_chunk_ignores_inline_keepalive_comment_after_json(self):
+        """Some OpenAI-compatible providers append keepalive comments after JSON."""
+        client = OpenAIClient(base_url="https://test.com", api_key="test")
+        data = (
+            '{"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}'
+            ": keepalive"
+        )
+
+        chunk = client._parse_chunk(data)
+
+        assert chunk is not None
+        assert chunk.content == "Hello"
     
     def test_parse_empty_choices(self):
         """Edge case: empty choices array
@@ -859,6 +872,51 @@ class TestRequestParametersAndUserAgent:
         assert records[0]["input_tokens"] == 123
         assert records[0]["output_tokens"] == 45
         assert records[0]["cached_input_tokens"] == 100
+        await client.close()
+
+    @pytest.mark.asyncio
+    async def test_stream_logs_usage_only_for_terminal_usage_chunk(self, httpx_mock):
+        logged_usage = []
+        httpx_mock.add_response(
+            method="POST",
+            url="https://api.test.com/v1/chat/completions",
+            text="\n\n".join([
+                (
+                    'data: {"choices":[{"delta":{"content":"Hel"},'
+                    '"finish_reason":null}],"usage":{"prompt_tokens":10,'
+                    '"completion_tokens":1,"total_tokens":11}}'
+                ),
+                (
+                    'data: {"choices":[{"delta":{"content":"lo"},'
+                    '"finish_reason":null}],"usage":{"prompt_tokens":10,'
+                    '"completion_tokens":2,"total_tokens":12}}'
+                ),
+                (
+                    'data: {"choices":[],"usage":{"prompt_tokens":10,'
+                    '"completion_tokens":2,"total_tokens":12}}'
+                ),
+                "data: [DONE]",
+            ]),
+            headers={"content-type": "text/event-stream"},
+        )
+
+        client = OpenAIClient(base_url="https://api.test.com", api_key="test-key")
+        client.current_model = "gpt-4o"
+
+        with patch("codeflow.debug.is_debug_enabled", return_value=True), patch(
+            "codeflow.debug.log_model_usage", side_effect=logged_usage.append
+        ):
+            chunks = [
+                chunk
+                async for chunk in client.stream(
+                    messages=[{"role": "user", "content": "Hi"}]
+                )
+            ]
+
+        assert "".join(chunk.content for chunk in chunks) == "Hello"
+        assert logged_usage == [
+            {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
+        ]
         await client.close()
 
     @pytest.mark.asyncio

@@ -396,7 +396,7 @@ Skills 会从以下目录自动发现（优先级从高到低）：
 | `Format` | 对 Python 文件做内置轻量格式化；更强格式化仍建议通过项目原生命令运行 |
 | `WebFetch` / `WebSearch` | 获取网页内容或搜索 Web |
 | `TodoWrite` | 更新任务计划，并在 TUI 中渲染 `Updated Plan` 卡片 |
-| `Agent` | 启动 SubAgent；默认只暴露只读工具，显式 `allow_writes=true` 才允许写文件或运行进程 |
+| `Agent` | 同步启动 SubAgent 并等待摘要；后台并发任务使用 `spawn_agent` 启动、`wait_agents` 收集；默认只暴露只读工具，显式 `allow_writes=true` 才允许写文件或运行进程 |
 
 ### 安全机制
 

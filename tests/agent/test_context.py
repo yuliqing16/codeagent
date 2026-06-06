@@ -27,6 +27,16 @@ def test_build_messages():
     assert "Working directory" in messages[0]["content"]
 
 
+def test_environment_is_prominent_at_start_of_system_message(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    ctx = ContextManager()
+
+    messages = ctx.build_messages()
+
+    assert messages[0]["content"].startswith("# Environment\n<env>")
+    assert f"Working directory: {tmp_path}" in messages[0]["content"]
+
+
 def test_default_system_prompt_matches_available_tools_and_policy():
     ctx = ContextManager()
 

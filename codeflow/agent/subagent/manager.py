@@ -204,7 +204,7 @@ class SubAgentSystem:
         # to appear in _results (written by _run_and_watch before unregister).
         deadline = asyncio.get_event_loop().time() + timeout
         while asyncio.get_event_loop().time() < deadline:
-            stored = self._results.pop(task_id, None)
+            stored = self._results.get(task_id)
             if stored is not None:
                 return stored
             await asyncio.sleep(0.05)

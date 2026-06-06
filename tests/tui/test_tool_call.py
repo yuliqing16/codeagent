@@ -63,6 +63,16 @@ def test_tool_call_widget_treats_timeout_as_error_summary():
     assert "timed out" in widget.summary_text
 
 
+def test_tool_call_widget_labels_synchronous_agent_tool():
+    widget = ToolCallWidget(
+        call_id="agent-call",
+        tool_name="Agent",
+        args={"description": "inspect tools"},
+    )
+
+    assert widget.summary_text == "● Agent (sync subagent) inspect tools running"
+
+
 def test_tool_call_widget_expand_exposes_full_result_text():
     widget = ToolCallWidget(
         call_id="test-expand",
@@ -210,6 +220,19 @@ def test_tool_call_group_widget_collapses_multiple_tool_calls():
     grep.set_result("match", 8.0)
 
     assert group.summary_text == "▸ Tools 2 · Read, Grep · 13.0ms · 3 lines, 18 chars"
+
+
+def test_tool_call_group_widget_labels_synchronous_agent_tool():
+    group = ToolCallGroupWidget()
+    agent = ToolCallWidget(
+        call_id="agent-call",
+        tool_name="Agent",
+        args={"description": "inspect tools"},
+    )
+
+    group.add_tool_call(agent)
+
+    assert group.summary_text == "▸ Tools 1 · Agent (sync subagent) · 1 running"
 
 
 def test_tool_call_group_widget_click_expands_tool_stream():

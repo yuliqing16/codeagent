@@ -8,7 +8,12 @@ from codeflow.agent.subagent.tools import SUBAGENT_TOOL_SCHEMAS
 class AgentTool(BaseTool):
     name = "Agent"
     description = (
-        "Launch a sub-agent for a CLEARLY INDEPENDENT research or search task.\n\n"
+        "Synchronously launch a sub-agent for a CLEARLY INDEPENDENT research "
+        "or search task and wait for its summary before continuing.\n\n"
+        "IMPORTANT: Agent is synchronous. For multiple background subagents "
+        "or user requests such as 'run up to 4 subagents concurrently', use "
+        "spawn_agent once per task, then wait_agents with the returned task IDs. "
+        "Do not invent task IDs.\n\n"
         "IMPORTANT: You must default to using Read, Glob, Grep, and Bash directly.\n"
         "ONLY use Agent when ALL of these conditions are met:\n"
         "1. The task truly cannot be done with direct tool calls\n"
