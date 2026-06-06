@@ -331,6 +331,77 @@ async def test_web_search_google_accepts_202_status():
     del os.environ["GOOGLE_SEARCH_ENGINE_ID"]
 
 
+@_pytest.mark.asyncio
+async def test_web_search_uses_exa_mcp_before_google():
+    from codeflow.tools.web import WebSearchTool
+    import os
+    import unittest.mock as _mock
+
+    os.environ["GOOGLE_SEARCH_API_KEY"] = "fake"
+    os.environ["GOOGLE_SEARCH_ENGINE_ID"] = "fake"
+
+    exa_payload = (
+        'event: message\n'
+        'data: {"result":{"content":[{"type":"text","text":"Title: MATCH Act DUV\\n'
+        'URL: https://semisource.example/match-act\\n'
+        'Highlights:\\nDUV lithography export controls"}]}}\n\n'
+    )
+
+    class MockExaResponse:
+        status = 200
+        async def text(self): return exa_payload
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    class MockGoogleResponse:
+        status = 200
+        async def json(self):
+            return {
+                "items": [
+                    {
+                        "title": "Google fallback",
+                        "link": "https://google.example/r",
+                        "snippet": "fallback",
+                    },
+                ]
+            }
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    class MockSession:
+        def post(self, *a, **kw): return MockExaResponse()
+        def get(self, *a, **kw): return MockGoogleResponse()
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+
+    tool = WebSearchTool()
+    fake_aiohttp = _mock.MagicMock()
+    fake_aiohttp.ClientSession.return_value = MockSession()
+    fake_aiohttp.ClientTimeout = type("T", (), {"__init__": lambda s, **kw: None})
+
+    try:
+        with _mock.patch("codeflow.tools.web._aiohttp", fake_aiohttp), \
+             _mock.patch("codeflow.tools.web._WEB_DEPS_AVAILABLE", True):
+            result = await tool.execute(query="MATCH法案 光刻机")
+    finally:
+        del os.environ["GOOGLE_SEARCH_API_KEY"]
+        del os.environ["GOOGLE_SEARCH_ENGINE_ID"]
+
+    assert "MATCH Act DUV" in result
+    assert "google.example" not in result
+
+
+def test_parse_exa_mcp_sse_response():
+    from codeflow.tools.web import _parse_exa_mcp_response
+
+    body = (
+        "event: message\n"
+        'data: {"result":{"content":[{"type":"text","text":"search results"}]}}\n\n'
+    )
+
+    assert _parse_exa_mcp_response(body) == "search results"
+
+
 
 # Minimal DDG HTML fixture matching the regex in _search_duckduckgo
 _DDG_HTML = """

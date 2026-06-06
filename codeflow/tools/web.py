@@ -222,6 +222,19 @@ Usage notes:
 
             google_api_key = os.environ.get("GOOGLE_SEARCH_API_KEY")
             google_engine_id = os.environ.get("GOOGLE_SEARCH_ENGINE_ID")
+            provider_errors = []
+
+            try:
+                exa_result = await _search_exa_mcp(
+                    query,
+                    num_results,
+                    allowed_domains,
+                    blocked_domains,
+                )
+                if exa_result:
+                    return exa_result
+            except Exception as exc:
+                provider_errors.append(f"Exa MCP search failed: {exc}")
 
             if google_api_key and google_engine_id:
                 encoded_query = _urllib_parse.quote_plus(query)
@@ -273,7 +286,6 @@ Usage notes:
                         return "\n".join(output)
 
             else:
-                provider_errors = []
                 try:
                     results = await _search_duckduckgo(
                         query, num_results, allowed_domains, blocked_domains
@@ -306,6 +318,128 @@ Usage notes:
 
         except Exception as e:
             return f"Error performing web search: {str(e)}"
+
+
+async def _search_exa_mcp(
+    query: str,
+    num_results: int = 8,
+    allowed_domains: Optional[list[str]] = None,
+    blocked_domains: Optional[list[str]] = None,
+) -> str:
+    """Search via Exa's hosted MCP endpoint and return its model-ready text."""
+    import os
+
+    if not _WEB_DEPS_AVAILABLE:
+        raise RuntimeError("aiohttp is required for Exa MCP search")
+
+    url = "https://mcp.exa.ai/mcp"
+    exa_api_key = os.environ.get("EXA_API_KEY")
+    if exa_api_key:
+        url = f"{url}?exaApiKey={_urllib_parse.quote(exa_api_key)}"
+
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "web_search_exa",
+            "arguments": {
+                "query": query,
+                "type": "auto",
+                "numResults": num_results,
+                "livecrawl": "fallback",
+                "contextMaxCharacters": 10000,
+            },
+        },
+    }
+    headers = {"Accept": "application/json, text/event-stream"}
+
+    connector = _get_aiohttp_connector()
+    async with _aiohttp.ClientSession(connector=connector) as session:
+        async with session.post(
+            url,
+            json=payload,
+            headers=headers,
+            timeout=_aiohttp.ClientTimeout(total=25),
+        ) as response:
+            if not (200 <= response.status < 300):
+                raise RuntimeError(f"Exa MCP returned status {response.status}")
+            content = await response.text()
+
+    result = _parse_exa_mcp_response(content)
+    if not result:
+        return ""
+    return _filter_exa_mcp_text(result, allowed_domains, blocked_domains)
+
+
+def _parse_exa_mcp_response(body: str) -> str:
+    """Extract the first text content item from Exa MCP JSON or SSE responses."""
+    import json
+
+    def parse_payload(payload: str) -> str:
+        payload = payload.strip()
+        if not payload.startswith("{"):
+            return ""
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError:
+            return ""
+        result = data.get("result")
+        if not isinstance(result, dict):
+            return ""
+        content = result.get("content")
+        if not isinstance(content, list):
+            return ""
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            text = item.get("text")
+            if isinstance(text, str) and text.strip():
+                return text
+        return ""
+
+    direct = parse_payload(body)
+    if direct:
+        return direct
+    for line in body.splitlines():
+        if not line.startswith("data: "):
+            continue
+        parsed = parse_payload(line[6:])
+        if parsed:
+            return parsed
+    return ""
+
+
+def _filter_exa_mcp_text(
+    text: str,
+    allowed_domains: Optional[list[str]] = None,
+    blocked_domains: Optional[list[str]] = None,
+) -> str:
+    """Apply domain filters to Exa's text blocks when URLs are present."""
+    import re
+
+    if not allowed_domains and not blocked_domains:
+        return text
+
+    blocks = [block.strip() for block in re.split(r"\n\s*---\s*\n", text) if block.strip()]
+    filtered: list[str] = []
+    for block in blocks:
+        urls = re.findall(r"https?://[^\s)>\]]+", block)
+        if allowed_domains:
+            if not urls or not any(
+                _url_matches_domain(url, domain)
+                for url in urls
+                for domain in allowed_domains
+            ):
+                continue
+        if blocked_domains and any(
+            _url_matches_domain(url, domain)
+            for url in urls
+            for domain in blocked_domains
+        ):
+            continue
+        filtered.append(block)
+    return "\n\n---\n\n".join(filtered)
 
 
 async def _search_duckduckgo(
