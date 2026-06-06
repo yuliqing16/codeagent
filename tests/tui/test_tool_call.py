@@ -87,6 +87,34 @@ def test_tool_call_widget_expand_exposes_full_result_text():
     assert widget.detail_text == "line 1\nline 2\nline 3"
 
 
+def test_tool_call_widget_expand_renders_markup_like_result_as_plain_text():
+    from textual.app import App
+    from textual.containers import Vertical
+    from textual.widgets import Static
+
+    result = "Content-Type: application/json\n[mime=:application/json]\nbody"
+
+    class TestApp(App):
+        def compose(self):
+            yield Vertical(ToolCallWidget(call_id="web", tool_name="WebSearch", args={}))
+
+    app = TestApp()
+
+    async def run_test():
+        async with app.run_test():
+            widget = app.query_one(ToolCallWidget)
+            widget.set_result(result, 12.0)
+            widget.expand()
+            await app._animator.wait_until_complete()
+            detail = widget.query_one(".detail", Static)
+            str(detail.visual)
+            assert widget.detail_text == result
+
+    import asyncio
+
+    asyncio.run(run_test())
+
+
 def test_tool_call_widget_expand_toggles_closed():
     widget = ToolCallWidget(call_id="test-expand", tool_name="Echo", args={})
     widget.set_result("hello", 1.0)

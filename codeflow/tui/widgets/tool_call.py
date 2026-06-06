@@ -248,7 +248,11 @@ class ToolCallWidget(Static):
         self._detail_text = self._result if self._expanded else ""
         if self._expanded:
             if self._detail_widget is None and self.is_mounted:
-                self._detail_widget = Static(self._detail_text, classes="detail")
+                self._detail_widget = Static(
+                    self._detail_text,
+                    classes="detail",
+                    markup=False,
+                )
                 self.mount(self._detail_widget)
             elif self._detail_widget is not None:
                 self._detail_widget.display = True
