@@ -411,6 +411,41 @@ class OpenAIClient:
                 converted.append(dict(tool))
         return converted
 
+    def _api_debug_metadata(
+        self,
+        *,
+        endpoint: ModelEndpointSettings,
+        method: str,
+        url: str,
+        raw_model: str,
+        selected_model: str,
+        messages: list[dict],
+        tools: Optional[list[dict]],
+        stream: bool,
+        protocol: Optional[str] = None,
+        estimated_input_tokens: Optional[int] = None,
+    ) -> dict[str, Any]:
+        return {
+            "endpoint_id": endpoint.id,
+            "endpoint_name": endpoint.name,
+            "protocol": protocol or endpoint.protocol,
+            "method": method,
+            "url": url,
+            "raw_model": raw_model,
+            "selected_model": selected_model,
+            "stream": stream,
+            "message_count": len(messages),
+            "tool_count": len(tools or []),
+            "estimated_input_tokens": estimated_input_tokens,
+            "request_params": self._request_params_for(endpoint),
+        }
+
+    @staticmethod
+    def _usage_debug_data(usage: Optional[TokenUsage]) -> Optional[dict[str, int]]:
+        if usage is None:
+            return None
+        return OpenAIClient._usage_to_debug_dict(usage)
+
     async def _stream_internal(
         self,
         messages: list[dict],
@@ -462,16 +497,40 @@ class OpenAIClient:
         started_at = time.perf_counter()
         completed = False
         base_url = self._normalize_base_url(endpoint.base_url)
+        url = f"{base_url}/v1/chat/completions"
+        from codeflow import debug
+        debug.log_api_request(
+            self._api_debug_metadata(
+                endpoint=endpoint,
+                method="POST",
+                url=url,
+                raw_model=raw_model,
+                selected_model=selected_model,
+                messages=messages,
+                tools=tools,
+                stream=True,
+                protocol="chat",
+                estimated_input_tokens=input_tokens_estimate,
+            )
+        )
         
         async with self.client.stream(
             "POST",
-            f"{base_url}/v1/chat/completions",
+            url,
             headers=self._auth_headers(endpoint.api_key),
             json=payload
         ) as resp:
             if resp.status_code >= 400:
                 error_body = (await resp.aread()).decode("utf-8", errors="replace")
-                from codeflow import debug
+                debug.log_api_response({
+                    "endpoint_id": endpoint.id,
+                    "protocol": "chat",
+                    "url": url,
+                    "status_code": resp.status_code,
+                    "elapsed_ms": (time.perf_counter() - started_at) * 1000,
+                    "completed": False,
+                    "error_body_chars": len(error_body),
+                })
                 # Provide context-rich error messages for auth failures
                 if resp.status_code in (401, 403):
                     hint = (
@@ -512,10 +571,23 @@ class OpenAIClient:
             else:
                 completed = True
 
+        elapsed_ms = (time.perf_counter() - started_at) * 1000
+        debug.log_api_response({
+            "endpoint_id": endpoint.id,
+            "protocol": "chat",
+            "url": url,
+            "status_code": resp.status_code,
+            "elapsed_ms": elapsed_ms,
+            "completed": completed,
+            "estimated_input_tokens": input_tokens_estimate,
+            "estimated_output_tokens": output_tokens_estimate,
+            "reported_usage": self._usage_debug_data(reported_usage),
+        })
+
         if completed:
             self._record_usage(
                 model_name=selected_model,
-                elapsed_ms=(time.perf_counter() - started_at) * 1000,
+                elapsed_ms=elapsed_ms,
                 usage=reported_usage,
                 fallback_input_tokens=input_tokens_estimate,
                 fallback_output_tokens=output_tokens_estimate,
@@ -543,19 +615,43 @@ class OpenAIClient:
         started_at = time.perf_counter()
         completed = False
         base_url = self._normalize_base_url(endpoint.base_url)
+        url = f"{base_url}/v1/responses"
         response_calls: dict[str, dict[str, Any]] = {}
         item_to_call_key: dict[str, str] = {}
         output_index_to_call_key: dict[str, str] = {}
+        from codeflow import debug
+        debug.log_api_request(
+            self._api_debug_metadata(
+                endpoint=endpoint,
+                method="POST",
+                url=url,
+                raw_model=raw_model,
+                selected_model=selected_model,
+                messages=messages,
+                tools=tools,
+                stream=True,
+                protocol="responses",
+                estimated_input_tokens=input_tokens_estimate,
+            )
+        )
 
         async with self.client.stream(
             "POST",
-            f"{base_url}/v1/responses",
+            url,
             headers=self._auth_headers(endpoint.api_key),
             json=payload,
         ) as resp:
             if resp.status_code >= 400:
                 error_body = (await resp.aread()).decode("utf-8", errors="replace")
-                from codeflow import debug
+                debug.log_api_response({
+                    "endpoint_id": endpoint.id,
+                    "protocol": "responses",
+                    "url": url,
+                    "status_code": resp.status_code,
+                    "elapsed_ms": (time.perf_counter() - started_at) * 1000,
+                    "completed": False,
+                    "error_body_chars": len(error_body),
+                })
                 if resp.status_code in (401, 403):
                     hint = (
                         f"Authentication failed for endpoint '{endpoint.id}' "
@@ -602,10 +698,23 @@ class OpenAIClient:
             else:
                 completed = True
 
+        elapsed_ms = (time.perf_counter() - started_at) * 1000
+        debug.log_api_response({
+            "endpoint_id": endpoint.id,
+            "protocol": "responses",
+            "url": url,
+            "status_code": resp.status_code,
+            "elapsed_ms": elapsed_ms,
+            "completed": completed,
+            "estimated_input_tokens": input_tokens_estimate,
+            "estimated_output_tokens": output_tokens_estimate,
+            "reported_usage": self._usage_debug_data(reported_usage),
+        })
+
         if completed:
             self._record_usage(
                 model_name=selected_model,
-                elapsed_ms=(time.perf_counter() - started_at) * 1000,
+                elapsed_ms=elapsed_ms,
                 usage=reported_usage,
                 fallback_input_tokens=input_tokens_estimate,
                 fallback_output_tokens=output_tokens_estimate,
@@ -642,8 +751,12 @@ class OpenAIClient:
                             content="\n[Stream timed out — partial response received. You can continue the conversation to pick up where it left off.]",
                         )
                         return
+                    from codeflow import debug
+                    debug.log_error(e, "Stream failed after partial data received")
                     raise
                 if not _should_retry(e, self.retry_settings):
+                    from codeflow import debug
+                    debug.log_error(e, "Model stream failed without retry")
                     raise
                 last_exception = e
                 attempts += 1
@@ -654,6 +767,15 @@ class OpenAIClient:
                     else:
                         wait_time = _calculate_backoff(attempts, self.retry_settings)
 
+                    from codeflow import debug
+                    debug.log_retry(
+                        error=e,
+                        attempt=attempts,
+                        max_attempts=self.retry_settings.max_attempts,
+                        wait_seconds=wait_time,
+                        retry_after=retry_after,
+                    )
+
                     if wait_time > 30.0:
                         await asyncio.sleep(wait_time / 2)
                         await self._cache_ping(selected_model)
@@ -662,6 +784,8 @@ class OpenAIClient:
                         await asyncio.sleep(wait_time)
 
         if last_exception:
+            from codeflow import debug
+            debug.log_error(last_exception, "Model stream failed after retry attempts exhausted")
             raise last_exception
 
     async def _cache_ping(self, model: str) -> None:
@@ -696,8 +820,32 @@ class OpenAIClient:
 
         headers = self._auth_headers(endpoint.api_key)
         from codeflow.config.ssl_config import get_httpx_verify
+        from codeflow import debug
+        started_at = time.perf_counter()
+        debug.log_api_request({
+            "endpoint_id": endpoint.id,
+            "endpoint_name": endpoint.name,
+            "protocol": endpoint.protocol,
+            "method": "POST",
+            "url": url,
+            "raw_model": raw_model,
+            "selected_model": model,
+            "stream": False,
+            "kind": "cache_keepalive",
+            "message_count": len(messages),
+            "tool_count": len(tools or []),
+        })
         async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), verify=get_httpx_verify()) as cli:
             resp = await cli.post(url, json=payload, headers=headers)
+            debug.log_api_response({
+                "endpoint_id": endpoint.id,
+                "protocol": endpoint.protocol,
+                "url": url,
+                "status_code": resp.status_code,
+                "elapsed_ms": (time.perf_counter() - started_at) * 1000,
+                "completed": resp.status_code < 400,
+                "kind": "cache_keepalive",
+            })
             resp.raise_for_status()
 
     async def _warm_cache(self, messages: list[dict], model: str, tools=None) -> bool:
@@ -708,13 +856,16 @@ class OpenAIClient:
         that the tool-definition portion of the prefix is also warmed.
         Returns True on success, False on failure (warmup failures are non-fatal).
         """
+        from codeflow import debug
         try:
             await asyncio.wait_for(
                 self._send_keepalive(messages, model, tools=tools),
                 timeout=10.0,
             )
+            debug.log("Cache warmup succeeded")
             return True
-        except (asyncio.TimeoutError, Exception):
+        except (asyncio.TimeoutError, Exception) as exc:
+            debug.log_error(exc, "Cache warmup failed")
             return False
 
     def _parse_chunk(self, data_str: str) -> Optional[StreamChunk]:
@@ -1129,22 +1280,62 @@ class OpenAIClient:
         input_tokens_estimate = self._estimate_request_tokens(messages, tools)
         started_at = time.perf_counter()
         base_url = self._normalize_base_url(endpoint.base_url)
+        url = f"{base_url}/v1/chat/completions"
+        from codeflow import debug
+        debug.log_api_request(
+            self._api_debug_metadata(
+                endpoint=endpoint,
+                method="POST",
+                url=url,
+                raw_model=raw_model,
+                selected_model=selected_model,
+                messages=messages,
+                tools=tools,
+                stream=False,
+                protocol="chat",
+                estimated_input_tokens=input_tokens_estimate,
+            )
+        )
         resp = await self.client.post(
-            f"{base_url}/v1/chat/completions",
+            url,
             headers=self._auth_headers(endpoint.api_key),
             json=payload
         )
+        elapsed_ms = (time.perf_counter() - started_at) * 1000
+        if resp.status_code >= 400:
+            debug.log_api_response({
+                "endpoint_id": endpoint.id,
+                "protocol": "chat",
+                "url": url,
+                "status_code": resp.status_code,
+                "elapsed_ms": elapsed_ms,
+                "completed": False,
+                "estimated_input_tokens": input_tokens_estimate,
+            })
         resp.raise_for_status()
         data = resp.json()
         choices = data.get("choices") or [{}]
         message = choices[0].get("message") or {}
         content = message.get("content") or ""
+        usage = self._parse_usage(data.get("usage"))
+        output_tokens_estimate = self._estimate_text_tokens(content)
+        debug.log_api_response({
+            "endpoint_id": endpoint.id,
+            "protocol": "chat",
+            "url": url,
+            "status_code": resp.status_code,
+            "elapsed_ms": elapsed_ms,
+            "completed": True,
+            "estimated_input_tokens": input_tokens_estimate,
+            "estimated_output_tokens": output_tokens_estimate,
+            "reported_usage": self._usage_debug_data(usage),
+        })
         self._record_usage(
             model_name=selected_model,
-            elapsed_ms=(time.perf_counter() - started_at) * 1000,
-            usage=self._parse_usage(data.get("usage")),
+            elapsed_ms=elapsed_ms,
+            usage=usage,
             fallback_input_tokens=input_tokens_estimate,
-            fallback_output_tokens=self._estimate_text_tokens(content),
+            fallback_output_tokens=output_tokens_estimate,
         )
         return content
 
@@ -1167,20 +1358,60 @@ class OpenAIClient:
         input_tokens_estimate = self._estimate_request_tokens(messages, tools)
         started_at = time.perf_counter()
         base_url = self._normalize_base_url(endpoint.base_url)
+        url = f"{base_url}/v1/responses"
+        from codeflow import debug
+        debug.log_api_request(
+            self._api_debug_metadata(
+                endpoint=endpoint,
+                method="POST",
+                url=url,
+                raw_model=raw_model,
+                selected_model=selected_model,
+                messages=messages,
+                tools=tools,
+                stream=False,
+                protocol="responses",
+                estimated_input_tokens=input_tokens_estimate,
+            )
+        )
         resp = await self.client.post(
-            f"{base_url}/v1/responses",
+            url,
             headers=self._auth_headers(endpoint.api_key),
             json=payload,
         )
+        elapsed_ms = (time.perf_counter() - started_at) * 1000
+        if resp.status_code >= 400:
+            debug.log_api_response({
+                "endpoint_id": endpoint.id,
+                "protocol": "responses",
+                "url": url,
+                "status_code": resp.status_code,
+                "elapsed_ms": elapsed_ms,
+                "completed": False,
+                "estimated_input_tokens": input_tokens_estimate,
+            })
         resp.raise_for_status()
         data = resp.json()
         content = self._extract_responses_output_text(data)
+        usage = self._parse_usage(data.get("usage"))
+        output_tokens_estimate = self._estimate_text_tokens(content)
+        debug.log_api_response({
+            "endpoint_id": endpoint.id,
+            "protocol": "responses",
+            "url": url,
+            "status_code": resp.status_code,
+            "elapsed_ms": elapsed_ms,
+            "completed": True,
+            "estimated_input_tokens": input_tokens_estimate,
+            "estimated_output_tokens": output_tokens_estimate,
+            "reported_usage": self._usage_debug_data(usage),
+        })
         self._record_usage(
             model_name=selected_model,
-            elapsed_ms=(time.perf_counter() - started_at) * 1000,
-            usage=self._parse_usage(data.get("usage")),
+            elapsed_ms=elapsed_ms,
+            usage=usage,
             fallback_input_tokens=input_tokens_estimate,
-            fallback_output_tokens=self._estimate_text_tokens(content),
+            fallback_output_tokens=output_tokens_estimate,
         )
         return content
 

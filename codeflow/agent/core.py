@@ -270,11 +270,24 @@ class Agent:
                     pass  # Warmup failure is non-fatal
                 self.context._clear_warmup_flag()
             
+            token_estimate = None
+            try:
+                token_estimate = self.model_client._estimate_request_tokens(messages, tool_specs)
+            except Exception:
+                token_estimate = None
+
             # Log model request
             debug.log_model_request(
                 messages=messages,
                 model=self.model_client.current_model,
-                tools=tool_specs
+                tools=tool_specs,
+                metadata={
+                    "collaboration_mode": self.collaboration_mode.value,
+                    "allowed_tools": sorted(allowed_tool_names) if allowed_tool_names is not None else "all",
+                    "tool_count": len(tool_specs or []),
+                    "message_count": len(messages),
+                },
+                token_estimate=token_estimate,
             )
             
             chunk_tool_calls_collected: list[dict] = []
@@ -282,11 +295,16 @@ class Agent:
 
             full_content = ""
             full_reasoning = ""
+            stream_started_at = time.perf_counter()
+            last_finish_reason: Optional[str] = None
             is_tool_turn = False
             cancelled_mid_stream = False
             timed_out = False
 
             async for chunk in self.model_client.stream(messages, tools=tool_specs):
+                if chunk.finish_reason:
+                    last_finish_reason = chunk.finish_reason
+
                 # Honor cancellation as soon as the user requests it so long
                 # streaming responses stop immediately.
                 if self._cancelled:
@@ -323,6 +341,13 @@ class Agent:
                 # Persist any partial assistant content so context stays consistent.
                 if full_content:
                     self.context.add_message("assistant", full_content)
+                debug.log_model_response(
+                    full_content,
+                    full_reasoning,
+                    finish_reason="cancelled",
+                    tool_calls=ordered_tool_calls,
+                    elapsed_ms=(time.perf_counter() - stream_started_at) * 1000,
+                )
                 yield StreamChunk(content="\n[Operation cancelled]", finish_reason="cancelled")
                 self._cancelled = False
                 return
@@ -332,6 +357,13 @@ class Agent:
             if timed_out:
                 if full_content:
                     self.context.add_message("assistant", full_content)
+                debug.log_model_response(
+                    full_content,
+                    full_reasoning,
+                    finish_reason="timeout",
+                    tool_calls=ordered_tool_calls,
+                    elapsed_ms=(time.perf_counter() - stream_started_at) * 1000,
+                )
                 yield StreamChunk(
                     content="\n[Stream timed out — partial response received. You can continue the conversation to pick up where it left off.]",
                     finish_reason="timeout",
@@ -340,8 +372,13 @@ class Agent:
 
             if is_tool_turn:
                 # Log model response for tool turns (reasoning + any text content)
-                if full_content or full_reasoning:
-                    debug.log_model_response(full_content, full_reasoning)
+                debug.log_model_response(
+                    full_content,
+                    full_reasoning,
+                    finish_reason=last_finish_reason or "tool_calls",
+                    tool_calls=ordered_tool_calls,
+                    elapsed_ms=(time.perf_counter() - stream_started_at) * 1000,
+                )
 
                 if not ordered_tool_calls:
                     if full_content:
@@ -414,7 +451,12 @@ class Agent:
             else:
                 # 3. Continue to let the model see the results
                 if full_content:
-                    debug.log_model_response(full_content, full_reasoning)
+                    debug.log_model_response(
+                        full_content,
+                        full_reasoning,
+                        finish_reason=last_finish_reason,
+                        elapsed_ms=(time.perf_counter() - stream_started_at) * 1000,
+                    )
                     self.context.add_message(
                         "assistant",
                         full_content,
