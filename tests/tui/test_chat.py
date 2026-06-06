@@ -277,6 +277,25 @@ def test_streaming_message_widget_append_content():
     assert widget._content == "Hello **world**!"
 
 
+def test_streaming_message_widget_buffers_chunks_until_flush():
+    widget = StreamingMessageWidget()
+    widget._content_widget = MagicMock()
+
+    widget.append_content("Hello ")
+    widget.append_content("**world**!")
+
+    assert widget._content == "Hello **world**!"
+    widget._content_widget.update.assert_not_called()
+
+    widget.flush_pending()
+
+    call_args = widget._content_widget.update.call_args
+    assert call_args is not None
+    arg = call_args[0][0]
+    assert isinstance(arg, Text)
+    assert str(arg) == "Hello **world**!"
+
+
 def test_extract_plan_block_returns_prose_and_plan_markdown():
     content = """先确认方案。
 

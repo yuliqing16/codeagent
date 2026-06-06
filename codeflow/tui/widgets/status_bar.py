@@ -319,7 +319,11 @@ class StatusBarWidget(Horizontal):
     def _update_subagent_status(self):
         """Refresh the status bar based on current subagent state."""
         if self._active_subagent_count > 0 and self._progress_display:
-            self._progress_display.start("subagent", self._subagent_label())
+            label = self._subagent_label()
+            if self._progress_display._status == "subagent":
+                self._progress_display.update_operation(label)
+            else:
+                self._progress_display.start("subagent", label)
         elif self._active_subagent_count == 0 and self._progress_display:
             # No more active subagents – revert to thinking or stop
             if self._progress_display._status == "subagent":

@@ -2,6 +2,7 @@
 
 import asyncio
 import httpx
+import time
 from pathlib import Path
 from textual.app import App
 from textual.dom import NoScreen
@@ -30,7 +31,7 @@ from codeflow.tui.widgets.input import (
     InputMode,
 )
 from codeflow.tui.widgets.progress import ProgressPanel
-from codeflow.tui.widgets.sidebar import AgentSidebarWidget, build_sidebar_state
+from codeflow.tui.widgets.sidebar import AgentSidebarWidget, SidebarTab, build_sidebar_state
 from codeflow.tui.widgets.tool_call import ToolCallWidget
 from codeflow.tui.widgets.subagent import SubAgentWidget
 from codeflow.agent.subagent.types import SubAgentEvent, SubAgentResult
@@ -49,6 +50,9 @@ class CodeFlowApp(App):
     """CodeFlow TUI Application"""
     PRINT_EXIT_REPORT = False
     AUTO_FOCUS = "UserInput"
+    STREAM_FLUSH_INTERVAL = 0.05
+    SESSION_COMPLETION_CACHE_TTL = 2.0
+    MAX_SYNC_FILE_LINES = 2000
     
     CSS = """
     Screen {
@@ -219,6 +223,8 @@ class CodeFlowApp(App):
         self._current_request_task: asyncio.Task | None = None
         self._command_tasks: set[asyncio.Task] = set()
         self._shell_command_tasks: set[asyncio.Task] = set()
+        self._stream_flush_scheduled = False
+        self._session_completion_cache: tuple[float, list[CompletionItem]] | None = None
 
     def set_current_model(self, model_id: str):
         """Synchronize selected model across settings, client, and context budget."""
@@ -304,11 +310,12 @@ class CodeFlowApp(App):
             if not path.exists():
                 return
             try:
-                content = path.read_text()
+                content = self._read_limited_file_content(path)
             except (OSError, UnicodeDecodeError):
                 return
         elif name == "Write":
             content = args.get("content", "")
+            content = self._limit_synced_file_content(content)
         else:
             return
 
@@ -321,6 +328,40 @@ class CodeFlowApp(App):
             self.session_manager.create_session(model=self.model_client.current_model, cwd=str(Path.cwd()))
         self.session_manager.add_file(str(path), content, last_modified)
         self.show_file_preview(str(path), content)
+
+    def _read_limited_file_content(self, path: Path) -> str:
+        """Read only the file prefix needed for TUI-side context and preview."""
+        lines: list[str] = []
+        truncated = False
+        with path.open("r", encoding="utf-8") as handle:
+            for line_number, line in enumerate(handle, start=1):
+                if line_number > self.MAX_SYNC_FILE_LINES:
+                    truncated = True
+                    break
+                lines.append(line)
+
+        content = "".join(lines)
+        if not truncated:
+            return content
+        if content and not content.endswith("\n"):
+            content += "\n"
+        return (
+            content
+            + f"... context truncated after {self.MAX_SYNC_FILE_LINES} lines "
+            + "(more lines hidden)"
+        )
+
+    def _limit_synced_file_content(self, content: str) -> str:
+        """Keep TUI-side file context and preview bounded for large files."""
+        lines = content.splitlines()
+        if len(lines) <= self.MAX_SYNC_FILE_LINES:
+            return content
+        displayed = lines[: self.MAX_SYNC_FILE_LINES]
+        displayed.append(
+            f"... context truncated after {self.MAX_SYNC_FILE_LINES} lines "
+            f"({len(lines) - self.MAX_SYNC_FILE_LINES} more lines hidden)"
+        )
+        return "\n".join(displayed)
     
     def _init_commands(self):
         """Initialize command registry"""
@@ -833,6 +874,7 @@ class CodeFlowApp(App):
                     active_subagents=len(self._subagent_widgets),
                     subagent_descriptions=active_subagent_descs,
                     workspace_root=Path.cwd(),
+                    include_changed_files=sidebar.active_tab == SidebarTab.FILES,
                 )
             )
         except Exception:
@@ -843,6 +885,11 @@ class CodeFlowApp(App):
         preview = self.query_one("#preview-panel", AgentSidebarWidget)
         preview.show_file(path, content)
         self._refresh_sidebar()
+
+    def on_sidebar_tab_button_selected(self, event) -> None:
+        """Refresh expensive file-change state only when the Files tab is opened."""
+        if getattr(event, "tab", None) == SidebarTab.FILES:
+            self.call_after_refresh(self._refresh_sidebar)
     
     async def _submit_prompt_message(
         self,
@@ -963,7 +1010,7 @@ class CodeFlowApp(App):
                         if request_mode is not CollaborationMode.PLAN:
                             streaming = chat.ensure_streaming()
                             streaming.append_thinking(chunk.reasoning_content)
-                            chat.scroll_end(animate=False)
+                            self._schedule_stream_flush()
 
                     # Handle main content
                     if chunk.content:
@@ -975,7 +1022,7 @@ class CodeFlowApp(App):
                         if request_mode is not CollaborationMode.PLAN:
                             streaming = chat.ensure_streaming()
                             streaming.append_content(chunk.content)
-                            chat.scroll_end(animate=False)
+                            self._schedule_stream_flush()
             
             # Finalize
             if as_subagent:
@@ -1105,6 +1152,28 @@ class CodeFlowApp(App):
             if message.role == "assistant":
                 message.content = content
                 break
+
+    def _schedule_stream_flush(self):
+        """Coalesce high-frequency streaming chunks into fewer UI updates."""
+        if self._stream_flush_scheduled:
+            return
+        self._stream_flush_scheduled = True
+        try:
+            self.set_timer(self.STREAM_FLUSH_INTERVAL, self._flush_streaming)
+        except Exception:
+            self._flush_streaming()
+
+    def _flush_streaming(self):
+        self._stream_flush_scheduled = False
+        try:
+            chat = self.query_one("#chat-panel", ChatWidget)
+            streaming = chat.get_streaming_widget()
+            if streaming is None:
+                return
+            streaming.flush_pending()
+            chat.scroll_end(animate=False)
+        except Exception:
+            return
 
     def _normalize_plan_mode_response(self, content: str) -> str:
         """Prevent plan mode from rendering raw implementations in chat."""
@@ -1495,6 +1564,12 @@ class CodeFlowApp(App):
         return result
 
     def _session_completion_items(self) -> list[CompletionItem]:
+        now = time.monotonic()
+        if self._session_completion_cache is not None:
+            cached_at, cached_items = self._session_completion_cache
+            if now - cached_at < self.SESSION_COMPLETION_CACHE_TTL:
+                return list(cached_items)
+
         sessions = self.session_manager.list_sessions()
         items = []
         for session in sessions:
@@ -1508,6 +1583,7 @@ class CodeFlowApp(App):
                     category="Session",
                 )
             )
+        self._session_completion_cache = (now, list(items))
         return items
 
     def _background_task_completion_items(self) -> list[CompletionItem]:

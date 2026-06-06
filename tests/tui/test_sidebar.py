@@ -235,6 +235,42 @@ def test_changed_files_empty_without_baseline():
     assert state.changed_files == []
 
 
+def test_sidebar_state_can_skip_changed_file_diff_generation(tmp_path, monkeypatch):
+    from codeflow.tools.file_ops import BaselineTracker
+
+    file_path = tmp_path / "changed.py"
+    file_path.write_text("x = 1\n", encoding="utf-8")
+    baseline = BaselineTracker()
+    baseline.capture(file_path)
+    file_path.write_text("x = 2\n", encoding="utf-8")
+
+    context = ContextManager(max_tokens=100000)
+    context.add_file(str(file_path), file_path.read_text(encoding="utf-8"))
+
+    def fail_if_diff_is_built(*args, **kwargs):
+        raise AssertionError("diff generation should be skipped")
+
+    monkeypatch.setattr(
+        "codeflow.tui.widgets.sidebar.difflib.unified_diff",
+        fail_if_diff_is_built,
+    )
+
+    state = build_sidebar_state(
+        context=context,
+        model_client=OpenAIClient("https://api.test.com/v1", "key"),
+        settings=Settings(model=ModelSettings(current_model="gpt-4")),
+        skills={},
+        stats=SessionStats(),
+        collaboration_mode=CollaborationMode.BUILD,
+        baseline=baseline,
+        workspace_root=tmp_path,
+        include_changed_files=False,
+    )
+
+    assert state.loaded_files[0].status == "changed"
+    assert state.changed_files == []
+
+
 @pytest.mark.asyncio
 async def test_changed_files_populated_from_baseline(tmp_path):
     from codeflow.bootstrap import build_runtime

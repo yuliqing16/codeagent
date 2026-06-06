@@ -318,6 +318,89 @@ class TestInputModes:
     """
 
 
+class TestCompletionPerformance:
+    @pytest.mark.asyncio
+    async def test_session_completion_uses_cached_metadata(self, mock_settings):
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                app.session_manager.list_sessions = MagicMock(
+                    return_value=[
+                        {
+                            "id": "session-1",
+                            "title": "First session",
+                            "created_at": "",
+                            "updated_at": "",
+                            "model": "",
+                            "message_count": 1,
+                            "cwd": "",
+                        }
+                    ]
+                )
+
+                first = app._session_completion_items()
+                second = app._session_completion_items()
+
+                assert [item.value for item in first] == ["session-1"]
+                assert [item.value for item in second] == ["session-1"]
+                app.session_manager.list_sessions.assert_called_once()
+
+
+class TestFileSyncPerformance:
+    @pytest.mark.asyncio
+    async def test_read_tool_sync_limits_large_file_content(self, mock_settings, tmp_path):
+        large_file = tmp_path / "large.py"
+        large_file.write_text(
+            "\n".join(f"line {i}" for i in range(3000)),
+            encoding="utf-8",
+        )
+
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                app._sync_file_context_from_tool(
+                    "Read",
+                    {"file_path": str(large_file)},
+                    is_error=False,
+                )
+
+                file_context = app.agent.context.project_layer.files[str(large_file)]
+                assert len(file_context.content.splitlines()) <= app.MAX_SYNC_FILE_LINES + 1
+                assert "context truncated" in file_context.content
+
+                session = app.session_manager.get_current_session()
+                assert session is not None
+                assert len(session.files[0].content.splitlines()) <= app.MAX_SYNC_FILE_LINES + 1
+
+    @pytest.mark.asyncio
+    async def test_read_tool_sync_does_not_read_entire_large_file(self, mock_settings, tmp_path, monkeypatch):
+        large_file = tmp_path / "large.py"
+        large_file.write_text(
+            "\n".join(f"line {i}" for i in range(3000)),
+            encoding="utf-8",
+        )
+
+        with patch('codeflow.tui.app.load_settings', return_value=mock_settings):
+            app = CodeFlowApp()
+            async with app.run_test() as pilot:
+                def fail_read_text(self, *args, **kwargs):
+                    if self == large_file:
+                        raise AssertionError("large file should be read incrementally")
+                    return original_read_text(self, *args, **kwargs)
+
+                original_read_text = type(large_file).read_text
+                monkeypatch.setattr(type(large_file), "read_text", fail_read_text)
+
+                app._sync_file_context_from_tool(
+                    "Read",
+                    {"file_path": str(large_file)},
+                    is_error=False,
+                )
+
+                file_context = app.agent.context.project_layer.files[str(large_file)]
+                assert "context truncated" in file_context.content
+
+
 class TestMessageSubmission:
     """Test message submission handling"""
 

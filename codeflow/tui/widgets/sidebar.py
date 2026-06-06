@@ -159,6 +159,7 @@ def build_sidebar_state(
     active_subagents: int = 0,
     subagent_descriptions: list[str] | None = None,
     workspace_root: Path | str | None = None,
+    include_changed_files: bool = True,
 ) -> SidebarState:
     """Build a pure sidebar state snapshot from app runtime objects."""
     current_tokens = context.count_rendered_tokens()
@@ -251,7 +252,11 @@ def build_sidebar_state(
         skills=skill_summaries,
         active_subagents=active_subagents,
         subagent_descriptions=list(subagent_descriptions or []),
-        changed_files=_build_changed_files(baseline, workspace_root),
+        changed_files=(
+            _build_changed_files(baseline, workspace_root)
+            if include_changed_files
+            else []
+        ),
     )
 
 

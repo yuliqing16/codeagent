@@ -154,3 +154,17 @@ def test_progress_display_uses_inline_unboxed_style():
     """Activity indicator should not use its old bordered pill styling"""
     assert "border: round" not in ProgressDisplay.DEFAULT_CSS
     assert "background: #0f1723" not in ProgressDisplay.DEFAULT_CSS
+
+
+@pytest.mark.asyncio
+async def test_subagent_progress_does_not_restart_animation_timer():
+    async with StatusBarTestApp().run_test() as pilot:
+        status_bar = pilot.app.query_one(StatusBarWidget)
+
+        status_bar.on_subagent_started("first")
+        first_handle = status_bar._progress_display._animation_handle
+
+        status_bar.on_subagent_progress("second")
+
+        assert status_bar._progress_display._animation_handle is first_handle
+        assert status_bar._progress_display._current_operation == "SubAgent: second"

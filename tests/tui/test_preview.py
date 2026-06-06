@@ -37,6 +37,18 @@ def test_preview_current_file_property():
     assert widget.current_file == "example.py"
 
 
+def test_preview_limits_display_content_for_large_files():
+    widget = PreviewWidget()
+    content = "\n".join(f"line {i}" for i in range(PreviewWidget.MAX_PREVIEW_LINES + 50))
+
+    display_content, was_truncated = widget._display_content(content)
+
+    assert was_truncated is True
+    assert len(display_content.splitlines()) == PreviewWidget.MAX_PREVIEW_LINES + 1
+    assert "preview truncated" in display_content
+    assert f"line {PreviewWidget.MAX_PREVIEW_LINES + 49}" not in display_content
+
+
 def test_preview_detect_language_special_files():
     """Test language detection for special files"""
     widget = PreviewWidget()

@@ -11,6 +11,7 @@ class PreviewWidget(VerticalScroll):
     """Widget for previewing file contents"""
 
     can_focus = False
+    MAX_PREVIEW_LINES = 2000
     
     DEFAULT_CSS = """
     PreviewWidget {
@@ -100,8 +101,13 @@ class PreviewWidget(VerticalScroll):
         if not self.is_mounted:
             return
 
+        display_content, truncated = self._display_content(content)
+        line_count = len(content.splitlines())
+        meta = f"{line_count} lines"
+        if truncated:
+            meta += f" · showing first {self.MAX_PREVIEW_LINES}"
         self._header_widget.update(Text(path, style="bold"))
-        self._meta_widget.update(Text(f"{len(content.splitlines())} lines", style="#8b9bb0"))
+        self._meta_widget.update(Text(meta, style="#8b9bb0"))
         
         # Detect language from file extension if not provided
         if not language:
@@ -110,7 +116,7 @@ class PreviewWidget(VerticalScroll):
         # Syntax highlighted content
         try:
             syntax = Syntax(
-                content,
+                display_content,
                 language,
                 theme="monokai",
                 line_numbers=True,
@@ -121,7 +127,19 @@ class PreviewWidget(VerticalScroll):
         except Exception:
             # Fallback to plain text
             self._set_body_mode("preview-content")
-            self._body_widget.update(content)
+            self._body_widget.update(display_content)
+
+    def _display_content(self, content: str) -> tuple[str, bool]:
+        """Return bounded preview content and whether it was truncated."""
+        lines = content.splitlines()
+        if len(lines) <= self.MAX_PREVIEW_LINES:
+            return content, False
+        displayed = lines[: self.MAX_PREVIEW_LINES]
+        displayed.append(
+            f"... preview truncated after {self.MAX_PREVIEW_LINES} lines "
+            f"({len(lines) - self.MAX_PREVIEW_LINES} more lines hidden)"
+        )
+        return "\n".join(displayed), True
     
     def show_diff(self, old_content: str, new_content: str, filename: str = ""):
         """Display a diff view"""

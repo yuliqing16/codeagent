@@ -598,6 +598,8 @@ class StreamingMessageWidget(Static):
         super().__init__(**kwargs)
         self._thinking_content = ""
         self._content = ""
+        self._pending_thinking_update = False
+        self._pending_content_update = False
         self._thinking_widget: Static | None = None
         self._content_widget: Static | None = None
         self._header_widget: Static | None = None
@@ -623,6 +625,7 @@ class StreamingMessageWidget(Static):
         if self._finalized:
             return
         self._thinking_content = text
+        self._pending_thinking_update = False
         if text and self._thinking_widget is not None:
             self._thinking_widget.display = True
             panel_text = Text()
@@ -634,18 +637,35 @@ class StreamingMessageWidget(Static):
         if self._finalized:
             return
         self._content = text
+        self._pending_content_update = False
         if text and self._content_widget is not None:
             self._content_widget.update(Text(text))
 
     def append_thinking(self, chunk: str):
-        self.update_thinking(self._thinking_content + chunk)
+        if self._finalized:
+            return
+        self._thinking_content += chunk
+        self._pending_thinking_update = True
 
     def append_content(self, chunk: str):
-        self.update_content(self._content + chunk)
+        if self._finalized:
+            return
+        self._content += chunk
+        self._pending_content_update = True
+
+    def flush_pending(self):
+        """Render buffered streaming chunks in one UI update."""
+        if self._finalized:
+            return
+        if self._pending_thinking_update:
+            self.update_thinking(self._thinking_content)
+        if self._pending_content_update:
+            self.update_content(self._content)
 
     def finalize(self):
         if self._finalized:
             return
+        self.flush_pending()
         self._finalized = True
 
         if self._content and self._content_widget is not None:
