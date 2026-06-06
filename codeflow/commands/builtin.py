@@ -1354,8 +1354,7 @@ class SettingsCommand(BaseCommand):
         else:
             for idx, agent in enumerate(agents):
                 name = getattr(agent, "name", f"agent-{idx}")
-                max_turns = getattr(agent, "max_turns", 10)
-                lines.append(f"  [{idx + 1}] {name} (max_turns={max_turns})")
+                lines.append(f"  [{idx + 1}] {name}")
         lines.append("")
 
         lines.append("In TUI mode, use /settings to open the interactive editor.")

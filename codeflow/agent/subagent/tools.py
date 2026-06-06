@@ -59,7 +59,7 @@ SUBAGENT_TOOL_SCHEMAS = [
                     },
                     "timeout": {
                         "type": "number",
-                        "description": "Maximum wait time in seconds (default: 300)",
+                        "description": "Maximum wait time in seconds. Defaults to the configured SubAgent timeout.",
                     },
                 },
                 "required": ["targets"],

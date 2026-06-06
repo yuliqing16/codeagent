@@ -62,6 +62,7 @@ Runtime consistency notes:
 - 统一工具执行器会应用默认工具超时；只读工具可同轮并发，文件修改和进程工具按模型请求顺序串行
 - `Verify` 会记录最近一次验证状态，TUI 状态条和侧栏会同步显示；`/verify` 可自动发现常见项目测试命令
 - `Agent` SubAgent 默认只开放只读工具；只有显式 `allow_writes=true`（Markdown 命令为 `allow-writes: true`）时才允许文件写入或进程执行类工具
+- SubAgent 执行轮数和运行超时统一由 `subagent.default_max_turns` / `subagent.default_timeout` 控制，默认分别为 50 轮和 1800 秒
 - 会话历史会保存 tool call 元数据、tool message 关联以及上下文摘要状态，恢复时尽量重建等价上下文
 
 Entry point: `codeflow/__main__.py`
@@ -81,5 +82,58 @@ Entry point: `codeflow/__main__.py`
 - **Documentation**: Update README.md and AGENTS.md when UI features change.
 - **Code Style**: Follow PEP 8, use type hints, `snake_case` for functions/variables, `PascalCase` for classes.
 - **Async**: Use `async/await` properly; test async code with `pytest-asyncio`.
+
+This file provides guidance to Agent when working with code in this repository.
+
+Think Before Coding
+Don't assume. Don't hide confusion. Surface tradeoffs.
+Before implementing:
+
+•State your assumptions explicitly. If uncertain, ask.
+•If multiple interpretations exist, present them - don't pick silently.
+•If a simpler approach exists, say so. Push back when warranted.
+•If something is unclear, stop. Name what's confusing. Ask.
+
+Simplicity First
+Minimum code that solves the problem. Nothing speculative.
+•No features beyond what was asked.
+•No abstractions for single-use code.
+•No "flexibility" or "configurability" that wasn't requested.
+•No error handling for impossible scenarios.
+•If you write 200 lines and it could be 50, rewrite it.
+
+Ask yourself: "Would a senior engineer say this is overcomplicated?" If yes, simplify.
+
+Surgical Changes
+Touch only what you must. Clean up only your own mess.
+When editing existing code:
+
+•Don't "improve" adjacent code, comments, or formatting.
+•Don't refactor things that aren't broken.
+•Match existing style, even if you'd do it differently.
+•If you notice unrelated dead code, mention it - don't delete it.
+
+When your changes create orphans:
+
+•Remove imports/variables/functions that YOUR changes made unused.
+•Don't remove pre-existing dead code unless asked.
+
+The test: Every changed line should trace directly to the user's request.
+
+Goal-Driven Execution
+Define success criteria. Loop until verified.
+Transform tasks into verifiable goals:
+
+•"Add validation" → "Write tests for invalid inputs, then make them pass"
+•"Fix the bug" → "Write a test that reproduces it, then make it pass"
+•"Refactor X" → "Ensure tests pass before and after"
+
+For multi-step tasks, state a brief plan:
+
+[Step] → verify: [check]
+[Step] → verify: [check]
+[Step] → verify: [check]
+Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
+These guidelines are working if: fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
 
 *Last updated: 2026-05-30*

@@ -559,10 +559,40 @@ def test_role_loader_returns_fresh_builtin_config():
     assert first is not second
     first.max_turns = 1
     first.tools = ["Read"]
-    assert second.max_turns == 10
+    assert second.max_turns == 50
     assert second.tools is None
     assert BUILTIN_ROLES["general-purpose"].max_turns == 10
     assert BUILTIN_ROLES["general-purpose"].tools is None
+
+
+def test_role_loader_applies_settings_subagent_limits_to_builtin_roles():
+    loader = AgentRoleLoader(default_max_turns=50, default_timeout=1800)
+
+    config = loader.resolve("explore", model_client=None)
+
+    assert config.max_turns == 50
+    assert config.timeout == 1800
+
+
+def test_role_loader_applies_settings_subagent_limits_to_toml_roles(tmp_path):
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    (agents_dir / "reviewer.toml").write_text(
+        'name = "reviewer"\n'
+        'description = "Review code"\n'
+        "\n"
+        "[agent]\n"
+        'tools = ["Read"]\n'
+        "max_turns = 2\n"
+        "timeout = 5\n",
+        encoding="utf-8",
+    )
+    loader = AgentRoleLoader(project_agents_dir=agents_dir, default_max_turns=50, default_timeout=1800)
+
+    config = loader.resolve("reviewer", model_client=None)
+
+    assert config.max_turns == 50
+    assert config.timeout == 1800
 
 
 def test_role_loader_rejects_unknown_agent_type():
@@ -698,8 +728,8 @@ async def test_subagent_system_does_not_mutate_builtin_role_with_overrides():
     await system.wait_completion(handle.task_id, timeout=1)
 
     resolved = AgentRoleLoader().resolve("general-purpose", model_client=None)
-    assert resolved.max_turns == 10
-    assert resolved.timeout == 300.0
+    assert resolved.max_turns == 50
+    assert resolved.timeout == 1800.0
     assert resolved.tools is None
 
 

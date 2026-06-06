@@ -26,6 +26,8 @@ def test_default_settings():
     assert settings.model.base_url == "https://api.openai.com/v1"
     assert settings.tools.security_level == "simple"
     assert settings.tools.allow_workspace_escape is False
+    assert settings.subagent.default_max_turns == 50
+    assert settings.subagent.default_timeout == 1800
 
 
 def test_settings_from_env():

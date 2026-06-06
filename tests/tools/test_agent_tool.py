@@ -63,7 +63,7 @@ async def test_agent_tool_timeout_returns_error():
     ))
 
     tool = AgentTool(mock_system)
-    result = await tool.execute(description="do something", prompt="do something", timeout=0)
+    result = await tool.execute(description="do something", prompt="do something")
 
     lowered = result.lower()
     assert "error" in lowered or "timeout" in lowered or "failed" in lowered
@@ -115,6 +115,25 @@ async def test_agent_tool_defaults_to_general_purpose():
 
     spawn_args = mock_system.spawn.await_args
     assert spawn_args.kwargs.get("agent_type") == "general-purpose" or spawn_args[1].get("agent_type") == "general-purpose"
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_does_not_override_settings_subagent_limits_by_default():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_handle = MagicMock()
+    mock_handle.task_id = "t-default-limits"
+    mock_system.spawn = AsyncMock(return_value=mock_handle)
+    mock_system.wait_completion = AsyncMock(return_value=SubAgentResult(
+        task_id="t-default-limits", content="done", success=True,
+    ))
+
+    tool = AgentTool(mock_system)
+    await tool.execute(description="inspect", prompt="inspect")
+
+    spawn_kwargs = mock_system.spawn.await_args.kwargs
+    assert "max_turns" not in spawn_kwargs
+    assert "timeout" not in spawn_kwargs
+    mock_system.wait_completion.assert_awaited_once_with("t-default-limits", timeout=1800)
 
 
 @pytest.mark.asyncio
@@ -338,6 +357,22 @@ async def test_wait_agents_tool_returns_subagent_results():
     assert "bg-1" in result
     assert "done" in result
     mock_system.wait_completion.assert_awaited_once_with("bg-1", timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_wait_agents_tool_uses_settings_subagent_timeout_by_default():
+    mock_system = MagicMock(spec=SubAgentSystem)
+    mock_system.default_timeout = 1800
+    mock_system.wait_completion = AsyncMock(return_value=SubAgentResult(
+        task_id="bg-1",
+        content="done",
+        success=True,
+    ))
+
+    tool = WaitAgentsTool(mock_system)
+    await tool.execute(targets=["bg-1"])
+
+    mock_system.wait_completion.assert_awaited_once_with("bg-1", timeout=1800)
 
 
 def test_runtime_registers_codex_style_subagent_tools(tmp_path):

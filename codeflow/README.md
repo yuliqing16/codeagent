@@ -209,7 +209,8 @@ tools:
 subagent:
   max_threads: 6                       # 最大并行 SubAgent 数
   max_depth: 1                         # 最大 SubAgent 嵌套深度
-  default_timeout: 300                 # 默认超时时间（秒）
+  default_max_turns: 50                # SubAgent 最大轮数
+  default_timeout: 1800                # SubAgent 超时时间（秒，30 分钟）
 
 # UI 配置
 ui:
@@ -272,8 +273,6 @@ allowed_tools:           # 可选：限制可用工具
   - Read
   - Bash
 as_subagent: true        # 作为 SubAgent 运行
-max_turns: 10
-timeout: 300
 ---
 
 你是一个专业的助手。

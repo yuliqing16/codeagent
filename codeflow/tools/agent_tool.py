@@ -55,14 +55,6 @@ class AgentTool(BaseTool):
                 "items": {"type": "string"},
                 "description": "Allowed tool names for the subagent (overrides subagent_type defaults)",
             },
-            "max_turns": {
-                "type": "number",
-                "description": "Maximum turns the subagent may take",
-            },
-            "timeout": {
-                "type": "number",
-                "description": "Timeout in seconds for the subagent",
-            },
             "allow_writes": {
                 "type": "boolean",
                 "description": "Allow the subagent to use file-mutating tools. Defaults to false.",
@@ -83,8 +75,6 @@ class AgentTool(BaseTool):
         system_prompt: Optional[str] = None,
         model: Optional[str] = None,
         tools: Optional[list[str]] = None,
-        max_turns: int = 3,
-        timeout: int = 60,
         allow_writes: bool = False,
     ) -> str:
         overrides = {}
@@ -94,17 +84,16 @@ class AgentTool(BaseTool):
             overrides["model"] = model
         if tools is not None:
             overrides["tools"] = tools
-        if max_turns:
-            overrides["max_turns"] = max_turns
-        if timeout:
-            overrides["timeout"] = float(timeout)
         overrides["allow_writes"] = bool(allow_writes)
 
         try:
             handle = await self._system.spawn(prompt, agent_type=subagent_type, **overrides)
         except Exception as exc:
             return f"SubAgent failed: {exc}"
-        result = await self._system.wait_completion(handle.task_id, timeout=float(timeout))
+        result = await self._system.wait_completion(
+            handle.task_id,
+            timeout=getattr(self._system, "default_timeout", 1800),
+        )
         return result.content if result.success else f"SubAgent failed: {result.error or 'unknown error'}"
 
     def is_parallel_safe(self, args: dict | None = None) -> bool:
@@ -193,7 +182,7 @@ class WaitAgentsTool(BaseTool):
             },
             "timeout": {
                 "type": "number",
-                "description": "Maximum wait time per target in seconds",
+                "description": "Maximum wait time per target in seconds. Defaults to the configured SubAgent timeout.",
             },
         },
         "required": ["targets"],
@@ -203,12 +192,13 @@ class WaitAgentsTool(BaseTool):
     def __init__(self, subagent_system) -> None:
         self._system = subagent_system
 
-    async def execute(self, targets: list[str], timeout: float = 300) -> str:
+    async def execute(self, targets: list[str], timeout: Optional[float] = None) -> str:
         if not targets:
             return "Error: targets must not be empty"
+        wait_timeout = timeout if timeout is not None else getattr(self._system, "default_timeout", 1800)
         lines: list[str] = []
         for target in targets:
-            result = await self._system.wait_completion(str(target), timeout=timeout)
+            result = await self._system.wait_completion(str(target), timeout=wait_timeout)
             if result.success:
                 lines.append(f"SubAgent {result.task_id}: completed\n{result.content}")
             else:

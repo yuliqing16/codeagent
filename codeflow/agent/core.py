@@ -56,6 +56,8 @@ class Agent:
         agent_roles=None,
         subagent_max_threads: int = 6,
         subagent_max_depth: int = 1,
+        subagent_default_max_turns: int = 50,
+        subagent_default_timeout: float = 1800.0,
     ):
         self.model_client = model_client
         self.context = context or ContextManager()
@@ -77,6 +79,8 @@ class Agent:
         self.verification_status = verification_status
         self._subagent_max_threads = subagent_max_threads
         self._subagent_max_depth = subagent_max_depth
+        self._subagent_default_max_turns = subagent_default_max_turns
+        self._subagent_default_timeout = subagent_default_timeout
         self.collaboration_mode = CollaborationMode.BUILD
         self._cancelled = False
         self._tool_turns_since_todo = 0
@@ -641,6 +645,8 @@ class Agent:
             global_agents_dir=global_agents if global_agents and global_agents.exists() else None,
             project_agents_dir=project_agents if project_agents and project_agents.exists() else None,
             agent_roles=self._agent_roles,
+            default_max_turns=self._subagent_default_max_turns,
+            default_timeout=self._subagent_default_timeout,
         )
 
         self.subagent_system = SubAgentSystem(
@@ -648,6 +654,8 @@ class Agent:
             role_loader=role_loader,
             max_threads=self._subagent_max_threads,
             max_depth=self._subagent_max_depth,
+            default_max_turns=self._subagent_default_max_turns,
+            default_timeout=self._subagent_default_timeout,
             on_event=self.on_subagent_event,
             create_subagent_context=self._create_subagent_context,
             create_subagent_tool_registry=self._create_subagent_tool_registry,
@@ -682,10 +690,8 @@ class Agent:
                 model=model or role.model,
                 tools=role.tools,
                 allow_writes=effective_allow_writes,
-                max_turns=role.max_turns,
-                timeout=role.timeout,
             )
-            result = await system.wait_completion(handle.task_id, timeout=role.timeout)
+            result = await system.wait_completion(handle.task_id, timeout=system.default_timeout)
             content = self._format_subagent_result(result)
         else:
             request_mode = collaboration_mode or self.collaboration_mode
@@ -714,10 +720,8 @@ class Agent:
                 model=model,
                 tools=subagent_tools,
                 allow_writes=bool(allow_writes),
-                max_turns=10,
-                timeout=300,
             )
-            result = await system.wait_completion(handle.task_id, timeout=300)
+            result = await system.wait_completion(handle.task_id, timeout=system.default_timeout)
             content = self._format_subagent_result(result)
 
         self.context.add_message("user", input_text)
@@ -800,8 +804,6 @@ class Agent:
                 instructions=skill.get_system_prompt(input=input_text),
                 tools=skill_tools,
                 allow_writes=skill_allow_writes,
-                max_turns=skill.config.max_turns,
-                timeout=skill.config.timeout,
             )
             # Make Bash / Verify inside the subagent run from the skill
             # directory by default, so relative script references in the
@@ -812,7 +814,7 @@ class Agent:
                     tool = thread.tool_registry.get(tool_name)
                     if tool is not None and hasattr(tool, "default_workdir"):
                         tool.default_workdir = skill_dir
-            result = await system.wait_completion(handle.task_id, timeout=skill.config.timeout)
+            result = await system.wait_completion(handle.task_id, timeout=system.default_timeout)
             return result.content if result.success else f"Error: {result.error}"
         else:
             # Inject prompt directly. We tag the overlay by skill name so a

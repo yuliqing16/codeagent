@@ -64,9 +64,13 @@ class AgentRoleLoader:
         global_agents_dir: Path | None = None,
         project_agents_dir: Path | None = None,
         agent_roles: list[AgentRoleEntry] | None = None,
+        default_max_turns: int = 50,
+        default_timeout: float = 1800.0,
     ) -> None:
         self._global_dir = global_agents_dir
         self._project_dir = project_agents_dir
+        self._default_max_turns = int(default_max_turns)
+        self._default_timeout = float(default_timeout)
         self._agent_roles: dict[str, AgentRoleEntry] = {}
         if agent_roles:
             for entry in agent_roles:
@@ -99,6 +103,8 @@ class AgentRoleLoader:
             raise ValueError(f"Unknown subagent type: {agent_type}")
 
         base = self._clone_config(base)
+        base.max_turns = self._default_max_turns
+        base.timeout = self._default_timeout
 
         if model_client is not None and base.model is not None:
             if not self._model_exists(base.model, model_client):

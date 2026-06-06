@@ -459,18 +459,6 @@ class SettingScreen(ModalScreen):
             row.mount(Label("Tools", classes="field-label"))
             row.mount(Input(value=tools_str, id=f"{agent_id}-tools", classes="field-input"))
 
-            # Max turns
-            row = Horizontal(classes="field-row")
-            container.mount(row)
-            row.mount(Label("Max Turns", classes="field-label"))
-            row.mount(Input(value=str(agent.max_turns), id=f"{agent_id}-max-turns", classes="field-input", type="number"))
-
-            # Timeout
-            row = Horizontal(classes="field-row")
-            container.mount(row)
-            row.mount(Label("Timeout", classes="field-label"))
-            row.mount(Input(value=str(agent.timeout), id=f"{agent_id}-timeout", classes="field-input", type="number"))
-
             # Allow writes
             container.mount(Checkbox("Allow Writes", value=agent.allow_writes, id=f"{agent_id}-writes"))
 
@@ -607,18 +595,6 @@ class SettingScreen(ModalScreen):
                 tools_widget = self.query_one(f"#{agent_id}-tools", Input)
                 tools_str = tools_widget.value.strip()
                 agents[idx].tools = [t.strip() for t in tools_str.split(",") if t.strip()] if tools_str else None
-
-                turns_widget = self.query_one(f"#{agent_id}-max-turns", Input)
-                try:
-                    agents[idx].max_turns = int(turns_widget.value) if turns_widget.value else 10
-                except ValueError:
-                    agents[idx].max_turns = 10
-
-                timeout_widget = self.query_one(f"#{agent_id}-timeout", Input)
-                try:
-                    agents[idx].timeout = float(timeout_widget.value) if timeout_widget.value else 300.0
-                except ValueError:
-                    agents[idx].timeout = 300.0
 
                 writes_widget = self.query_one(f"#{agent_id}-writes", Checkbox)
                 agents[idx].allow_writes = writes_widget.value

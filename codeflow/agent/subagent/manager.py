@@ -46,6 +46,8 @@ class SubAgentSystem:
         role_loader: AgentRoleLoader,
         max_threads: int = 6,
         max_depth: int = 1,
+        default_max_turns: int = 50,
+        default_timeout: float = 1800.0,
         on_event: Optional[Callable[[SubAgentEvent], None]] = None,
         create_subagent_context: Optional[Callable[[], ContextManager]] = None,
         create_subagent_tool_registry: Optional[Callable[[ContextManager], ToolRegistry]] = None,
@@ -55,6 +57,8 @@ class SubAgentSystem:
         self.role_loader = role_loader
         max_threads = int(max_threads) if isinstance(max_threads, (int, float)) else 6
         max_depth = int(max_depth) if isinstance(max_depth, (int, float)) else 1
+        self.default_max_turns = int(default_max_turns) if isinstance(default_max_turns, (int, float)) else 50
+        self.default_timeout = float(default_timeout) if isinstance(default_timeout, (int, float)) else 1800.0
         self._registry = AgentRegistry(max_threads=max_threads, max_depth=max_depth)
         self._channel = MessageChannel()
         self._watcher = CompletionWatcher(channel=self._channel, registry=self._registry)
@@ -70,8 +74,12 @@ class SubAgentSystem:
         try:
             config = self.role_loader.resolve(agent_type, model_client=self.model_client)
             for key, value in overrides.items():
+                if key in {"max_turns", "timeout"}:
+                    continue
                 if hasattr(config, key) and value is not None:
                     object.__setattr__(config, key, value)
+            config.max_turns = self.default_max_turns
+            config.timeout = self.default_timeout
 
             context = self._create_subagent_context()
             if config.instructions:

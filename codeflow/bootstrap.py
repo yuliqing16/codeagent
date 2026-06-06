@@ -298,6 +298,8 @@ def build_runtime(
         agent_roles=settings.agents if settings.agents else None,
         subagent_max_threads=getattr(getattr(settings, "subagent", None), "max_threads", 6),
         subagent_max_depth=getattr(getattr(settings, "subagent", None), "max_depth", 1),
+        subagent_default_max_turns=int(_number(getattr(getattr(settings, "subagent", None), "default_max_turns", None), 50)),
+        subagent_default_timeout=_number(getattr(getattr(settings, "subagent", None), "default_timeout", None), 1800),
     )
 
     subagent_system = agent.create_subagent_system()

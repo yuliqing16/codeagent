@@ -474,8 +474,8 @@ class UISettings(BaseModel):
 class SubAgentSettings(BaseModel):
     max_threads: int = 6
     max_depth: int = 1
-    default_timeout: int = 300
-    default_max_turns: int = 10
+    default_timeout: int = 1800
+    default_max_turns: int = 50
 
 
 class AgentRoleEntry(BaseModel):
@@ -571,8 +571,8 @@ ui:
 subagent:
   max_threads: 6
   max_depth: 1
-  default_timeout: 300
-  default_max_turns: 10
+  default_timeout: 1800
+  default_max_turns: 50
 
 retry:
   max_attempts: 5
