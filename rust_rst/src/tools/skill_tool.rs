@@ -53,7 +53,6 @@ impl Tool for SkillTool {
                 },
                 "action": {
                     "type": "string",
-                    "enum": ["describe", "activate"],
                     "description": "Use 'describe' first for progressive disclosure; use 'activate' to load or run the skill"
                 }
             },
@@ -88,14 +87,30 @@ impl Tool for SkillTool {
             .unwrap_or_default();
 
         let loader = self.loader.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(skill) = loader.get(name) else {
+
+        // First try exact name match, then keyword match
+        let skill = match loader.get(name) {
+            Some(skill) => Some(skill),
+            None => {
+                // Try keyword matching against name and input_text
+                let search_text = if input_text.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{name} {input_text}")
+                };
+                loader.find_by_keyword(&search_text)
+            }
+        };
+
+        let Some(skill) = skill else {
             return Ok(format!("Error: Skill '{name}' not found"));
         };
+        let skill_name = skill.name.clone();
 
         match action.as_str() {
             "activate" => {
                 let desc = &skill.config.description;
-                let activation_msg = format!("Skill Activated: `{name}`\n\n> {desc}\n\n");
+                let activation_msg = format!("Skill Activated: `{skill_name}`\n\n> {desc}\n\n");
 
                 // If skill is configured as subagent, note that runtime support is needed
                 if skill.config.as_subagent {
@@ -116,7 +131,7 @@ impl Tool for SkillTool {
                 // describe
                 let desc = &skill.config.description;
                 Ok(format!(
-                    "Skill available: `{name}`\n\n> {}\n\nTo use this skill for the current task, call Skill again with action='activate'.",
+                    "Skill available: `{skill_name}`\n\n> {}\n\nTo use this skill for the current task, call Skill again with action='activate'.",
                     if desc.is_empty() { "No description available." } else { desc.as_str() }
                 ))
             }

@@ -140,6 +140,7 @@ impl App {
             "Build" => CollaborationMode::Plan,
             _ => CollaborationMode::Build,
         };
+        crate::tools::plan_mode::set_shared_mode(new_mode);
         self.status.set_mode(&new_mode.to_string());
     }
 
@@ -764,6 +765,9 @@ async fn handle_submitted_input(
             let mut combined_content = String::new();
 
             for _ in 0..50 {
+                // Sync collaboration mode each iteration (tools may have changed it)
+                bg_agent.collaboration_mode = crate::tools::plan_mode::get_shared_mode();
+
                 if bg_agent.auto_compress {
                     bg_agent.context.micro_compact(false);
                     bg_agent.context.prune_tool_outputs(false);

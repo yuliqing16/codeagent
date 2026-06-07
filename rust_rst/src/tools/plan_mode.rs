@@ -1,10 +1,38 @@
 //! Plan mode tools for switching collaboration modes.
+//!
+//! Uses a shared `AtomicU8` so tools can read/write the collaboration mode
+//! without holding a reference to the Agent. The Agent syncs from this
+//! shared state at the start of each processing iteration.
+
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use crate::agent::collaboration::CollaborationMode;
 use crate::tools::Tool;
+
+/// Shared collaboration mode accessible from tools.
+/// 0 = Build, 1 = Plan.
+static COLLABORATION_MODE: AtomicU8 = AtomicU8::new(0);
+
+/// Read the current shared collaboration mode.
+pub fn get_shared_mode() -> CollaborationMode {
+    match COLLABORATION_MODE.load(Ordering::Relaxed) {
+        1 => CollaborationMode::Plan,
+        _ => CollaborationMode::Build,
+    }
+}
+
+/// Set the shared collaboration mode.
+pub fn set_shared_mode(mode: CollaborationMode) {
+    let value = match mode {
+        CollaborationMode::Build => 0,
+        CollaborationMode::Plan => 1,
+    };
+    COLLABORATION_MODE.store(value, Ordering::Relaxed);
+}
 
 pub struct EnterPlanModeTool;
 
@@ -49,11 +77,12 @@ impl Tool for EnterPlanModeTool {
             .get("reason")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        set_shared_mode(CollaborationMode::Plan);
         if reason.is_empty() {
-            Ok("Switched to Plan mode. File modifications are now restricted.".to_string())
+            Ok("Entered Plan mode. Only read-only tools are available. Use /build or ExitPlanMode to return.".to_string())
         } else {
             Ok(format!(
-                "Switched to Plan mode. File modifications are now restricted.\nReason: {reason}"
+                "Entered Plan mode. Only read-only tools are available. Use /build or ExitPlanMode to return.\nReason: {reason}"
             ))
         }
     }
@@ -86,7 +115,9 @@ impl Tool for ExitPlanModeTool {
     fn parameters(&self) -> Value {
         json!({
             "type": "object",
-            "properties": {},
+            "properties": {
+                "plan": {"type": "string", "description": "Optional plan or summary to submit before exiting plan mode"}
+            },
             "additionalProperties": false
         })
     }
@@ -95,7 +126,13 @@ impl Tool for ExitPlanModeTool {
         true
     }
 
-    async fn execute(&self, _args: Value) -> Result<String> {
-        Ok("Switched to Build mode. All tools are now available.".to_string())
+    async fn execute(&self, args: Value) -> Result<String> {
+        let plan = args.get("plan").and_then(Value::as_str).unwrap_or("");
+        set_shared_mode(CollaborationMode::Build);
+        if plan.is_empty() {
+            Ok("Exited Plan mode. All tools are now available.".to_string())
+        } else {
+            Ok(format!("Exited Plan mode. Plan submitted:\n\n{plan}\n\nAll tools are now available."))
+        }
     }
 }

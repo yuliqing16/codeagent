@@ -14,7 +14,7 @@
 //!    preserves the stable system prefix and only replaces the conversation
 //!    tail with a summary, so the cached prefix is not invalidated.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -196,8 +196,11 @@ pub struct ContextManager {
 
     // Cache state
     needs_warmup: bool,
-    micro_compact_last_msg_count: usize,
-    prune_last_msg_count: usize,
+    pub micro_compact_last_msg_count: usize,
+    pub prune_last_msg_count: usize,
+
+    /// Recent response lengths for adaptive output reserve calculation.
+    response_lengths: VecDeque<u64>,
 }
 
 impl Default for ContextManager {
@@ -222,6 +225,7 @@ impl Default for ContextManager {
             needs_warmup: false,
             micro_compact_last_msg_count: 0,
             prune_last_msg_count: 0,
+            response_lengths: VecDeque::new(),
         }
     }
 }
@@ -361,20 +365,30 @@ impl ContextManager {
         self.needs_warmup = false;
         self.micro_compact_last_msg_count = 0;
         self.prune_last_msg_count = 0;
+        self.response_lengths.clear();
     }
 
     // ------------------------------------------------------------------
     // Message building
     // ------------------------------------------------------------------
 
-    /// Build messages list for API call with KV-cache-optimised layout.
+    /// Build messages list for API call with KV-cache-optimised layout
+    /// and token-budget enforcement.
     ///
     /// Layout:
     ///   [0] system: stable prefix (prompt + docs + overlays + env)
     ///   [1..N-1] conversation history (user + assistant + tool)
     ///   [N] system: volatile (facts + plan + files) — only when non-empty
+    ///
+    /// Budget allocation:
+    ///   available_input = max_tokens - output_reserve()
+    ///   system_tokens = stable prefix + volatile (excluding files)
+    ///   project_budget = (available_input - system_tokens) * 0.3  (for files)
+    ///   conversation_budget = (available_input - system_tokens) * 0.7 (for conversation)
     pub fn build_messages(&self, extra_system_prompts: &[String]) -> Vec<ChatMessage> {
         let mut messages = Vec::new();
+
+        let available_input = self.max_tokens.saturating_sub(self.output_reserve());
 
         // [STABLE PREFIX] Merge all stable system content.
         let mut merged_parts: Vec<String> = Vec::new();
@@ -412,9 +426,35 @@ impl ContextManager {
             messages.push(ChatMessage::text("system", merged_parts.join("\n\n")));
         }
 
-        // [CONVERSATION] Render conversation messages
+        // Estimate system tokens (stable prefix)
+        let system_tokens: u64 = merged_parts.iter().map(|p| (p.len() as u64) / 4).sum();
+ // Estimate volatile non-file tokens (facts, plan, extra prompts)
+        let mut volatile_base_parts: Vec<String> = Vec::new();
+        let facts_text = self.session_facts.render();
+        if !facts_text.is_empty() {
+            volatile_base_parts.push(facts_text);
+        }
+        if !self.plan_text.is_empty() {
+            volatile_base_parts.push(self.plan_text.clone());
+        }
+        for prompt in extra_system_prompts {
+            if !prompt.is_empty() {
+                volatile_base_parts.push(prompt.clone());
+            }
+        }
+        let volatile_base_tokens: u64 = volatile_base_parts.iter().map(|p| (p.len() as u64) / 4).sum();
+
+        // Total fixed overhead = system + volatile base
+        let fixed_tokens = system_tokens + volatile_base_tokens;
+        let remaining = available_input.saturating_sub(fixed_tokens);
+        let project_budget = remaining * 3 / 10; // 30%
+        let conversation_budget = remaining * 7 / 10; // 70%
+
+        // [CONVERSATION] Render conversation messages, applying budget
+        // First pass: estimate tokens per message
+        let mut conv_messages: Vec<(ChatMessage, u64)> = Vec::new();
         for msg in &self.messages {
-            if msg.role == "assistant" && msg.tool_calls.is_some() {
+            let chat_msg = if msg.role == "assistant" && msg.tool_calls.is_some() {
                 let tool_calls_val: Vec<Value> = msg
                     .tool_calls
                     .as_ref()
@@ -431,46 +471,66 @@ impl ContextManager {
                         })
                     })
                     .collect();
-                messages.push(ChatMessage::assistant_with_tool_calls(
+                ChatMessage::assistant_with_tool_calls(
                     msg.content.as_deref().unwrap_or_default(),
                     tool_calls_val,
-                ));
+                )
             } else if msg.role == "tool" {
-                messages.push(ChatMessage::tool_result(
+                ChatMessage::tool_result(
                     msg.tool_call_id.as_deref().unwrap_or_default(),
                     msg.content.as_deref().unwrap_or_default(),
-                ));
+                )
             } else {
-                messages.push(ChatMessage::text(
+                ChatMessage::text(
                     &msg.role,
                     msg.content.as_deref().unwrap_or_default(),
-                ));
+                )
+            };
+            let est = msg.content.as_deref().unwrap_or_default().len() as u64 / 4;
+            conv_messages.push((chat_msg, est));
+        }
+
+        // If conversation exceeds budget, skip from the front
+        let total_conv_tokens: u64 = conv_messages.iter().map(|(_, t)| *t).sum();
+        let mut skip = 0usize;
+        if total_conv_tokens > conversation_budget && !conv_messages.is_empty() {
+            let mut overage = total_conv_tokens - conversation_budget;
+            while skip < conv_messages.len() && overage > 0 {
+                overage = overage.saturating_sub(conv_messages[skip].1);
+                skip += 1;
             }
+            // Always keep at least the last message (the user's current input)
+            if skip >= conv_messages.len() {
+                skip = conv_messages.len().saturating_sub(1);
+            }
+        }
+        for (chat_msg, _) in conv_messages.into_iter().skip(skip) {
+            messages.push(chat_msg);
         }
 
         // [VOLATILE] Facts + plan + files — only when non-empty
-        let mut volatile_parts: Vec<String> = Vec::new();
-        let facts_text = self.session_facts.render();
-        if !facts_text.is_empty() {
-            volatile_parts.push(facts_text);
-        }
-        if !self.plan_text.is_empty() {
-            volatile_parts.push(self.plan_text.clone());
-        }
+        let mut volatile_parts: Vec<String> = volatile_base_parts;
+
+        // Files: apply project budget, skip files that don't fit
         if !self.files.is_empty() {
             let mut file_parts = vec!["Loaded files:".to_string()];
             let mut sorted_files: Vec<_> = self.files.iter().collect();
             sorted_files.sort_by_key(|(path, _)| path.as_str());
+            let mut files_tokens: u64 = 4; // "Loaded files:" header
             for (path, file) in sorted_files {
-                file_parts.push(format!("--- {} ---\n{}\n--- end ---", path, file.content));
+                let entry = format!("--- {} ---\n{}\n--- end ---", path, file.content);
+                let entry_tokens = (entry.len() as u64) / 4;
+                if files_tokens + entry_tokens > project_budget {
+                    continue; // skip files that don't fit
+                }
+                files_tokens += entry_tokens;
+                file_parts.push(entry);
             }
-            volatile_parts.push(file_parts.join("\n\n"));
-        }
-        for prompt in extra_system_prompts {
-            if !prompt.is_empty() {
-                volatile_parts.push(prompt.clone());
+            if file_parts.len() > 1 {
+                volatile_parts.push(file_parts.join("\n\n"));
             }
         }
+
         if !volatile_parts.is_empty() {
             messages.push(ChatMessage::text("system", volatile_parts.join("\n\n")));
         }
@@ -702,5 +762,27 @@ impl ContextManager {
 
     fn invalidate_cache(&mut self) {
         self.needs_warmup = true;
+    }
+
+    /// Calculate adaptive output reserve based on recent response lengths.
+    /// Returns p95(recent) * 1.2, clamped to [2048, 8192].
+    pub fn output_reserve(&self) -> u64 {
+        if self.response_lengths.is_empty() {
+            return 4096;
+        }
+        let mut sorted: Vec<u64> = self.response_lengths.iter().copied().collect();
+        sorted.sort();
+        let p95_idx = ((sorted.len() as f64) * 0.95) as usize;
+        let p95 = sorted.get(p95_idx.min(sorted.len() - 1)).copied().unwrap_or(4096);
+        let reserve = (p95 as f64 * 1.2) as u64;
+        reserve.clamp(2048, 8192)
+    }
+
+    /// Record a response length for adaptive output reserve.
+    pub fn record_response_length(&mut self, length: u64) {
+        self.response_lengths.push_back(length);
+        if self.response_lengths.len() > 10 {
+            self.response_lengths.pop_front();
+        }
     }
 }

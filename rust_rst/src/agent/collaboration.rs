@@ -39,6 +39,8 @@ const BASE_TOOLS: &[&str] = &[
     "Diff",
     "Verify",
     "AskUserQuestion",
+    "EnterPlanMode",
+    "ExitPlanMode",
 ];
 
 /// Tools available only in Build mode.

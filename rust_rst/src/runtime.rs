@@ -184,11 +184,18 @@ pub fn build_tool_registry(settings: &Settings, workspace_root: &Path) -> ToolRe
     tools.register(GrepTool::new(workspace_root));
     tools.register(RepoMapTool::new(workspace_root));
 
+    // Background tasks — create MonitorTool first so BashTool can share its task store.
+    let monitor = MonitorTool::new();
+    let task_store = monitor.task_store();
+
     // Shell & verification
-    tools.register(BashTool::new(
-        settings.tools.shell.timeout * 1000,
-        settings.tools.shell.blocked_commands.clone(),
-    ));
+    tools.register(
+        BashTool::new(
+            settings.tools.shell.timeout * 1000,
+            settings.tools.shell.blocked_commands.clone(),
+        )
+        .with_task_store(task_store),
+    );
     tools.register(VerifyTool::new(workspace_root, settings.tools.default_timeout_ms));
 
     // Task management
@@ -206,8 +213,7 @@ pub fn build_tool_registry(settings: &Settings, workspace_root: &Path) -> ToolRe
     tools.register(WebFetchTool::new());
     tools.register(WebSearchTool::new());
 
-    // Background tasks
-    tools.register(MonitorTool::new());
+    tools.register(monitor);
 
     // Skills
     let mut skill_loader = crate::tools::skills::SkillLoader::new();

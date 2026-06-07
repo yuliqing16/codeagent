@@ -71,14 +71,20 @@ impl SubAgentSystem {
     }
 
     /// Spawn a new subagent.
+    ///
+    /// If `allow_writes_override` is `Some(true/false)`, it overrides the
+    /// role config's `allow_writes` value.
     pub async fn spawn(
         &self,
         message: &str,
         agent_type: &str,
+        allow_writes_override: Option<bool>,
     ) -> anyhow::Result<SubAgentTaskHandle> {
         let mut registry = self.registry.lock().await;
         let task_id = registry.reserve(None, agent_type).await?;
         let config = self.role_loader.resolve(agent_type);
+
+        let effective_allow_writes = allow_writes_override.unwrap_or(config.allow_writes);
 
         let context = self
             .create_context
@@ -100,11 +106,12 @@ impl SubAgentSystem {
         let effective = super::types::effective_tool_names(
             &registered_names,
             config.tools.as_deref(),
-            config.allow_writes,
+            effective_allow_writes,
             &is_write_or_process,
         );
 
         let mut config = config;
+        config.allow_writes = effective_allow_writes;
         config.tools = Some(effective);
         config.max_turns = self.default_max_turns;
         config.timeout = self.default_timeout;

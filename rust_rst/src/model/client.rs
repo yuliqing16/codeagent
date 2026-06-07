@@ -1,8 +1,12 @@
+use std::sync::Arc;
+
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 use crate::config::{ModelEndpointSettings, ModelProtocol, RetrySettings};
 use crate::model::stream_parser::{aggregate_stream_tool_calls, parse_stream_line};
@@ -420,6 +424,127 @@ impl OpenAiClient {
         };
 
         Ok((chunks, model_response))
+    }
+
+    /// Stream chat completions, sending each `StreamChunk` through `tx` in real-time.
+    /// Returns a `JoinHandle` that completes with the final `ModelResponse` when the
+    /// stream ends. Callers can receive chunks via the `mpsc::Receiver` while the
+    /// stream is still active.
+    pub fn stream_chat_to_channel(
+        self: &Arc<Self>,
+        messages: Vec<ChatMessage>,
+        tools: Option<Vec<Value>>,
+        model: Option<String>,
+        tx: mpsc::Sender<StreamChunk>,
+    ) -> JoinHandle<Result<ModelResponse>> {
+        let client = Arc::clone(self);
+        tokio::spawn(async move {
+            let (endpoint, raw_model, _) = client.resolve_endpoint_and_model(model.as_deref())?;
+            let base_url = Self::normalize_base_url(&endpoint.base_url);
+            let (url, payload) = match endpoint.protocol {
+                ModelProtocol::Chat => (
+                    format!("{base_url}/v1/chat/completions"),
+                    client.chat_payload(&endpoint, &raw_model, &messages, tools.as_deref(), true),
+                ),
+                ModelProtocol::Responses => (
+                    format!("{base_url}/v1/responses"),
+                    client.responses_payload(&endpoint, &raw_model, &messages, tools.as_deref(), true),
+                ),
+            };
+
+            let response = client
+                .client
+                .post(url)
+                .headers(client.auth_headers(&endpoint.api_key)?)
+                .json(&payload)
+                .send()
+                .await?;
+
+            let status = response.status();
+            if !status.is_success() {
+                let error_text = response.text().await.unwrap_or_else(|e| format!("(could not read error body: {e})"));
+                bail!("API stream request failed with status {}: {}", status, error_text.trim().chars().take(500).collect::<String>());
+            }
+
+            // Parse SSE stream and forward chunks through the channel
+            let mut content_buffer = String::new();
+            let mut reasoning_buffer = String::new();
+            let mut tool_call_chunks: Vec<Value> = Vec::new();
+            let mut _total_usage: Option<TokenUsage> = None;
+            let mut finish_reason: Option<String> = None;
+
+            let mut stream = response.bytes_stream();
+            let mut sse_buffer = String::new();
+
+            while let Some(item) = stream.next().await {
+                let bytes = item?;
+                let text = String::from_utf8_lossy(&bytes);
+                sse_buffer.push_str(&text);
+
+                // Process complete lines in the buffer
+                while let Some(newline_pos) = sse_buffer.find('\n') {
+                    let line = sse_buffer[..newline_pos].to_string();
+                    sse_buffer = sse_buffer[newline_pos + 1..].to_string();
+
+                    if let Ok(Some(chunk)) = parse_stream_line(&line) {
+                        // Accumulate for final response
+                        if !chunk.content.is_empty() {
+                            content_buffer.push_str(&chunk.content);
+                        }
+                        if !chunk.reasoning_content.is_empty() {
+                            reasoning_buffer.push_str(&chunk.reasoning_content);
+                        }
+                        if let Some(tc) = chunk.tool_call.clone() {
+                            tool_call_chunks.push(tc);
+                        }
+                        if let Some(tcs) = chunk.tool_calls.clone() {
+                            tool_call_chunks.extend(tcs);
+                        }
+                        if let Some(usage) = chunk.usage.clone() {
+                            _total_usage = Some(usage);
+                        }
+                        if let Some(reason) = chunk.finish_reason.clone() {
+                            finish_reason = Some(reason);
+                        }
+                        // Forward chunk through channel (non-fatal if receiver dropped)
+                        let _ = tx.send(chunk).await;
+                    }
+                }
+            }
+
+            // Process any remaining data in the buffer
+            if !sse_buffer.trim().is_empty() {
+                if let Ok(Some(chunk)) = parse_stream_line(&sse_buffer) {
+                    if !chunk.content.is_empty() {
+                        content_buffer.push_str(&chunk.content);
+                    }
+                    if let Some(reason) = chunk.finish_reason.clone() {
+                        finish_reason = Some(reason);
+                    }
+                    let _ = tx.send(chunk).await;
+                }
+            }
+
+            // Aggregate tool calls into final ToolCall structs
+            let tool_calls = aggregate_stream_tool_calls(&tool_call_chunks);
+            let raw_tool_calls: Vec<Value> = tool_calls.iter().map(|tc| {
+                json!({
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": tc.arguments
+                    }
+                })
+            }).collect();
+
+            Ok(ModelResponse {
+                content: content_buffer,
+                tool_calls,
+                raw_tool_calls,
+                finish_reason,
+            })
+        })
     }
 
     pub async fn complete(

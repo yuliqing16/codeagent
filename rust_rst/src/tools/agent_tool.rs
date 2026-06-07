@@ -81,6 +81,7 @@ impl Tool for AgentTool {
             return Ok("Error: prompt is required".to_string());
         }
 
+        let allow_writes = args.get("allow_writes").and_then(Value::as_bool);
         let agent_type = args
             .get("agent_type")
             .and_then(Value::as_str)
@@ -88,13 +89,13 @@ impl Tool for AgentTool {
 
         let Some(system) = &self.subagent_system else {
             return Ok(
-                "Sub-agent system not available. This tool requires the runtime layer to inject the SubAgentSystem."
+                "Error: SubAgent system not available. Agent tool requires runtime initialization."
                     .to_string(),
             );
         };
 
-        // Spawn the sub-agent
-        let handle = match system.spawn(prompt, agent_type).await {
+        // Spawn the sub-agent, passing allow_writes override if specified
+        let handle = match system.spawn(prompt, agent_type, allow_writes).await {
             Ok(handle) => handle,
             Err(e) => return Ok(format!("Error spawning sub-agent: {e}")),
         };

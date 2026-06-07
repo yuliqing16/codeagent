@@ -7,6 +7,48 @@ use tokio::time::sleep;
 
 use crate::config::RetrySettings;
 
+/// Parse a `Retry-After` header value into a Duration.
+/// Supports both seconds (e.g. "30") and HTTP-date format.
+pub fn parse_retry_after(header_value: &str) -> Option<Duration> {
+    let trimmed = header_value.trim();
+    // Try seconds first
+    if let Ok(seconds) = trimmed.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    // Try HTTP-date (e.g. "Fri, 31 Dec 2024 23:59:59 GMT")
+    // For simplicity, we just parse relative seconds; HTTP-date parsing
+    // would require chrono. Return None to fall back to exponential backoff.
+    None
+}
+
+/// Guard that tracks whether any content has been emitted to the caller
+/// during streaming. Once `emitted` is true, no more retries should happen.
+#[derive(Debug, Clone, Default)]
+pub struct StreamingRetryGuard {
+    emitted: bool,
+}
+
+impl StreamingRetryGuard {
+    pub fn new() -> Self {
+        Self { emitted: false }
+    }
+
+    /// Mark that content has been emitted to the caller.
+    pub fn mark_emitted(&mut self) {
+        self.emitted = true;
+    }
+
+    /// Check if any content has been emitted.
+    pub fn has_emitted(&self) -> bool {
+        self.emitted
+    }
+
+    /// Check if retry is allowed (only if nothing has been emitted yet).
+    pub fn can_retry(&self) -> bool {
+        !self.emitted
+    }
+}
+
 /// Determine if an error is retryable based on the settings.
 pub fn is_retryable(error: &anyhow::Error, settings: &RetrySettings) -> bool {
     let error_str = error.to_string().to_ascii_lowercase();

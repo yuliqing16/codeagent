@@ -16,6 +16,8 @@ pub struct SkillConfig {
     #[serde(default)]
     pub as_subagent: bool,
     #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
     pub allowed_tools: Option<Vec<String>>,
     #[serde(default)]
     pub model: Option<String>,
@@ -115,6 +117,17 @@ impl SkillLoader {
             .iter()
             .map(|s| (s.name.clone(), s.config.description.clone()))
             .collect()
+    }
+
+    /// Find a skill whose keywords match the given text (case-insensitive).
+    pub fn find_by_keyword(&self, text: &str) -> Option<&Skill> {
+        let text_lower = text.to_ascii_lowercase();
+        self.skills.iter().find(|s| {
+            s.config
+                .keywords
+                .iter()
+                .any(|kw| text_lower.contains(&kw.to_ascii_lowercase()))
+        })
     }
 }
 

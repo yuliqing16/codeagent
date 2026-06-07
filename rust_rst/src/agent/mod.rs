@@ -17,6 +17,7 @@ use crate::agent::tool_execution::{ToolCall, run_tool_batch};
 use crate::model::{ChatMessage, ModelResponse, OpenAiClient, StreamChunk};
 use crate::project_context::ProjectContext;
 use crate::tools::ToolRegistry;
+use crate::tools::plan_mode;
 
 #[async_trait]
 pub trait ModelResponder: Send + Sync {
@@ -264,6 +265,72 @@ impl Agent {
     }
 
     // ------------------------------------------------------------------
+    // Auto-compression
+    // ------------------------------------------------------------------
+
+    /// Automatically compress context using LLM summarization.
+    /// Returns Ok(true) if compression was performed.
+    pub async fn auto_compress_context(
+        &mut self,
+        model_client: &impl ModelResponder,
+    ) -> Result<bool> {
+        if !self.context.should_compress() {
+            return Ok(false);
+        }
+
+        // First try micro_compact
+        self.context.micro_compact(false);
+
+        // Then try prune
+        self.context.prune_tool_outputs(false);
+
+        // If still over threshold, do LLM compression
+        if !self.context.should_compress() {
+            return Ok(false);
+        }
+
+        // Build compression messages
+        let compression_msgs = self.context.build_compression_messages();
+
+        // Call LLM to generate summary (with retries)
+        let mut _last_err: Option<anyhow::Error> = None;
+        for attempt in 0..3u32 {
+            match model_client.complete_messages(&compression_msgs, None).await {
+                Ok(response) => {
+                    let summary = response.content;
+                    // ~10% of max_tokens in chars (tokens * 4 chars / 10)
+                    let max_summary_len = (self.context.max_tokens as usize / 10) * 3;
+                    let summary = if summary.len() > max_summary_len {
+                        summary[..max_summary_len].to_string()
+                    } else {
+                        summary
+                    };
+                    self.context.compress(&summary);
+                    self.context.add_continue_prompt();
+                    self.context.micro_compact_last_msg_count = 0;
+                    self.context.prune_last_msg_count = 0;
+                    return Ok(true);
+                }
+                Err(e) => {
+                    _last_err = Some(e);
+                    if attempt < 2 {
+                        tokio::time::sleep(std::time::Duration::from_secs(
+                            2_u64.pow(attempt),
+                        ))
+                        .await;
+                    }
+                }
+            }
+        }
+
+        // If all retries failed, fall back to simple truncation
+        self.context
+            .compress("Context compressed due to length limits.");
+        self.context.add_continue_prompt();
+        Ok(true)
+    }
+
+    // ------------------------------------------------------------------
     // Core processing
     // ------------------------------------------------------------------
 
@@ -366,15 +433,15 @@ impl Agent {
         model_client: &impl ModelResponder,
         user_input: &str,
     ) -> Result<AgentTurnResult> {
+        // Sync collaboration mode from shared state (set by EnterPlanMode/ExitPlanMode tools)
+        self.collaboration_mode = plan_mode::get_shared_mode();
+
         self.push_user_message(user_input);
         self.inject_plan_state();
 
-        // Micro-compact old tool outputs
+        // Auto-compress if needed
         if self.auto_compress {
-            self.context.micro_compact(false);
-            if self.context.should_compress() {
-                self.context.prune_tool_outputs(false);
-            }
+            self.auto_compress_context(model_client).await.ok();
         }
 
         let allowed = self.get_allowed_tools();
@@ -395,6 +462,9 @@ impl Agent {
         user_input: &str,
         max_turns: usize,
     ) -> Result<AgentTurnResult> {
+        // Sync collaboration mode from shared state
+        self.collaboration_mode = plan_mode::get_shared_mode();
+
         self.push_user_message(user_input);
         self.reset_cancel();
 
@@ -404,13 +474,12 @@ impl Agent {
         };
 
         for _ in 0..max_turns.max(1) {
+            // Sync collaboration mode each iteration (tools may have changed it)
+            self.collaboration_mode = plan_mode::get_shared_mode();
+
             // Auto-compress if needed
             if self.auto_compress {
-                self.context.micro_compact(false);
-                let pruned = self.context.prune_tool_outputs(false);
-                if pruned > 0 {
-                    // Log pruned tokens
-                }
+                self.auto_compress_context(model_client).await.ok();
             }
 
             if self.cancelled {

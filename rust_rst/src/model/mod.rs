@@ -1,3 +1,4 @@
+pub mod cache;
 mod client;
 pub mod retry;
 pub mod stream_parser;

@@ -1,7 +1,7 @@
 mod agent_tool;
 mod file_ops;
 mod monitor;
-mod plan_mode;
+pub mod plan_mode;
 mod question;
 mod search;
 mod shell;

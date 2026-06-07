@@ -4,15 +4,16 @@ use std::path::Path;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use regex::Regex;
 use serde::Deserialize;
 
 mod builtin;
 
 pub use builtin::{
     AboutCommand, AuthCommand, BuildCommand, ClearCommand, CompactCommand, EndpointsCommand,
-    HelpCommand, ModelCommand, PlanCommand, PsCommand, QuitCommand, ReviewCommand, StopCommand,
-    StatusCommand, ToolsCommand,
-    build_builtin_command_registry,
+    HelpCommand, InitCommand, ModelCommand, NewCommand, PlanCommand, PsCommand, QuitCommand,
+    ResumeCommand, ReviewCommand, SkillsCommand, StatsCommand, StatusCommand, StopCommand,
+    ToolsCommand, build_builtin_command_registry,
 };
 
 use crate::config::Settings;
@@ -76,21 +77,79 @@ impl Command for MarkdownCommand {
 
     async fn execute(&self, ctx: CommandContext) -> CommandResult {
         let args_text = ctx.args_text();
-        let mut message = if args_text.is_empty() {
-            self.instructions.clone()
-        } else {
-            format!("{}\n\nInput: {}", self.instructions, args_text)
-        };
+        let mut content = self.instructions.clone();
+
+        // Template variable replacement
+        content = content.replace("$ARGUMENTS", &args_text);
+
+        // Positional arguments: $1, $2, ...
+        for (i, arg) in ctx.args.iter().enumerate() {
+            content = content.replace(&format!("${}", i + 1), arg);
+        }
+
+        // @file inline: replace @relative/path with file content
+        let re_at = Regex::new(r"@([\w./][\w./\-]*)").unwrap();
+        let mut replaced = String::new();
+        let mut last_end = 0;
+        for cap in re_at.captures_iter(&content.clone()) {
+            let m = cap.get(0).unwrap();
+            replaced.push_str(&content[last_end..m.start()]);
+            let file_path = &cap[1];
+            let resolved = Path::new(file_path);
+            match fs::read_to_string(resolved) {
+                Ok(file_content) => replaced.push_str(&file_content),
+                Err(_) => replaced.push_str(m.as_str()),
+            }
+            last_end = m.end();
+        }
+        replaced.push_str(&content[last_end..]);
+        content = replaced;
+
+        // !`shell` inline: execute shell commands and replace
+        let re_shell = Regex::new(r"!`([^`]+)`").unwrap();
+        let mut replaced = String::new();
+        let mut last_end = 0;
+        for cap in re_shell.captures_iter(&content.clone()) {
+            let m = cap.get(0).unwrap();
+            replaced.push_str(&content[last_end..m.start()]);
+            let shell_cmd = &cap[1];
+            match tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(shell_cmd)
+                .output()
+                .await
+            {
+                Ok(output) if output.status.success() => {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    replaced.push_str(stdout.trim_end());
+                }
+                Ok(output) => {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    replaced.push_str(&format!("(shell error: {})", stderr.trim()));
+                }
+                Err(error) => {
+                    replaced.push_str(&format!("(shell error: {error})"));
+                }
+            }
+            last_end = m.end();
+        }
+        replaced.push_str(&content[last_end..]);
+        content = replaced;
+
+        // Subagent mode prefix
+        if self.frontmatter.is_subagent == Some(true) {
+            content = format!("[SubAgent]\n{content}");
+        }
 
         // Include mode/model info if set
         if let Some(mode) = &self.frontmatter.mode {
-            message.push_str(&format!("\n\nMode: {mode}"));
+            content.push_str(&format!("\n\nMode: {mode}"));
         }
         if let Some(model) = &self.frontmatter.model {
-            message.push_str(&format!("\n\nModel: {model}"));
+            content.push_str(&format!("\n\nModel: {model}"));
         }
 
-        CommandResult::success(message)
+        CommandResult::success(content)
     }
 }
 
