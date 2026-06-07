@@ -1,7 +1,7 @@
 [package]
 name = "codeflow-rst"
 version = "0.1.0"
-edition = "2024"
+edition = "2021"
 description = "Rust port of CodeFlow"
 license = "MIT"
 
@@ -14,17 +14,30 @@ anyhow = "1.0"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
+crossterm = "0.28"
 dirs = "6.0"
 futures-util = "0.3"
 glob = "0.3"
+ratatui = "0.29"
 regex = "1.11"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+rand = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = "0.9"
 shell-words = "1.1"
-tokio = { version = "1.48", features = ["macros", "process", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1.48", features = ["macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "0.9"
+tokio-util = { version = "0.7.18", features = ["rt"] }
+sha2 = "0.10"
+hex = "0.4"
+tempfile = "3.23"
+notify = "6.1"
+html2text = "0.6"
+uuid = { version = "1.10", features = ["v4"] }
+url = "2.5"
+urlencoding = "2.1"
+walkdir = "2.5"
 
 [dev-dependencies]
 tempfile = "3.23"

@@ -6,15 +6,18 @@ use anyhow::Result;
 use serde_json::json;
 
 use crate::agent::history::{SessionManager, SharedSessionManager};
+use crate::agent::subagent::{SubAgentSystem, AgentRoleLoader};
 use crate::agent::Agent;
 use crate::commands::{CommandRegistry, CommandService, build_builtin_command_registry};
 use crate::config::Settings;
 use crate::model::OpenAiClient;
 use crate::project_context::load_project_context;
+use crate::stats::StatsTracker;
 use crate::tools::{
-    BashTool, DiffTool, EditTool, FileState, FormatTool, GlobTool, GrepTool, LsTool, MultiEditTool,
-    PatchApplyTool, ReadBatchTool, ReadTool, RepoMapTool, RevertOwnChangesTool, TodoWriteTool,
-    ToolRegistry, VerifyTool, WriteTool,
+    AgentTool, AskUserQuestionTool, BashTool, DiffTool, EditTool, EnterPlanModeTool,
+    ExitPlanModeTool, FileState, FormatTool, GlobTool, GrepTool, LsTool, MonitorTool,
+    MultiEditTool, PatchApplyTool, ReadBatchTool, ReadTool, RepoMapTool, RevertOwnChangesTool,
+    SkillTool, TodoWriteTool, ToolRegistry, VerifyTool, WebFetchTool, WebSearchTool, WriteTool,
 };
 
 pub struct Runtime {
@@ -25,6 +28,8 @@ pub struct Runtime {
     pub command_service: CommandService,
     pub session_manager: SharedSessionManager,
     pub workspace_root: PathBuf,
+    pub stats: StatsTracker,
+    pub subagent_system: Option<Arc<SubAgentSystem>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,13 +113,27 @@ pub fn build_runtime_with_history_dir_and_continue(
         session_manager.clone(),
     );
     let command_service = CommandService::new(command_registry);
-    let mut agent = Agent::with_tools(tools.clone(), Some(settings.tools.default_timeout_ms));
+
+    // Build agent with context manager
+    let max_tokens = settings.get_max_context_tokens();
+    let mut agent = Agent::with_context(
+        crate::agent::context::ContextManager::with_settings(
+            max_tokens,
+            settings.agent.compress_threshold,
+            settings.agent.warn_threshold,
+            settings.agent.prune_protect_tokens,
+            settings.agent.prune_minimum_tokens,
+        ),
+        tools.clone(),
+    );
+    agent.default_timeout_ms = Some(settings.tools.default_timeout_ms);
+    agent.auto_compress = settings.agent.auto_compress;
     agent.set_project_context(load_project_context(&workspace_root)?);
     if !restored_messages.is_empty() {
         agent.restore_messages(restored_messages);
     }
 
-    Ok(Runtime {
+    let mut runtime = Runtime {
         settings,
         model_client,
         agent,
@@ -122,46 +141,79 @@ pub fn build_runtime_with_history_dir_and_continue(
         command_service,
         session_manager,
         workspace_root,
-    })
+        stats: StatsTracker::new(),
+        subagent_system: None,
+    };
+
+    // Initialize SubAgentSystem
+    let role_loader = AgentRoleLoader::new(runtime.settings.agents.clone());
+    let subagent_system = Arc::new(
+        SubAgentSystem::new(
+            Arc::new(runtime.model_client.clone()),
+            role_loader,
+            runtime.settings.subagent.max_threads as usize,
+            runtime.settings.subagent.max_depth as usize,
+            runtime.settings.subagent.default_max_turns,
+            runtime.settings.subagent.default_timeout as f64,
+            None,
+        )
+    );
+    runtime.subagent_system = Some(subagent_system);
+
+    Ok(runtime)
 }
 
 pub fn build_tool_registry(settings: &Settings, workspace_root: &Path) -> ToolRegistry {
     let state = FileState::default();
     let mut tools = ToolRegistry::new();
+
+    // File operations
+    tools.register(ReadTool::new(workspace_root, state.clone()));
+    tools.register(ReadBatchTool::new(workspace_root, state.clone()));
+    tools.register(WriteTool::new(workspace_root, state.clone(), &settings.tools.security_level));
+    tools.register(EditTool::new(workspace_root, state.clone(), &settings.tools.security_level));
+    tools.register(MultiEditTool::new(workspace_root, state.clone(), &settings.tools.security_level));
+    tools.register(LsTool::new(workspace_root));
+    tools.register(DiffTool::new(workspace_root, state.clone()));
+    tools.register(PatchApplyTool::new(workspace_root, state.clone()));
+    tools.register(RevertOwnChangesTool::new(workspace_root, state.clone()));
+    tools.register(FormatTool::new(workspace_root, state.clone()));
+
+    // Search
+    tools.register(GlobTool::new(workspace_root));
+    tools.register(GrepTool::new(workspace_root));
+    tools.register(RepoMapTool::new(workspace_root));
+
+    // Shell & verification
     tools.register(BashTool::new(
         settings.tools.shell.timeout * 1000,
         settings.tools.shell.blocked_commands.clone(),
     ));
-    tools.register(DiffTool::new(workspace_root, state.clone()));
-    tools.register(EditTool::new(
-        workspace_root,
-        state.clone(),
-        settings.tools.security_level.clone(),
-    ));
-    tools.register(FormatTool::new(workspace_root, state.clone()));
-    tools.register(GlobTool::new(workspace_root));
-    tools.register(GrepTool::new(workspace_root));
-    tools.register(LsTool::new(workspace_root));
-    tools.register(MultiEditTool::new(
-        workspace_root,
-        state.clone(),
-        settings.tools.security_level.clone(),
-    ));
-    tools.register(PatchApplyTool::new(workspace_root, state.clone()));
-    tools.register(ReadBatchTool::new(workspace_root, state.clone()));
-    tools.register(ReadTool::new(workspace_root, state.clone()));
-    tools.register(RepoMapTool::new(workspace_root));
-    tools.register(RevertOwnChangesTool::new(workspace_root, state.clone()));
+    tools.register(VerifyTool::new(workspace_root, settings.tools.default_timeout_ms));
+
+    // Task management
     tools.register(TodoWriteTool::new());
-    tools.register(VerifyTool::new(
-        workspace_root,
-        settings.tools.default_timeout_ms,
-    ));
-    tools.register(WriteTool::new(
-        workspace_root,
-        state,
-        settings.tools.security_level.clone(),
-    ));
+
+    // Interaction
+    tools.register(AskUserQuestionTool::new());
+
+    // Agent & collaboration
+    tools.register(AgentTool::new());
+    tools.register(EnterPlanModeTool::new());
+    tools.register(ExitPlanModeTool::new());
+
+    // Web
+    tools.register(WebFetchTool::new());
+    tools.register(WebSearchTool::new());
+
+    // Background tasks
+    tools.register(MonitorTool::new());
+
+    // Skills
+    let mut skill_loader = crate::tools::skills::SkillLoader::new();
+    skill_loader.load_all();
+    tools.register(SkillTool::new(skill_loader));
+
     tools
 }
 

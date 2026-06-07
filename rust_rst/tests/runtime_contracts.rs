@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use codeflow_rst::config::{ModelEndpointSettings, ModelProtocol, RetrySettings};
 use codeflow_rst::agent::{Agent, ModelResponder, chat_tool_call_value};
-use codeflow_rst::model::{ChatMessage, ModelResponse, OpenAiClient};
+use codeflow_rst::model::{ChatMessage, ModelResponse, OpenAiClient, StreamChunk};
 use codeflow_rst::runtime::{
     build_runtime, build_runtime_with_history_dir, run_headless_result, run_headless_with_runtime,
 };
@@ -13,7 +13,7 @@ use codeflow_rst::tools::{
     PatchApplyTool, ReadBatchTool, ReadTool, RepoMapTool, RevertOwnChangesTool, Tool, TodoWriteTool,
     ToolRegistry, VerifyTool, WriteTool,
 };
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
 #[test]
@@ -953,6 +953,35 @@ impl ModelResponder for ScriptedResponder {
             .unwrap()
             .pop()
             .ok_or_else(|| anyhow::anyhow!("No scripted response left"))
+    }
+
+    async fn stream_messages(
+        &self,
+        messages: &[ChatMessage],
+        tools: Option<&[serde_json::Value]>,
+    ) -> anyhow::Result<Vec<StreamChunk>> {
+        let response = self.complete_messages(messages, tools).await?;
+        Ok(vec![StreamChunk {
+            content: response.content,
+            reasoning_content: String::new(),
+            tool_call: None,
+            tool_calls: if response.tool_calls.is_empty() {
+                None
+            } else {
+                Some(response.raw_tool_calls.iter().map(|tc| {
+                    serde_json::json!({
+                        "id": tc.get("id").and_then(Value::as_str).unwrap_or_default(),
+                        "type": "function",
+                        "function": {
+                            "name": tc.get("function").and_then(|f| f.get("name")).and_then(Value::as_str).unwrap_or_default(),
+                            "arguments": tc.get("function").and_then(|f| f.get("arguments")).and_then(Value::as_str).unwrap_or_default(),
+                        }
+                    })
+                }).collect())
+            },
+            finish_reason: response.finish_reason.clone(),
+            usage: None,
+        }])
     }
 }
 

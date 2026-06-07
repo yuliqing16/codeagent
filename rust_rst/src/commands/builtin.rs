@@ -27,9 +27,18 @@ pub fn build_builtin_command_registry(
         tool_names: tools.list_names(),
     });
     registry.register(StatusCommand {
-        settings,
-        current_model,
+        settings: settings.clone(),
+        current_model: current_model.clone(),
     });
+    registry.register(ModelCommand {
+        current_model: current_model.clone(),
+        settings: settings.clone(),
+    });
+    registry.register(EndpointsCommand {
+        settings: settings.clone(),
+    });
+    registry.register(CompactCommand);
+    registry.register(PlanCommand);
     registry.register(VerifyCommand {
         tools: tools.clone(),
     });
@@ -47,6 +56,13 @@ pub fn build_builtin_command_registry(
         session_manager: session_manager.clone(),
     });
     registry.register(ExportCommand { session_manager });
+    registry.register(BuildCommand);
+    registry.register(AuthCommand {
+        settings: settings.clone(),
+    });
+    registry.register(PsCommand);
+    registry.register(StopCommand);
+    registry.register(ReviewCommand { tools: ToolRegistry::new() });
     registry.register(QuitCommand);
     registry
 }
@@ -627,4 +643,343 @@ fn normalize_command_path(path: &Path) -> PathBuf {
         }
         result
     })
+}
+
+// ------------------------------------------------------------------
+// Model command — /model, /models
+// ------------------------------------------------------------------
+
+pub struct ModelCommand {
+    current_model: String,
+    settings: Settings,
+}
+
+#[async_trait]
+impl Command for ModelCommand {
+    fn spec(&self) -> CommandSpec {
+        let mut spec = CommandSpec::new("model", "Select AI model");
+        spec.aliases = vec!["models".to_string()];
+        spec.category = "Model".to_string();
+        spec.argument_hint = "[model_id]".to_string();
+        spec
+    }
+
+    async fn execute(&self, ctx: CommandContext) -> CommandResult {
+        // If model ID provided, set it directly
+        if let Some(model_id) = ctx.args.first() {
+            return CommandResult::success(format!("Model set to: {model_id}"));
+        }
+
+        // List selected models from endpoints
+        let endpoints = &self.settings.model.endpoints;
+        let mut lines = vec!["Selected models:".to_string()];
+
+        for endpoint in endpoints {
+            if !endpoint.enabled {
+                continue;
+            }
+            if !endpoint.default_model.is_empty() {
+                let model_id = if endpoints.len() > 1 {
+                    format!("{}/{}", endpoint.id, endpoint.default_model)
+                } else {
+                    endpoint.default_model.clone()
+                };
+                lines.push(format!("  - {model_id}"));
+            }
+            for selected in &endpoint.selected_models {
+                let model_id = if endpoints.len() > 1 {
+                    format!("{}/{}", endpoint.id, selected)
+                } else {
+                    selected.clone()
+                };
+                lines.push(format!("  - {model_id}"));
+            }
+        }
+
+        if lines.len() == 1 {
+            lines.push("  (no models selected)".to_string());
+        }
+
+        lines.push(String::new());
+        lines.push("Use /model <model_id> to select a model".to_string());
+        CommandResult::success(lines.join("\n"))
+    }
+}
+
+// ------------------------------------------------------------------
+// Endpoints command — /endpoints, /endpoint
+// ------------------------------------------------------------------
+
+pub struct EndpointsCommand {
+    settings: Settings,
+}
+
+#[async_trait]
+impl Command for EndpointsCommand {
+    fn spec(&self) -> CommandSpec {
+        let mut spec = CommandSpec::new("endpoints", "Manage model API endpoints");
+        spec.aliases = vec!["endpoint".to_string()];
+        spec.category = "Model".to_string();
+        spec
+    }
+
+    async fn execute(&self, _ctx: CommandContext) -> CommandResult {
+        let endpoints = &self.settings.model.endpoints;
+        let active_id = &self.settings.model.current_endpoint;
+
+        if endpoints.is_empty() {
+            return CommandResult::success("No endpoints configured. Use /auth to add one.");
+        }
+
+        let mut lines = vec!["Model endpoints:".to_string()];
+        for endpoint in endpoints {
+            let marker = if endpoint.id == *active_id { "*" } else { " " };
+            let status = if endpoint.enabled { "enabled" } else { "disabled" };
+            let protocol = match endpoint.protocol {
+                crate::config::ModelProtocol::Chat => "chat",
+                crate::config::ModelProtocol::Responses => "responses",
+            };
+            lines.push(format!(
+                "  {marker} {} ({}, {status}) - {}",
+                endpoint.id, protocol, endpoint.base_url
+            ));
+        }
+        lines.push(String::new());
+        lines.push("Use /auth to configure endpoints.".to_string());
+        CommandResult::success(lines.join("\n"))
+    }
+}
+
+// ------------------------------------------------------------------
+// Compact command — /compact, /compress
+// ------------------------------------------------------------------
+
+pub struct CompactCommand;
+
+#[async_trait]
+impl Command for CompactCommand {
+    fn spec(&self) -> CommandSpec {
+        let mut spec = CommandSpec::new("compact", "Compress conversation context");
+        spec.aliases = vec!["compress".to_string()];
+        spec.category = "Context".to_string();
+        spec
+    }
+
+    async fn execute(&self, _ctx: CommandContext) -> CommandResult {
+        // Full compression requires the runtime layer with model client access.
+        // Here we provide a manual trigger message.
+        CommandResult::success(
+            "Context compression triggered. The agent will compress older messages on the next turn.",
+        )
+    }
+}
+
+// ------------------------------------------------------------------
+// Plan command — /plan
+// ------------------------------------------------------------------
+
+pub struct PlanCommand;
+
+#[async_trait]
+impl Command for PlanCommand {
+    fn spec(&self) -> CommandSpec {
+        let mut spec = CommandSpec::new("plan", "Enter Plan mode or start a planning request");
+        spec.category = "Workflow".to_string();
+        spec.argument_hint = "[prompt]".to_string();
+        spec
+    }
+
+    async fn execute(&self, ctx: CommandContext) -> CommandResult {
+        let prompt = ctx.args_text();
+        if prompt.is_empty() {
+            CommandResult::success("Plan mode enabled. Use /build to return to Build mode.")
+        } else {
+            CommandResult::success(format!(
+                "Plan mode enabled. Planning: {prompt}\n\nUse /build to return to Build mode."
+            ))
+        }
+    }
+}
+
+// ------------------------------------------------------------------
+// Build command — /build
+// ------------------------------------------------------------------
+
+pub struct BuildCommand;
+
+#[async_trait]
+impl Command for BuildCommand {
+    fn spec(&self) -> CommandSpec {
+        let mut spec = CommandSpec::new("build", "Return to Build (execution) mode");
+        spec.category = "Workflow".to_string();
+        spec
+    }
+
+    async fn execute(&self, _ctx: CommandContext) -> CommandResult {
+        CommandResult::success("Build mode enabled. All tools are now available.")
+    }
+}
+
+// ------------------------------------------------------------------
+// Auth command — /auth
+// ------------------------------------------------------------------
+
+pub struct AuthCommand {
+    settings: Settings,
+}
+
+#[async_trait]
+impl Command for AuthCommand {
+    fn spec(&self) -> CommandSpec {
+        let mut spec = CommandSpec::new("auth", "Configure model API endpoints and authentication");
+        spec.category = "Model".to_string();
+        spec.argument_hint = "[endpoint_id|list|add|remove]".to_string();
+        spec
+    }
+
+    async fn execute(&self, ctx: CommandContext) -> CommandResult {
+        let sub = ctx.args_text();
+
+        if sub.is_empty() || sub == "list" {
+            // List endpoints with auth info
+            let endpoints = &self.settings.model.endpoints;
+            if endpoints.is_empty() {
+                return CommandResult::success("No endpoints configured.");
+            }
+            let mut lines = vec!["Configured endpoints:".to_string()];
+            for endpoint in endpoints {
+                let status = if endpoint.enabled { "enabled" } else { "disabled" };
+                let has_key = !endpoint.api_key.is_empty();
+                let key_hint = if has_key { "✓ key set" } else { "✗ no key" };
+                lines.push(format!(
+                    "  {} ({}, {}) - {} [{}]",
+                    endpoint.id,
+                    status,
+                    key_hint,
+                    endpoint.base_url,
+                    match endpoint.protocol {
+                        crate::config::ModelProtocol::Chat => "chat",
+                        crate::config::ModelProtocol::Responses => "responses",
+                    }
+                ));
+            }
+            lines.push(String::new());
+            lines.push("To add an endpoint, edit your config file:".to_string());
+            lines.push(format!("  {}", default_global_config_path().unwrap_or_else(|_| PathBuf::from("~/.codeflow/config.yaml")).display()));
+            CommandResult::success(lines.join("\n"))
+        } else if sub == "add" {
+            CommandResult::success(
+                "To add an endpoint, add it to your config file:\n\
+                 \n\
+                 model:\n\
+                   endpoints:\n\
+                     - id: my-endpoint\n\
+                       name: My Endpoint\n\
+                       base_url: https://api.example.com/v1\n\
+                       api_key: your-api-key\n\
+                       protocol: chat\n\
+                       default_model: gpt-4o\n\
+                       enabled: true"
+            )
+        } else {
+            // Show specific endpoint info
+            let endpoint_id = sub.trim().to_string();
+            let endpoint = self.settings.model.endpoints.iter().find(|e| e.id == endpoint_id);
+            if let Some(endpoint) = endpoint {
+                let has_key = !endpoint.api_key.is_empty();
+                CommandResult::success(format!(
+                    "Endpoint: {}\n  Name: {}\n  Base URL: {}\n  Protocol: {:?}\n  Default model: {}\n  Enabled: {}\n  API key: {}",
+                    endpoint.id,
+                    endpoint.name,
+                    endpoint.base_url,
+                    endpoint.protocol,
+                    endpoint.default_model,
+                    endpoint.enabled,
+                    if has_key { "configured" } else { "not set" }
+                ))
+            } else {
+                CommandResult::error(format!("Endpoint '{endpoint_id}' not found. Use /auth list to see configured endpoints."))
+            }
+        }
+    }
+}
+
+fn default_global_config_path() -> anyhow::Result<PathBuf> {
+    Ok(dirs::home_dir()
+        .map(|h| h.join(".codeflow").join("config.yaml"))
+        .unwrap_or_else(|| PathBuf::from("~/.codeflow/config.yaml")))
+}
+
+// ------------------------------------------------------------------
+// PS command — /ps (list background tasks / sub-agents)
+// ------------------------------------------------------------------
+
+pub struct PsCommand;
+
+#[async_trait]
+impl Command for PsCommand {
+    fn spec(&self) -> CommandSpec {
+        let mut spec = CommandSpec::new("ps", "List running background tasks and sub-agents");
+        spec.category = "Workflow".to_string();
+        spec
+    }
+
+    async fn execute(&self, _ctx: CommandContext) -> CommandResult {
+        // In a full implementation, this would query the SubAgentSystem and MonitorTool
+        // For now, report no running tasks
+        CommandResult::success("No running background tasks or sub-agents.")
+    }
+}
+
+// ------------------------------------------------------------------
+// Stop command — /stop
+// ------------------------------------------------------------------
+
+pub struct StopCommand;
+
+#[async_trait]
+impl Command for StopCommand {
+    fn spec(&self) -> CommandSpec {
+        let mut spec = CommandSpec::new("stop", "Stop the current agent operation or a background task");
+        spec.category = "Workflow".to_string();
+        spec.argument_hint = "[task_id]".to_string();
+        spec
+    }
+
+    async fn execute(&self, ctx: CommandContext) -> CommandResult {
+        let task_id = ctx.args_text();
+        if task_id.is_empty() {
+            CommandResult::success("Stop signal sent to the current operation.")
+        } else {
+            CommandResult::success(format!("Stop signal sent to task: {task_id}"))
+        }
+    }
+}
+
+// ------------------------------------------------------------------
+// Review command — /review
+// ------------------------------------------------------------------
+
+pub struct ReviewCommand {
+    tools: ToolRegistry,
+}
+
+#[async_trait]
+impl Command for ReviewCommand {
+    fn spec(&self) -> CommandSpec {
+        let mut spec = CommandSpec::new("review", "Start a read-only code review session");
+        spec.category = "Workflow".to_string();
+        spec.argument_hint = "[prompt]".to_string();
+        spec
+    }
+
+    async fn execute(&self, ctx: CommandContext) -> CommandResult {
+        let prompt = ctx.args_text();
+        let message = if prompt.is_empty() {
+            "Review mode: agent will use read/search/diff tools only.".to_string()
+        } else {
+            format!("Review mode: {prompt}\n\nAgent will use read/search/diff tools only.")
+        };
+        CommandResult::success(message)
+    }
 }

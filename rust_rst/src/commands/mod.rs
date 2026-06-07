@@ -1,16 +1,160 @@
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use serde::Deserialize;
 
 mod builtin;
 
 pub use builtin::{
-    AboutCommand, ClearCommand, HelpCommand, QuitCommand, StatusCommand, ToolsCommand,
+    AboutCommand, AuthCommand, BuildCommand, ClearCommand, CompactCommand, EndpointsCommand,
+    HelpCommand, ModelCommand, PlanCommand, PsCommand, QuitCommand, ReviewCommand, StopCommand,
+    StatusCommand, ToolsCommand,
     build_builtin_command_registry,
 };
 
 use crate::config::Settings;
+
+// ------------------------------------------------------------------
+// Markdown command frontmatter
+// ------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct MarkdownCommandFrontmatter {
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default, rename = "argument-hint")]
+    pub argument_hint: String,
+    #[serde(default, rename = "allowed-tools")]
+    pub allowed_tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default, rename = "subagent")]
+    pub is_subagent: Option<bool>,
+    #[serde(default, rename = "allow-writes")]
+    pub allow_writes: Option<bool>,
+}
+
+// ------------------------------------------------------------------
+// Markdown command
+// ------------------------------------------------------------------
+
+pub struct MarkdownCommand {
+    spec: CommandSpec,
+    instructions: String,
+    pub frontmatter: MarkdownCommandFrontmatter,
+}
+
+impl MarkdownCommand {
+    pub fn new(name: String, frontmatter: MarkdownCommandFrontmatter, instructions: String) -> Self {
+        let mut spec = CommandSpec::new(&name, &frontmatter.description);
+        spec.aliases = frontmatter.aliases.clone();
+        spec.category = if frontmatter.category.is_empty() {
+            "Custom".to_string()
+        } else {
+            frontmatter.category.clone()
+        };
+        spec.argument_hint = frontmatter.argument_hint.clone();
+        spec.source = "markdown".to_string();
+        Self { spec, instructions, frontmatter }
+    }
+}
+
+#[async_trait]
+impl Command for MarkdownCommand {
+    fn spec(&self) -> CommandSpec {
+        self.spec.clone()
+    }
+
+    async fn execute(&self, ctx: CommandContext) -> CommandResult {
+        let args_text = ctx.args_text();
+        let mut message = if args_text.is_empty() {
+            self.instructions.clone()
+        } else {
+            format!("{}\n\nInput: {}", self.instructions, args_text)
+        };
+
+        // Include mode/model info if set
+        if let Some(mode) = &self.frontmatter.mode {
+            message.push_str(&format!("\n\nMode: {mode}"));
+        }
+        if let Some(model) = &self.frontmatter.model {
+            message.push_str(&format!("\n\nModel: {model}"));
+        }
+
+        CommandResult::success(message)
+    }
+}
+
+// ------------------------------------------------------------------
+// Markdown command loader
+// ------------------------------------------------------------------
+
+pub fn load_markdown_commands(dir: &Path) -> Vec<MarkdownCommand> {
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let mut commands = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return commands;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        if ext != "md" {
+            continue;
+        }
+        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let (frontmatter, instructions) = parse_markdown_frontmatter(&content);
+        commands.push(MarkdownCommand::new(name, frontmatter, instructions));
+    }
+    commands
+}
+
+pub fn load_all_markdown_commands(home: &Path, cwd: &Path) -> Vec<MarkdownCommand> {
+    let mut commands = Vec::new();
+
+    // Global commands
+    let global_dir = home.join(".codeflow").join("commands");
+    commands.extend(load_markdown_commands(&global_dir));
+
+    // Project commands
+    let project_dir = cwd.join(".codeflow").join("commands");
+    commands.extend(load_markdown_commands(&project_dir));
+
+    commands
+}
+
+fn parse_markdown_frontmatter(content: &str) -> (MarkdownCommandFrontmatter, String) {
+    let content = content.trim_start();
+    if let Some(rest) = content.strip_prefix("---") {
+        if let Some(end_idx) = rest.find("\n---") {
+            let frontmatter_text = &rest[..end_idx];
+            let body = rest[end_idx + 4..].trim();
+            let frontmatter = serde_yaml::from_str::<MarkdownCommandFrontmatter>(frontmatter_text)
+                .unwrap_or_default();
+            return (frontmatter, body.to_string());
+        }
+    }
+    (MarkdownCommandFrontmatter::default(), content.to_string())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSpec {
@@ -145,6 +289,11 @@ impl CommandRegistry {
             return (None, Vec::new());
         }
         (Some(parts[0].clone()), parts[1..].to_vec())
+    }
+
+    /// Access the internal commands map for iteration.
+    pub fn commands(&self) -> &BTreeMap<String, Box<dyn Command>> {
+        &self.commands
     }
 
     pub fn fuzzy_match(&self, prefix: &str) -> Vec<CommandSpec> {

@@ -1,11 +1,13 @@
 use anyhow::{Context, Result, bail};
-use futures_util::{Stream, StreamExt};
+use futures_util::StreamExt;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::config::{ModelEndpointSettings, ModelProtocol, RetrySettings};
+use crate::model::stream_parser::{aggregate_stream_tool_calls, parse_stream_line};
 use crate::model::ModelInfo;
+use crate::model::{StreamChunk, TokenUsage};
 use crate::agent::tool_execution::ToolCall;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -307,12 +309,14 @@ impl OpenAiClient {
         Value::Object(payload)
     }
 
-    pub async fn stream_chat(
+    /// Stream chat completions, parsing SSE lines into StreamChunks.
+    /// Aggregates partial tool calls and returns the final result as a Vec<StreamChunk>.
+    pub async fn stream_chat_chunks(
         &self,
         messages: &[ChatMessage],
         tools: Option<&[Value]>,
         model: Option<&str>,
-    ) -> Result<impl Stream<Item = Result<String>>> {
+    ) -> Result<(Vec<StreamChunk>, ModelResponse)> {
         let (endpoint, raw_model, _) = self.resolve_endpoint_and_model(model)?;
         let base_url = Self::normalize_base_url(&endpoint.base_url);
         let (url, payload) = match endpoint.protocol {
@@ -333,11 +337,89 @@ impl OpenAiClient {
             .json(&payload)
             .send()
             .await?;
-        let response = response.error_for_status()?;
-        Ok(response.bytes_stream().map(|item| {
-            item.map(|bytes| String::from_utf8_lossy(&bytes).to_string())
-                .map_err(anyhow::Error::from)
-        }))
+
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_else(|e| format!("(could not read error body: {e})"));
+            bail!("API stream request failed with status {}: {}", status, error_text.trim().chars().take(500).collect::<String>());
+        }
+
+        // Parse SSE stream
+        let chunks = Vec::new();
+        let mut content_buffer = String::new();
+        let mut reasoning_buffer = String::new();
+        let mut tool_call_chunks: Vec<Value> = Vec::new();
+        let mut _total_usage: Option<TokenUsage> = None;
+        let mut finish_reason: Option<String> = None;
+
+        let mut stream = response.bytes_stream();
+        let mut sse_buffer = String::new();
+
+        let mut process_chunk = |chunk: StreamChunk| {
+            if !chunk.content.is_empty() {
+                content_buffer.push_str(&chunk.content);
+            }
+            if !chunk.reasoning_content.is_empty() {
+                reasoning_buffer.push_str(&chunk.reasoning_content);
+            }
+            if let Some(tc) = chunk.tool_call {
+                tool_call_chunks.push(tc);
+            }
+            if let Some(tcs) = chunk.tool_calls {
+                tool_call_chunks.extend(tcs);
+            }
+            if let Some(usage) = chunk.usage {
+                _total_usage = Some(usage);
+            }
+            if let Some(reason) = chunk.finish_reason {
+                finish_reason = Some(reason);
+            }
+        };
+
+        while let Some(item) = stream.next().await {
+            let bytes = item?;
+            let text = String::from_utf8_lossy(&bytes);
+            sse_buffer.push_str(&text);
+
+            // Process complete lines in the buffer
+            while let Some(newline_pos) = sse_buffer.find('\n') {
+                let line = sse_buffer[..newline_pos].to_string();
+                sse_buffer = sse_buffer[newline_pos + 1..].to_string();
+
+                if let Ok(Some(chunk)) = parse_stream_line(&line) {
+                    process_chunk(chunk);
+                }
+            }
+        }
+
+        // Process any remaining data in the buffer
+        if !sse_buffer.trim().is_empty() {
+            if let Ok(Some(chunk)) = parse_stream_line(&sse_buffer) {
+                process_chunk(chunk);
+            }
+        }
+
+        // Aggregate tool calls into final ToolCall structs
+        let tool_calls = aggregate_stream_tool_calls(&tool_call_chunks);
+        let raw_tool_calls: Vec<Value> = tool_calls.iter().map(|tc| {
+            json!({
+                "id": tc.id,
+                "type": "function",
+                "function": {
+                    "name": tc.name,
+                    "arguments": tc.arguments
+                }
+            })
+        }).collect();
+
+        let model_response = ModelResponse {
+            content: content_buffer,
+            tool_calls,
+            raw_tool_calls,
+            finish_reason,
+        };
+
+        Ok((chunks, model_response))
     }
 
     pub async fn complete(
@@ -359,16 +441,30 @@ impl OpenAiClient {
             ),
         };
 
-        let body: Value = self
+        let response = self
             .client
             .post(url)
             .headers(self.auth_headers(&endpoint.api_key)?)
             .json(&payload)
             .send()
-            .await?
-            .error_for_status()?
-            .json()
             .await?;
+
+        let status = response.status();
+        if !status.is_success() {
+            // Try to read the error body as text for better error messages
+            let error_text = response.text().await.unwrap_or_else(|e| format!("(could not read error body: {e})"));
+            bail!("API request failed with status {}: {}", status, error_text.trim().chars().take(500).collect::<String>());
+        }
+
+        // Try to parse as JSON, with a text fallback for non-JSON responses
+        let body: Value = match response.json().await {
+            Ok(v) => v,
+            Err(e) => {
+                // The response might not be JSON (e.g., HTML error page, plain text)
+                // Try to get the text for a meaningful error
+                bail!("error decoding response body: {}. The API endpoint may be incorrect or returned a non-JSON response.", e);
+            }
+        };
 
         match endpoint.protocol {
             ModelProtocol::Chat => parse_chat_completion_response(&body),
@@ -402,9 +498,15 @@ impl OpenAiClient {
             .get(format!("{base_url}/v1/models"))
             .headers(self.auth_headers(&endpoint.api_key)?)
             .send()
-            .await?
-            .error_for_status()?;
-        let body: Value = response.json().await?;
+            .await?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_else(|e| format!("(could not read error body: {e})"));
+            bail!("Models list request failed with status {}: {}", status, error_text.trim().chars().take(500).collect::<String>());
+        }
+
+        let body: Value = response.json().await.unwrap_or(Value::Null);
         let models = body
             .get("data")
             .and_then(Value::as_array)

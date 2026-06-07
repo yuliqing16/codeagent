@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use async_trait::async_trait;
 use codeflow_rst::agent::tool_execution::{
     ToolCall, aggregate_tool_call_chunks, parse_tool_arguments, run_tool, run_tool_batch,
@@ -84,7 +82,7 @@ async fn run_tool_checks_allowed_tools_and_unknown_tools() {
         name: "Echo".to_string(),
         arguments: "{}".to_string(),
     };
-    let allowed = HashSet::from(["Other".to_string()]);
+    let allowed: Vec<String> = vec!["Other".to_string()];
 
     assert_eq!(
         run_tool(&call, &registry, Some(&allowed), None).await,
@@ -113,7 +111,7 @@ async fn run_tool_batch_preserves_model_order() {
         },
     ];
 
-    let results = run_tool_batch(&calls, &registry, Some(30_000)).await;
+    let results = run_tool_batch(&calls, &registry, None, Some(30_000)).await;
 
     assert_eq!(results, vec!["first", "second"]);
 }

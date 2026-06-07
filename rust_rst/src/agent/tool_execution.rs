@@ -52,7 +52,7 @@ pub fn parse_tool_arguments(name: &str, args: Option<&str>) -> std::result::Resu
 pub async fn run_tool(
     tool_call: &ToolCall,
     tool_registry: &ToolRegistry,
-    allowed_tools: Option<&std::collections::HashSet<String>>,
+    allowed_tools: Option<&[String]>,
     default_timeout_ms: Option<u64>,
 ) -> String {
     if allowed_tools.is_some_and(|allowed| !allowed.contains(&tool_call.name)) {
@@ -84,6 +84,7 @@ pub async fn run_tool(
 pub async fn run_tool_batch(
     tool_calls: &[ToolCall],
     tool_registry: &ToolRegistry,
+    allowed_tools: Option<&[String]>,
     default_timeout_ms: Option<u64>,
 ) -> Vec<String> {
     let mut results = vec![String::new(); tool_calls.len()];
@@ -103,16 +104,18 @@ pub async fn run_tool_batch(
             &mut parallel_group,
             &mut results,
             tool_registry,
+            allowed_tools,
             default_timeout_ms,
         )
         .await;
-        results[index] = run_tool(&call, tool_registry, None, default_timeout_ms).await;
+        results[index] = run_tool(&call, tool_registry, allowed_tools, default_timeout_ms).await;
     }
 
     flush_parallel_group(
         &mut parallel_group,
         &mut results,
         tool_registry,
+        allowed_tools,
         default_timeout_ms,
     )
     .await;
@@ -123,6 +126,7 @@ async fn flush_parallel_group(
     parallel_group: &mut Vec<(usize, ToolCall)>,
     results: &mut [String],
     tool_registry: &ToolRegistry,
+    allowed_tools: Option<&[String]>,
     default_timeout_ms: Option<u64>,
 ) {
     if parallel_group.is_empty() {
@@ -131,7 +135,7 @@ async fn flush_parallel_group(
     let group = std::mem::take(parallel_group);
     let futures = group
         .iter()
-        .map(|(_, call)| run_tool(call, tool_registry, None, default_timeout_ms));
+        .map(|(_, call)| run_tool(call, tool_registry, allowed_tools, default_timeout_ms));
     let group_results = join_all(futures).await;
     for ((index, _), result) in group.into_iter().zip(group_results) {
         results[index] = result;
