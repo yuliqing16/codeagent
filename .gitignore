@@ -53,3 +53,7 @@ tests/reports/
 CONTEXT.md
 .atomcode.md
 .atomcode
+
+# Rust
+rust_rst/target/
+*.rs.bk
