@@ -3,6 +3,9 @@
 use ratatui::text::{Line, Span};
 use ratatui::style::{Color, Modifier, Style};
 
+use super::decision::DecisionSelectorWidget;
+use super::subagent::SubAgentWidget;
+
 /// Maximum characters of a tool result to display inline (collapsed).
 const MAX_TOOL_RESULT_CHARS: usize = 120;
 /// Maximum characters of a tool result to display when expanded.
@@ -30,6 +33,10 @@ pub enum ChatEntry {
         title: String,
         content: String,
     },
+    /// A decision selector widget (Plan mode decisions).
+    Decision(DecisionSelectorWidget),
+    /// A subagent card (background spawn_agent/wait_agents).
+    SubAgent(SubAgentWidget),
 }
 
 // ── Tool call ───────────────────────────────────────────────────────
@@ -288,6 +295,38 @@ impl ChatState {
         });
     }
 
+    /// Add a decision selector widget.
+    pub fn add_decision(&mut self, widget: DecisionSelectorWidget) {
+        self.entries.push(ChatEntry::Decision(widget));
+    }
+
+    /// Add a subagent card.
+    pub fn add_subagent(&mut self, widget: SubAgentWidget) {
+        self.entries.push(ChatEntry::SubAgent(widget));
+    }
+
+    /// Get the last decision widget for activation.
+    pub fn last_decision_mut(&mut self) -> Option<&mut DecisionSelectorWidget> {
+        self.entries.iter_mut().rev().find_map(|e| {
+            if let ChatEntry::Decision(d) = e {
+                Some(d)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Get the last subagent widget for updates.
+    pub fn last_subagent_mut(&mut self) -> Option<&mut SubAgentWidget> {
+        self.entries.iter_mut().rev().find_map(|e| {
+            if let ChatEntry::SubAgent(s) = e {
+                Some(s)
+            } else {
+                None
+            }
+        })
+    }
+
     /// Get the last tool group (if any) for updating tool calls.
     pub fn last_tool_group_mut(&mut self) -> Option<&mut ToolCallGroup> {
         self.entries.iter_mut().rev().find_map(|e| {
@@ -371,6 +410,14 @@ impl ChatState {
                 ChatEntry::PlanCard { title: _, content } => {
                     let lines_count = 1 + content.lines().count() + 1 + 1; // top border + content + bottom border + blank
                     line_offset += lines_count;
+                }
+                ChatEntry::Decision(decision) => {
+                    let decision_lines = decision.render().len();
+                    line_offset += decision_lines + 1;
+                }
+                ChatEntry::SubAgent(subagent) => {
+                    let subagent_lines = subagent.render().len();
+                    line_offset += subagent_lines + 1;
                 }
             }
         }
@@ -491,6 +538,14 @@ impl ChatState {
                         "└─────".to_string(),
                         Style::default().fg(Color::Cyan),
                     )));
+                    lines.push(Line::from(""));
+                }
+                ChatEntry::Decision(decision) => {
+                    lines.extend(decision.render());
+                    lines.push(Line::from(""));
+                }
+                ChatEntry::SubAgent(subagent) => {
+                    lines.extend(subagent.render());
                     lines.push(Line::from(""));
                 }
             }
