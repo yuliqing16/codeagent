@@ -11,12 +11,22 @@
 //! - Shift+Tab to toggle Build/Plan collaboration mode
 //! - Mouse support for tab switching and tool call expand/collapse
 //! - Narrow-screen responsive: sidebar hides when width < 80
+//! - Modal screens: Model Select, Endpoint Manager, Settings, Stats
+//! - Decision selector widget for Plan mode decisions
+//! - SubAgent cards for background agent tracking
 
 mod app;
 mod chat;
 mod completion;
+mod decision;
 mod input;
+mod screens;
 mod sidebar;
 mod status_bar;
+mod subagent;
 
 pub use app::run_tui;
+pub use chat::ChatState;
+pub use decision::DecisionSelectorWidget;
+pub use screens::{ModelSelectScreen, EndpointManagerScreen, SettingsScreen, StatsScreen};
+pub use subagent::SubAgentWidget;
