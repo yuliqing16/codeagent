@@ -1,59 +1,15 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-
-# Virtual environments
-.venv/
-venv/
-ENV/
-
-# Testing
-.pytest_cache/
-.coverage
-htmlcov/
-
-# IDE
-.idea/
+```
+# Compiled and build artifacts
+*.o
+*.obj
+*.out
+# Dependencies
+target/
+Cargo.lock
+# Logs and temp files
+*.log
+*.tmp
+# Editors
 .vscode/
-*.swp
-*.swo
-
-# Debug
-debug.txt
-debug_reasoning.py
-
-# Editor backups
-*.orig
-
-# Test generated files
-snapshot_report.html
-tests/reports/
-# Note: tests/tui/__snapshots__/ should NOT be ignored
-# These are baseline snapshot files required for visual regression testing
-
-# Context files
-CONTEXT.md
-.atomcode.md
-.atomcode
-
-# Rust
-rust_rst/target/
-*.rs.bk
+.idea/
+```
